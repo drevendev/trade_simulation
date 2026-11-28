@@ -19,6 +19,8 @@ import {
   type Phase7AggregateReservationRequest,
 } from "./phase7AggregateReservation";
 import { buildInitialWorld, type TransportLinkState, type WorldState } from "./worldState";
+import { resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
+import { previewPhase7JointPreFxCurrencyDemand } from "./phase7PreFxCurrencyDemand";
 
 const config = createDefaultSimulationConfig();
 const baseline = buildInitialWorld(baselineScenario, baselineDefinitionPack, config, 77);
@@ -737,6 +739,74 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     expect(run).toThrow(/export stock reservation lost numeric precision/);
     expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(map => [...map]))).toBe(before);
     expect(run).toThrow(/export stock reservation lost numeric precision/);
+  });
+
+  it("values joint demand after domestic competition, independently of FX liquidity", () => {
+    const cross = edge(foreign);
+    const source = baseline.regions.get(cross.fromRegionId)!;
+    const target = [...baseline.regions.values()].find(region =>
+      region.regionId !== source.regionId &&
+      region.settlementCurrencyId === source.settlementCurrencyId)!;
+    const local = { ...cross, linkId: "link:valued-domestic" as TransportLinkId,
+      toRegionId: target.regionId };
+    const canonicalPair = "fxpool:currency:alpha-currency:beta";
+    const { pool, owningAuthorityId } = resolveCanonicalFxPool(baseline, canonicalPair);
+    const a = req("domestic", local, wood, 3);
+    const b = req("foreign", cross, wood, 2, { fxPoolPairId: canonicalPair });
+    const seller = actorSeller("valued-shared", cross.fromRegionId, 20);
+    const d = actorBuyer("valued-domestic", local.toRegionId);
+    const f = actorBuyer("valued-foreign", cross.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 7]]),
+      buyerCashByActorCurrency: new Map([
+        [phase7BuyerActorCashKey(d.intent.actor, a.candidate.destinationCurrencyId), 4],
+        [phase7BuyerActorCashKey(f.intent.actor, b.candidate.destinationCurrencyId), 100],
+      ]),
+    };
+    const actors = new Map([
+      ["domestic", { sellers: [seller], buyers: [d] }],
+      ["foreign", { sellers: [seller], buyers: [f] }],
+    ]);
+    const quotes = [evidence(a, 0, 10), evidence(b, 0, 5)];
+    const regional = balances([a, b], 8, 100, 100, 0);
+    const world = { ...baseline, ...worldWith(local, cross) };
+    const owner = world.monetaryAuthorities.get(owningAuthorityId)!;
+    const thin = { ...world, monetaryAuthorities: new Map(world.monetaryAuthorities)
+      .set(owningAuthorityId, { ...owner, fxPools: new Map(owner.fxPools)
+        .set(canonicalPair, { ...pool, cash: new Map([
+          [pool.baseCurrencyId, pool.minOperationalReserveBase],
+          [pool.quoteCurrencyId, pool.minOperationalReserveQuote],
+        ]) }) }) };
+    const snapshot = () => JSON.stringify([...Object.values(regional),
+      ...Object.values(actorBudgets), pool.cash].map(map => [...map]));
+    const before = snapshot();
+    const run = (state: WorldState, reverse = false, pairId = canonicalPair,
+      budgets = regional) => previewPhase7JointPreFxCurrencyDemand(state, 7,
+      reverse ? [...quotes].reverse() : quotes, budgets,
+      new Map([[local.linkId, 1], [cross.linkId, 1]]),
+      new Set([local.linkId, cross.linkId]), policy, new Map([["foreign", pairId]]),
+      reverse ? new Map([...actors].reverse()) : actors, actorBudgets);
+    const valued = run(world);
+    const reverseFx = b.candidate.sourceCurrencyId === pool.quoteCurrencyId;
+    const requiredInput = reverseFx
+      ? 10 / (pool.spotRateQuotePerBase * (1 - pool.transactionSpread))
+      : 10 * pool.spotRateQuotePerBase * (1 + pool.transactionSpread);
+    expect(valued).toEqual([{
+      tradePlanId: "foreign", sellerIntentId: seller.intent.id, buyerIntentId: f.intent.id,
+      sourceCurrencyId: b.candidate.sourceCurrencyId,
+      destinationCurrencyId: b.candidate.destinationCurrencyId,
+      desiredQuantity: 5, tick: 7, pairId: canonicalPair,
+      direction: reverseFx ? "BASE_TO_QUOTE" : "QUOTE_TO_BASE",
+      desiredOutputAmount: 10, requiredInputAmountAtDesiredOutput: expect.closeTo(requiredInput, 12),
+    }]);
+    expect(run(thin, true)).toEqual(valued);
+    expect(Object.isFrozen(valued) && Object.isFrozen(valued[0])).toBe(true);
+    expect(snapshot()).toBe(before);
+    const missingPair = "fx:missing";
+    const invalid = balances([a, { ...b, fxPoolPairId: missingPair }], 8, 100, 100, 0);
+    expect(() => run(world, false, missingPair, invalid)).toThrow(/Unknown canonical FX pair/);
+    expect(snapshot()).toBe(before);
+    expect(run(world)).toEqual(valued);
   });
 
 });
