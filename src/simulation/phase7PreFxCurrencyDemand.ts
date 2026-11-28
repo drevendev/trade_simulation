@@ -3,8 +3,17 @@
  * This is not a complete original demand set until shared regional and actor
  * allocation is integrated. No reservation or settlement authority escapes.
  */
-import type { Phase7PreFxActorDemandLot } from "./phase7IntentMatching";
-import type { Phase7PreFxRankedCandidate } from "./tradeCandidateSelection";
+import type { TransportLinkId } from "../domain/id";
+import type { Phase7ActorMatchBudgets, Phase7PreFxActorDemandLot } from "./phase7IntentMatching";
+import {
+  previewPhase7RankedCandidatesBeforeFx,
+  type Phase7CandidateEvidence, type Phase7CandidateScorePolicy,
+  type Phase7PreFxRankedCandidate,
+} from "./tradeCandidateSelection";
+import {
+  previewPhase7JointPreFxActorDemand,
+  type Phase7AggregateBudgets, type Phase7JointActorInputs,
+} from "./phase7AggregateReservation";
 import type { Phase7DesiredFxFlow } from "./phase7AutoFxReservations";
 import { quoteFx } from "./fxWorldPoolAuthority";
 import { exactBinary64QuantityScaled } from "./marketClearing.exactBinary64Quantity";
@@ -95,4 +104,32 @@ export function valuePhase7PreFxActorDemand(
       desiredOutputAmount: invoice, requiredInputAmountAtDesiredOutput: required,
     });
   }));
+}
+
+/**
+ * Value the entire detached joint regional/actor allocation from one supplied
+ * evidence set. Both pure rank passes use the same world/config and inputs;
+ * no independently supplied candidate or lot list can override this preview.
+ * The caller still owns live residual-intent and legal/price quote hydration.
+ * This is desired evidence, not a Phase-11 write or settlement authorization.
+ */
+export function previewPhase7JointPreFxCurrencyDemand(
+  world: WorldState,
+  tick: number,
+  evidence: readonly Phase7CandidateEvidence[],
+  regionalBudgets: Phase7AggregateBudgets,
+  infrastructureFactors: ReadonlyMap<TransportLinkId, number>,
+  phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
+  policy: Phase7CandidateScorePolicy,
+  pairByPlan: ReadonlyMap<string, string>,
+  actorsByPlan: ReadonlyMap<string, Phase7JointActorInputs>,
+  actorBudgets: Phase7ActorMatchBudgets,
+): readonly Phase7ValuedPreFxDemandLot[] {
+  const config = world.simulationConfig;
+  const ranked = previewPhase7RankedCandidatesBeforeFx(world, config, evidence,
+    infrastructureFactors, phase1EligibleDirectedLinks, policy);
+  const lots = previewPhase7JointPreFxActorDemand(world, config, evidence,
+    regionalBudgets, infrastructureFactors, phase1EligibleDirectedLinks, policy,
+    pairByPlan, actorsByPlan, actorBudgets);
+  return valuePhase7PreFxActorDemand(world, tick, lots, ranked, pairByPlan);
 }
