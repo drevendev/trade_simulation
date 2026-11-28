@@ -20,6 +20,8 @@ import {
   type Phase7CandidateScorePolicy,
 } from "./tradeCandidateSelection";
 import type { WorldState } from "./worldState";
+import { previewPhase7PreFxActorDemand, type Phase7ActorMatchBudgets,
+  type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot } from "./phase7IntentMatching";
 
 export function phase7RegionGoodKey(region: RegionId, good: GoodId): string {
   return JSON.stringify([region, good]);
@@ -162,7 +164,7 @@ function validateCumulativeDebits(
  * reserves cargo capacity before checking money, goods, demand and FX: a
  * refused candidate must not take capacity away from the following one.
  */
-function allocatePhase7AggregateTrades(
+function* allocatePhase7AggregateTradesCursor(
   world: Pick<WorldState, "regions" | "transportLinks">,
   config: Pick<SimulationConfig, "numeric" | "trade">,
   requests: readonly Phase7AggregateReservationRequest[],
@@ -171,7 +173,8 @@ function allocatePhase7AggregateTrades(
   phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
   beforeFxRationing: boolean,
   actorQuantityCeilings?: ReadonlyMap<string, number>,
-): Phase7AggregateReservationResult {
+  joint = false,
+): Generator<{ tradePlanId: string; quantity: number }, Phase7AggregateReservationResult, number> {
   if (!budgets || !infrastructureFactors || !phase1EligibleDirectedLinks) {
     throw new Error("Phase-7 requires explicit shared budgets, infrastructure and frozen Phase-1 eligibility");
   }
@@ -326,25 +329,44 @@ function allocatePhase7AggregateTrades(
         if (quantity <= quantityEpsilon || quantity < minimumShipment) {
           refusal = "INSUFFICIENT_SHARED_RESIDUAL";
           quantity = cargoUse = cashUse = fxUse = 0;
-        } else {
-          // Commit only to LOCAL ephemeral maps after every leg is proven.
-          const afterStock = consume(stock, quantity, "export stock", quantityEpsilon);
-          const afterDemand = consume(demand, quantity, "import demand", quantityEpsilon);
-          const afterCash = consume(cash, cashUse, "buyer cash", moneyEpsilon);
-          const afterLink = consume(capacity, cargoUse, "cargo weight", quantityEpsilon);
-          const afterFx = item.fxKey === null ? null : consume(fx, fxUse, "FX pool output", moneyEpsilon);
-          remainingStock.set(item.stockKey, afterStock);
-          remainingDemand.set(item.demandKey, afterDemand);
-          remainingCash.set(item.cashKey, afterCash);
-          links.set(linkId, afterLink);
-          if (item.fxKey !== null) remainingFx.set(item.fxKey, afterFx!);
-          recordDebit(stockDebits, item.stockKey, quantity);
-          recordDebit(demandDebits, item.demandKey, quantity);
-          recordDebit(cashDebits, item.cashKey, cashUse);
-          recordDebit(linkDebits, linkId, cargoUse);
-          if (item.fxKey !== null) recordDebit(fxDebits, item.fxKey, fxUse);
         }
       }
+    }
+    if (joint) {
+      const ceiling = quantity;
+      quantity = yield { tradePlanId: candidate.tradePlanId, quantity: ceiling };
+      nonnegative(quantity, "Phase-7 joint matched quantity");
+      if (quantity > ceiling || (quantity > 0 &&
+          (quantity <= quantityEpsilon || quantity < minimumShipment))) {
+        throw new Error("Phase-7 joint matched quantity exceeds regional ceiling or violates minimum");
+      }
+      cargoUse = quantity === 0 ? 0 : cargoCapacityUse(quantity, weight);
+      cashUse = quantity * unitCost;
+      fxUse = quantity * sourceInvoicePerUnit;
+      if (quantity > 0 && (cargoUse === 0 || (unitCost > 0 && cashUse === 0) ||
+          cargoUse > capacity || cashUse > cash ||
+          !Number.isFinite(cashUse))) {
+        throw new Error("Phase-7 joint matched quantity cannot safely debit regional resources");
+      }
+      if (quantity === 0 && refusal === null) refusal = "INSUFFICIENT_SHARED_RESIDUAL";
+    }
+    if (quantity > 0) {
+    // Commit only to LOCAL ephemeral maps after every leg is proven.
+    const afterStock = consume(stock, quantity, "export stock", quantityEpsilon);
+    const afterDemand = consume(demand, quantity, "import demand", quantityEpsilon);
+    const afterCash = consume(cash, cashUse, "buyer cash", moneyEpsilon);
+    const afterLink = consume(capacity, cargoUse, "cargo weight", quantityEpsilon);
+    const afterFx = item.fxKey === null ? null : consume(fx, fxUse, "FX pool output", moneyEpsilon);
+    remainingStock.set(item.stockKey, afterStock);
+    remainingDemand.set(item.demandKey, afterDemand);
+    remainingCash.set(item.cashKey, afterCash);
+    links.set(linkId, afterLink);
+    if (item.fxKey !== null) remainingFx.set(item.fxKey, afterFx!);
+    recordDebit(stockDebits, item.stockKey, quantity);
+    recordDebit(demandDebits, item.demandKey, quantity);
+    recordDebit(cashDebits, item.cashKey, cashUse);
+    recordDebit(linkDebits, linkId, cargoUse);
+    if (item.fxKey !== null) recordDebit(fxDebits, item.fxKey, fxUse);
     }
     reservations.push({
       tradePlanId: candidate.tradePlanId,
@@ -376,6 +398,15 @@ function allocatePhase7AggregateTrades(
     remainingFxOutputByPairCurrency: remainingFx,
     remainingCargoWeightByLink: new Map([...links].sort(([a], [b]) => cmp(a, b))),
   };
+}
+
+// Ordinary reservation and fixed-ceiling preview never suspend the cursor.
+function allocatePhase7AggregateTrades(
+  ...args: Parameters<typeof allocatePhase7AggregateTradesCursor>
+): Phase7AggregateReservationResult {
+  const step = allocatePhase7AggregateTradesCursor(...args).next();
+  if (!step.done) throw new Error("unexpected suspended Phase-7 regional allocation");
+  return step.value;
 }
 
 /** Production reservations always enforce finite FX output. */
@@ -432,19 +463,7 @@ export function previewPhase7PreFxRegionalDemand(
       if (!ceilings.has(planId)) throw new Error("missing explicit Phase-7 actor ceiling for " + planId);
     }
   }
-  const originals = new Map(evidence.map(entry => [entry.planId, entry]));
-  const requests: Phase7AggregateReservationRequest[] = ranked.map(
-    ({ desiredOwnQuantity, ...candidate }) => {
-      const original = originals.get(candidate.tradePlanId)!;
-      const pair = fxPairIdByTradePlanId.get(candidate.tradePlanId);
-      return {
-        candidate: { ...candidate, maximumOwnQuantity: desiredOwnQuantity },
-        cargoWeightPerUnit: original.cargoWeightPerUnit,
-        landedGrossUnitCostDest: original.landedGrossUnitCostDest,
-        ...(pair !== undefined ? { fxPoolPairId: pair } : {}),
-      };
-    },
-  );
+  const requests = preFxAggregateRequests(ranked, evidence, fxPairIdByTradePlanId);
   const result = allocatePhase7AggregateTrades(world, config, requests, budgets,
     infrastructureFactors, phase1EligibleDirectedLinks, true, ceilings);
   const byId = new Map(ranked.map(candidate => [candidate.tradePlanId, candidate]));
@@ -459,4 +478,82 @@ export function previewPhase7PreFxRegionalDemand(
       desiredRegionalQuantity: reservation.allocatedQuantity,
     })];
   }));
+}
+
+function preFxAggregateRequests(
+  ranked: ReturnType<typeof previewPhase7RankedCandidatesBeforeFx>,
+  evidence: readonly Phase7CandidateEvidence[],
+  fxPairIdByTradePlanId: ReadonlyMap<string, string>,
+): Phase7AggregateReservationRequest[] {
+  const originals = new Map(evidence.map(entry => [entry.planId, entry]));
+  return ranked.map(
+    ({ desiredOwnQuantity, ...candidate }) => {
+      const original = originals.get(candidate.tradePlanId)!;
+      const pair = fxPairIdByTradePlanId.get(candidate.tradePlanId);
+      return {
+        candidate: { ...candidate, maximumOwnQuantity: desiredOwnQuantity },
+        cargoWeightPerUnit: original.cargoWeightPerUnit,
+        landedGrossUnitCostDest: original.landedGrossUnitCostDest,
+        ...(pair !== undefined ? { fxPoolPairId: pair } : {}),
+      };
+    },
+  );
+}
+
+/** Actor inputs are owner-verified residual intents, keyed by the ranked plan. */
+export type Phase7JointActorInputs = Pick<Phase7PreFxActorDemandRequest, "sellers" | "buyers">;
+
+/**
+ * Detached, single ordered regional/actor allocation before FX rationing.
+ * Regional and actor cursors share the same canonical candidate ranking.
+ * No external callback, residual balance or settlement authority escapes;
+ * both allocators must finish their whole-call reconciliation before return.
+ */
+export function previewPhase7JointPreFxActorDemand(
+  world: Pick<WorldState, "regions" | "transportLinks">,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+  evidence: readonly Phase7CandidateEvidence[],
+  regionalBudgets: Phase7AggregateBudgets,
+  infrastructureFactors: ReadonlyMap<TransportLinkId, number>,
+  phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
+  policy: Phase7CandidateScorePolicy,
+  fxPairIdByTradePlanId: ReadonlyMap<string, string>,
+  actorsByPlan: ReadonlyMap<string, Phase7JointActorInputs>,
+  actorBudgets: Phase7ActorMatchBudgets,
+): readonly Phase7PreFxActorDemandLot[] {
+  const ranked = previewPhase7RankedCandidatesBeforeFx(world, config, evidence,
+    infrastructureFactors, phase1EligibleDirectedLinks, policy);
+  const requests = preFxAggregateRequests(ranked, evidence, fxPairIdByTradePlanId);
+  const ids = new Set(requests.map(r => r.candidate.tradePlanId));
+  for (const id of actorsByPlan.keys()) {
+    if (!ids.has(id)) throw new Error("Phase-7 joint actor inputs for unranked plan " + id);
+  }
+  const actorRequests = requests.map(r => {
+    const actors = actorsByPlan.get(r.candidate.tradePlanId);
+    if (!actors) throw new Error("missing Phase-7 joint actor inputs for " + r.candidate.tradePlanId);
+    return { candidate: r.candidate, sellers: actors.sellers, buyers: actors.buyers,
+      landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+      desiredRegionalQuantity: r.candidate.maximumOwnQuantity };
+  });
+  const cursor = allocatePhase7AggregateTradesCursor(world, config, requests,
+    regionalBudgets, infrastructureFactors, phase1EligibleDirectedLinks, true, undefined, true);
+  let step = cursor.next();
+  const lots = previewPhase7PreFxActorDemand(actorRequests, actorBudgets,
+    config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+    config.numeric.moneyEpsilon!, config.trade.shipmentMinimumQuantity!, {
+      resolveRegionalCeiling(id, ownCeiling) {
+        if (step.done || step.value.tradePlanId !== id || step.value.quantity > ownCeiling) {
+          throw new Error("Phase-7 joint regional and actor rank mismatch");
+        }
+        return step.value.quantity;
+      },
+      recordMatchedQuantity(id, quantity) {
+        if (step.done || step.value.tradePlanId !== id) {
+          throw new Error("Phase-7 joint regional and actor record mismatch");
+        }
+        step = cursor.next(quantity);
+      },
+    });
+  if (!step.done) throw new Error("Phase-7 joint regional replay did not finish");
+  return lots;
 }
