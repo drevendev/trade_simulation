@@ -1228,14 +1228,15 @@ describe("M5 #673 Phase-7 live world opportunity planning", () => {
       ).requiredInputAmountAtDesiredOutput, 10);
     }
     const zeroCap = new Map([[pairKey, 0]]);
+    const forgedOpportunity = {
+      ...opportunity, sourceSellerNetUnitPrice: 1e8,
+      destinationReferenceGrossUnitPrice: 0.001,
+      landedGrossUnitCostDest: 1e8, fxFeasibleQuantity: 1e8,
+    };
     const rationed: Phase7LiveWorldPlanInput = {
       ...input, fxOutputByPairCurrency: zeroCap,
       residualIntents: [...input.residualIntents].reverse(),
-      opportunityQuotes: [{
-        ...opportunity, sourceSellerNetUnitPrice: 1e8,
-        destinationReferenceGrossUnitPrice: 0.001,
-        landedGrossUnitCostDest: 1e8, fxFeasibleQuantity: 1e8,
-      }],
+      opportunityQuotes: [forgedOpportunity],
     };
     expect(preparePhase7LiveWorldTradePlan(world, context, rationed).rankedCandidates)
       .toHaveLength(0);
