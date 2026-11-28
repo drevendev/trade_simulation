@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
-import type { GoodId, TransportLinkId } from "../domain/id";
+import type { CohortId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
+import { createMarketIntentId } from "./marketIntent";
+import { phase7BuyerActorCashKey, phase7SellerEndpointKey,
+  type Phase7ActorResidualIntent } from "./phase7IntentMatching";
 import type { Phase7EligibleTradeCandidate, Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import {
   phase7FxOutputKey,
@@ -11,6 +14,7 @@ import {
   phase7RegionGoodKey,
   reservePhase7AggregateTrades,
   previewPhase7PreFxRegionalDemand,
+  previewPhase7JointPreFxActorDemand,
   type Phase7AggregateBudgets,
   type Phase7AggregateReservationRequest,
 } from "./phase7AggregateReservation";
@@ -623,4 +627,116 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     expect(() => preview([a, b], quotes, budgets, [local, cross], eligible,
       new Map([["foreign", 8]]))).toThrow(/missing explicit Phase-7 actor ceiling/);
   });
+
+  function actorSeller(id: string, regionId: RegionId, residualQuantity: number): Phase7ActorResidualIntent {
+    return { residualQuantity, intent: {
+      id: createMarketIntentId("mi:" + id),
+      actor: { type: "PRODUCTION_UNIT", productionUnitId: ("pu:" + id) as ProductionUnitId },
+      regionId, goodId: wood, side: "SELL", purpose: "INVENTORY_REBALANCE",
+      desiredQuantity: 20, minimumReserveQuantity: 0, inventoryBucket: "OUTPUT",
+      sourcePlanId: "plan:" + id,
+    }};
+  }
+
+  function actorBuyer(id: string, regionId: RegionId): Phase7ActorResidualIntent {
+    return { residualQuantity: 20, remainingBuyerSpend: 100, intent: {
+      id: createMarketIntentId("mi:" + id),
+      actor: { type: "COHORT", cohortId: ("coh:" + id) as CohortId },
+      regionId, goodId: wood, side: "BUY", purpose: "CONSUMPTION",
+      desiredQuantity: 20, maxSpend: 100, sourcePlanId: "plan:" + id,
+    }};
+  }
+
+  it.each([2, 0])("joint replay reclaims actual actor capacity (first match=%s)", firstQuantity => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:joint-alternate" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const s1 = actorSeller("a", first.fromRegionId, firstQuantity);
+    const s2 = actorSeller("b", first.fromRegionId, 20);
+    const buyer = actorBuyer("joint", first.toRegionId);
+    const actors = new Map([["a", { sellers: [s1], buyers: [buyer] }],
+      ["b", { sellers: [s2], buyers: [buyer] }]]);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(s1.intent), 20],
+        [phase7SellerEndpointKey(s2.intent), 20]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const regional = balances([a, b], 8, 8, 16, 0);
+    const quotes = [evidence(a, 0, 10), evidence(b, 0, 5)];
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(map => [...map]));
+    const run = (reverse = false) => previewPhase7JointPreFxActorDemand(
+      worldWith(...(reverse ? [second, first] : [first, second])), config,
+      reverse ? [...quotes].reverse() : quotes, regional,
+      new Map([[first.linkId, 1], [second.linkId, 1]]), new Set([first.linkId, second.linkId]),
+      policy, new Map([["a", pair], ["b", pair]]),
+      reverse ? new Map([...actors].reverse()) : actors, actorBudgets);
+    const lots = run();
+    expect(lots.map(l => [l.tradePlanId, l.desiredQuantity])).toEqual(
+      firstQuantity ? [["a", 2], ["b", 6]] : [["b", 8]]);
+    expect(run(true)).toEqual(lots);
+    expect(Object.isFrozen(lots)).toBe(true);
+    expect(lots.every(l => Object.isFrozen(l))).toBe(true);
+    expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(map => [...map]))).toBe(before);
+    expect(reserve([a, b], regional, [first, second]).reservations.map(r => r.allocatedQuantity))
+      .toEqual([0, 0]);
+  });
+
+  it("joint replay includes domestic competitors and shares the actual seller endpoint", () => {
+    const cross = edge(foreign);
+    const source = baseline.regions.get(cross.fromRegionId)!;
+    const target = [...baseline.regions.values()].find(region =>
+      region.regionId !== source.regionId && region.settlementCurrencyId === source.settlementCurrencyId)!;
+    const local = { ...cross, linkId: "link:joint-domestic" as TransportLinkId, toRegionId: target.regionId };
+    const a = req("domestic", local, wood, 3);
+    const b = req("foreign", cross, wood, 2, { fxPoolPairId: pair });
+    const seller = actorSeller("shared", cross.fromRegionId, 20);
+    const d = actorBuyer("domestic", local.toRegionId);
+    const f = actorBuyer("foreign", cross.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 7]]),
+      buyerCashByActorCurrency: new Map([
+        [phase7BuyerActorCashKey(d.intent.actor, a.candidate.destinationCurrencyId), 4],
+        [phase7BuyerActorCashKey(f.intent.actor, b.candidate.destinationCurrencyId), 100],
+      ]),
+    };
+    const lots = previewPhase7JointPreFxActorDemand(worldWith(local, cross), config,
+      [evidence(b, 0, 5), evidence(a, 0, 10)], balances([a, b], 8, 100, 100, 0),
+      new Map([[local.linkId, 1], [cross.linkId, 1]]), new Set([local.linkId, cross.linkId]),
+      policy, new Map([["foreign", pair]]), new Map([
+        ["domestic", { sellers: [seller], buyers: [d] }],
+        ["foreign", { sellers: [seller], buyers: [f] }],
+      ]), actorBudgets);
+    expect(lots.map(l => [l.tradePlanId, l.desiredQuantity])).toEqual([["foreign", 5]]);
+  });
+
+  it("joint replay fails closed on a later regional precision error without mutating inputs", () => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:joint-precision" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const s1 = actorSeller("first", first.fromRegionId, 2);
+    const s2 = actorSeller("second", first.fromRegionId, 3);
+    const buyer = actorBuyer("precision", first.toRegionId);
+    const regional = balances([a, b], 1e16, 20, 100, 0);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(s1.intent), 20],
+        [phase7SellerEndpointKey(s2.intent), 20]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 100]]),
+    };
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(map => [...map]));
+    const run = () => previewPhase7JointPreFxActorDemand(worldWith(first, second), config,
+      [evidence(a, 0, 10), evidence(b, 0, 5)], regional,
+      new Map([[first.linkId, 1], [second.linkId, 1]]), new Set([first.linkId, second.linkId]),
+      policy, new Map([["a", pair], ["b", pair]]), new Map([
+        ["a", { sellers: [s1], buyers: [buyer] }],
+        ["b", { sellers: [s2], buyers: [buyer] }],
+      ]), actorBudgets);
+    expect(run).toThrow(/export stock reservation lost numeric precision/);
+    expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(map => [...map]))).toBe(before);
+    expect(run).toThrow(/export stock reservation lost numeric precision/);
+  });
+
 });
