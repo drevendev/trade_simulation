@@ -19,6 +19,7 @@ import {
   type Phase7LiveWorldPlanInput,
 } from "./phase7LiveWorldPlan";
 import { quotePhase7ActualMatchedLots } from "./phase7ActualLotQuote";
+import { previewPhase7LivePreFxCurrencyDemand } from "./phase7LivePreFxCurrencyDemand";
 import { executePhase7LiveQuotedMixedTradePlan } from "./phase7LiveQuotedExecution";
 import { buildInitialWorld, type WorldState } from "./worldState";
 
@@ -1212,6 +1213,58 @@ describe("M5 #673 Phase-7 live world opportunity planning", () => {
       },
     };
     const poolBefore = resolveCanonicalFxPool(world, pairId).pool.cash;
+    const desired = previewPhase7LivePreFxCurrencyDemand(world, context, input);
+    expect(desired.length).toBeGreaterThan(0);
+    for (const lot of desired) {
+      expect(lot.tick).toBe(context.tick);
+      expect(lot.pairId).toBe(pairId);
+      expect(lot.sellerIntentId).toBe(seller.id);
+      expect(lot.buyerIntentId).toBe(purchase.id);
+      // Phase-6 NET is 1; only the seller invoice enters the FX pool.
+      expect(lot.desiredOutputAmount).toBeCloseTo(lot.desiredQuantity, 10);
+      expect(lot.requiredInputAmountAtDesiredOutput).toBeCloseTo(quoteFx(
+        world, pairId, destination.settlementCurrencyId, origin.settlementCurrencyId,
+        lot.desiredOutputAmount,
+      ).requiredInputAmountAtDesiredOutput, 10);
+    }
+    const zeroCap = new Map([[pairKey, 0]]);
+    const rationed: Phase7LiveWorldPlanInput = {
+      ...input, fxOutputByPairCurrency: zeroCap,
+      residualIntents: [...input.residualIntents].reverse(),
+      opportunityQuotes: [{
+        ...opportunity, sourceSellerNetUnitPrice: 1e8,
+        destinationReferenceGrossUnitPrice: 0.001,
+        landedGrossUnitCostDest: 1e8, fxFeasibleQuantity: 1e8,
+      }],
+    };
+    expect(preparePhase7LiveWorldTradePlan(world, context, rationed).rankedCandidates)
+      .toHaveLength(0);
+    expect(previewPhase7LivePreFxCurrencyDemand(world, context, rationed)).toEqual(desired);
+    expect(previewPhase7LivePreFxCurrencyDemand(world, context, {
+      ...rationed, eligibleDirectedLinkIdsAtPhase1: new Set(),
+    })).toEqual([]);
+    const emptySeller: WorldState = {
+      ...world, states: new Map(world.states).set(originStateId, {
+        ...world.states.get(originStateId)!,
+        publicInventory: new Map(world.states.get(originStateId)!.publicInventory).set(GOOD, 0),
+      }),
+    };
+    expect(previewPhase7LivePreFxCurrencyDemand(emptySeller, context, rationed)).toEqual([]);
+    const emptyBuyer: WorldState = {
+      ...world, cohorts: new Map(world.cohorts).set(buyer.cohortId, {
+        ...world.cohorts.get(buyer.cohortId)!,
+        wallet: new Map(world.cohorts.get(buyer.cohortId)!.wallet)
+          .set(destination.settlementCurrencyId, 0),
+      }),
+    };
+    expect(previewPhase7LivePreFxCurrencyDemand(emptyBuyer, context, rationed)).toEqual([]);
+    expect(zeroCap.get(pairKey)).toBe(0);
+    expect(input.fxOutputByPairCurrency.get(pairKey)).toBe(available);
+    expect(resolveCanonicalFxPool(world, pairId).pool.cash).toBe(poolBefore);
+    expect(world.states.get(originStateId)!.publicInventory.get(GOOD)).toBe(5);
+    expect(world.cohorts.get(buyer.cohortId)!.wallet.get(destination.settlementCurrencyId))
+      .toBe(1000);
+    expect(world.shipments?.size).toBe(0);
     const actual = quotePhase7ActualMatchedLots(world, context, input);
     expect(actual.quotes.length).toBeGreaterThan(0);
     for (const q of actual.quotes) {
