@@ -351,22 +351,22 @@ function* allocatePhase7AggregateTradesCursor(
       if (quantity === 0 && refusal === null) refusal = "INSUFFICIENT_SHARED_RESIDUAL";
     }
     if (quantity > 0) {
-    // Commit only to LOCAL ephemeral maps after every leg is proven.
-    const afterStock = consume(stock, quantity, "export stock", quantityEpsilon);
-    const afterDemand = consume(demand, quantity, "import demand", quantityEpsilon);
-    const afterCash = consume(cash, cashUse, "buyer cash", moneyEpsilon);
-    const afterLink = consume(capacity, cargoUse, "cargo weight", quantityEpsilon);
-    const afterFx = item.fxKey === null ? null : consume(fx, fxUse, "FX pool output", moneyEpsilon);
-    remainingStock.set(item.stockKey, afterStock);
-    remainingDemand.set(item.demandKey, afterDemand);
-    remainingCash.set(item.cashKey, afterCash);
-    links.set(linkId, afterLink);
-    if (item.fxKey !== null) remainingFx.set(item.fxKey, afterFx!);
-    recordDebit(stockDebits, item.stockKey, quantity);
-    recordDebit(demandDebits, item.demandKey, quantity);
-    recordDebit(cashDebits, item.cashKey, cashUse);
-    recordDebit(linkDebits, linkId, cargoUse);
-    if (item.fxKey !== null) recordDebit(fxDebits, item.fxKey, fxUse);
+      // Commit only to LOCAL ephemeral maps after every leg is proven.
+      const afterStock = consume(stock, quantity, "export stock", quantityEpsilon);
+      const afterDemand = consume(demand, quantity, "import demand", quantityEpsilon);
+      const afterCash = consume(cash, cashUse, "buyer cash", moneyEpsilon);
+      const afterLink = consume(capacity, cargoUse, "cargo weight", quantityEpsilon);
+      const afterFx = item.fxKey === null ? null : consume(fx, fxUse, "FX pool output", moneyEpsilon);
+      remainingStock.set(item.stockKey, afterStock);
+      remainingDemand.set(item.demandKey, afterDemand);
+      remainingCash.set(item.cashKey, afterCash);
+      links.set(linkId, afterLink);
+      if (item.fxKey !== null) remainingFx.set(item.fxKey, afterFx!);
+      recordDebit(stockDebits, item.stockKey, quantity);
+      recordDebit(demandDebits, item.demandKey, quantity);
+      recordDebit(cashDebits, item.cashKey, cashUse);
+      recordDebit(linkDebits, linkId, cargoUse);
+      if (item.fxKey !== null) recordDebit(fxDebits, item.fxKey, fxUse);
     }
     reservations.push({
       tradePlanId: candidate.tradePlanId,
