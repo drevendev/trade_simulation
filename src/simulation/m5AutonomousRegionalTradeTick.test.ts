@@ -260,6 +260,47 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(world.productionUnits.get(seller.productionUnitId)?.inputInventory.get(IRON)).toBe(10);
     expect(world.shipments?.size ?? 0).toBe(0);
   });
+  it.each([10, 12, 15])("refuses replacement or mutation of privately owned FX demand in phase %s", (phase) => {
+    const f = fixture();
+    const pair = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()])
+      .find(p => (p.baseCurrencyId === f.source.settlementCurrencyId && p.quoteCurrencyId === f.destination.settlementCurrencyId) ||
+        (p.quoteCurrencyId === f.source.settlementCurrencyId && p.baseCurrencyId === f.destination.settlementCurrencyId))!;
+    const world: WorldState = { ...f.world, monetaryAuthorities: new Map([...f.world.monetaryAuthorities].map(([id, a]) => [id, {
+      ...a, fxPools: new Map([...a.fxPools].filter(([key]) => key === pair.pairId)),
+    }])) };
+    const options: M5AutonomousRegionalTradeOptions = { ...f.options, settleMainMarketInPhase8: true,
+      closeFxAtPhase11: { flowPressureAlpha: 0.25, flowCoefficient: 0.08,
+        reserveCoefficient: 0.02, maxAbsoluteLogMovePerTick: 0.03 } };
+    const control = executeM5AutonomousRegionalTradeTick(world, 7, households, (_phase, w) => w, options);
+    expect(control.reconciliationErrors).toBeNull();
+    expect(control.context.phase7DesiredFxFlowByLotOrdinal?.size).toBeGreaterThan(0);
+    const openingCash = new Map(pair.cash);
+    const openingStock = new Map(f.sellerA.inputInventory);
+    let attempted = false;
+    const inject: PhaseHandler = (w, ctx, pending) => {
+      const next = households(w, ctx, pending);
+      if (ctx.phase !== phase || phase === 15) return next;
+      attempted = true;
+      if (phase === 12) expect(next.phase7DesiredFxFlowByLotOrdinal?.size).toBeGreaterThan(0);
+      return { ...next, phase7DesiredFxFlowByLotOrdinal: new Map() };
+    };
+    expect(() => executeM5AutonomousRegionalTradeTick(world, 7, inject, (p, w, ctx) => {
+      if (p === 15 && phase === 15) {
+        const evidence = ctx.phase7DesiredFxFlowByLotOrdinal;
+        expect(evidence).toBeInstanceOf(Map);
+        expect(evidence?.size).toBeGreaterThan(0);
+        attempted = true;
+        if (evidence instanceof Map) evidence.clear();
+      }
+      return w;
+    }, options)).toThrow(phase === 10
+      ? "M5 FX close forbids externally supplied monetary close evidence"
+      : "M5 FX close original desired flow evidence changed after Phase 11");
+    expect(attempted).toBe(true);
+    expect(pair.cash).toEqual(openingCash);
+    expect(world.productionUnits.get(f.sellerA.productionUnitId)?.inputInventory).toEqual(openingStock);
+    expect(world.shipments?.size ?? 0).toBe(0);
+  });
   it("keeps the paid Phase-7 quote through tick N and activates its successor for N+1", () => {
     const f = fixture();
     const pair = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()])

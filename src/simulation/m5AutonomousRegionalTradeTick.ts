@@ -202,13 +202,27 @@ export function executeM5AutonomousRegionalTradeTick(
     });
     return { ...cleared, transactions: [...cleared.transactions, ...postings] };
   };
+  const assertOriginalFxDemandAtPublication = (
+    current: ReadonlyMap<number, Phase7DesiredFxFlow> | undefined,
+  ): void => {
+    // The Phase-11 context carries a mutable Map copy for diagnostics. It
+    // must not replace the privately captured, frozen lot evidence after
+    // reconciliation (including in-place edits by an intervening handler).
+    if (!(current instanceof Map) || originalFxDemand === undefined ||
+        current.size !== originalFxDemand.size ||
+        [...originalFxDemand].some(([ordinal, flow]) => current.get(ordinal) !== flow)) {
+      throw new Error("M5 FX close original desired flow evidence changed after Phase 11");
+    }
+  };
   const applyTransition: PhaseWorldTransition = (phase, world, context) => {
     if (fxOpening !== undefined && phase === 11) return world;
     if (fxOpening !== undefined && phase === 15) {
       if (fxClose === undefined || context.fxMonetaryClose !== fxClose) {
         throw new Error("M5 FX close requires its own Phase-11 evidence at publication");
       }
+      assertOriginalFxDemandAtPublication(context.phase7DesiredFxFlowByLotOrdinal);
       const afterOtherClose = bridge.applyPhaseTransition(phase, world, context);
+      assertOriginalFxDemandAtPublication(context.phase7DesiredFxFlowByLotOrdinal);
       return publishFxClose(fxOpening, afterOtherClose, context, fxClose);
     }
     if (phase === 5 && canonicalLabor !== null) {
