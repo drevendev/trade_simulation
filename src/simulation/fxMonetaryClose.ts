@@ -233,6 +233,22 @@ export function reconcileAndPlanFxClose(
         ((q.feasibleOutputAmount === 0) !== (q.requiredInputForFeasibleOutput === 0))) {
       fail("inconsistent FX reservation bounds");
     }
+    const pool = opening.pools.find(location => location.pool.pairId === q.pairId)?.pool;
+    if (!pool || q.spotRate !== pool.spotRateQuotePerBase ||
+        q.spread !== pool.transactionSpread ||
+        (q.direction !== "BASE_TO_QUOTE" && q.direction !== "QUOTE_TO_BASE")) {
+      fail("reservation quote differs from opening pool");
+    }
+    // Reprice the feasible output as an unconstrained desired amount. Only
+    // the canonical input calculation is used; this creates no reservation.
+    const fromBase = q.direction === "BASE_TO_QUOTE";
+    const feasibleQuote = quoteFxForPool(pool,
+      fromBase ? pool.baseCurrencyId : pool.quoteCurrencyId,
+      fromBase ? pool.quoteCurrencyId : pool.baseCurrencyId,
+      q.feasibleOutputAmount, { maxInputAmount: 0 });
+    if (q.requiredInputForFeasibleOutput !== feasibleQuote.requiredInputAmountAtDesiredOutput) {
+      fail("reservation feasible input differs from canonical quote");
+    }
     reservations.set(reservation.requestId, reservation);
   }
   const used = new Set<string>();
