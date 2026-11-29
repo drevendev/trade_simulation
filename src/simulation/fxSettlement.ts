@@ -189,11 +189,14 @@ export function settleFx(
     tx.fxReservationRequestId === reservation.requestId)) {
     throw new Error("settleFx: Phase-7 reservation already redeemed in this tick");
   }
+  // Validate the original demand before comparing it: NaN bypasses
+  // relational guards and Infinity is not a canonical reservation amount.
+  amount(reservation.quote.desiredOutputAmount, "reserved desired output");
   amount(reservation.quote.feasibleOutputAmount, "reserved output");
   amount(reservation.quote.requiredInputForFeasibleOutput, "reserved input");
   if (reservation.quote.feasibleOutputAmount > reservation.quote.desiredOutputAmount ||
-      (reservation.quote.feasibleOutputAmount > 0 &&
-       reservation.quote.requiredInputForFeasibleOutput === 0)) {
+      ((reservation.quote.feasibleOutputAmount === 0) !==
+       (reservation.quote.requiredInputForFeasibleOutput === 0))) {
     throw new Error("settleFx: invalid reserved amount");
   }
 
