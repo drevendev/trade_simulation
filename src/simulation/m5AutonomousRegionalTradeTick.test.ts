@@ -153,6 +153,113 @@ function run(
 }
 
 describe("M5 #675 autonomous Phase-11 FX close", () => {
+  // SLP-1221-01: two independently funded destinations compete for one
+  // seller's residual physical stock. The control without monetary close
+  // proves the production replay can reroute stock when A's pool is rationed.
+  it.each([0, 2, 1024])("preserves legal redirected trade at source reserve headroom %s", (headroom) => {
+    const f = fixture();
+    const initial = buildInitialWorld(
+      baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42,
+    );
+    const secondDestination = [...initial.regions.values()].find(
+      region => region.seed.key === "region:d6-plains",
+    )!;
+    const secondLink = [...initial.transportLinks.values()].find(link =>
+      link.fromRegionId === f.source.regionId &&
+      link.toRegionId === secondDestination.regionId,
+    )!;
+    expect(secondLink).toBeDefined();
+    const sourceCurrency = f.source.settlementCurrencyId;
+    const destinationCurrencies = [
+      f.destination.settlementCurrencyId, secondDestination.settlementCurrencyId,
+    ];
+    expect(new Set([sourceCurrency, ...destinationCurrencies]).size).toBe(3);
+    const selectPair = (currency: typeof sourceCurrency) =>
+      [...initial.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()])
+        .find(p =>
+          (p.baseCurrencyId === sourceCurrency && p.quoteCurrencyId === currency) ||
+          (p.quoteCurrencyId === sourceCurrency && p.baseCurrencyId === currency),
+        )!;
+    const firstPair = selectPair(destinationCurrencies[0]!);
+    const secondPair = selectPair(destinationCurrencies[1]!);
+    expect(firstPair).toBeDefined();
+    expect(secondPair).toBeDefined();
+    const authorities = new Map([...initial.monetaryAuthorities].map(([id, authority]) => [
+      id, { ...authority, fxPools: new Map([...authority.fxPools]
+        .filter(([key]) => key === firstPair.pairId || key === secondPair.pairId)
+        .map(([key, pool]) => {
+          const floor = sourceCurrency === pool.baseCurrencyId
+            ? pool.minOperationalReserveBase : pool.minOperationalReserveQuote;
+          return [key, { ...pool, spotRateQuotePerBase: 1,
+            cash: new Map(pool.cash).set(sourceCurrency,
+              floor + (key === firstPair.pairId ? headroom : 1024)),
+          }] as const;
+        })) },
+    ] as const));
+    const seller = { ...f.sellerA, inputInventory: new Map([[IRON, 10]]) };
+    const buyerB = {
+      ...f.buyerA,
+      seed: { ...f.buyerA.seed, regionKey: secondDestination.seed.key },
+      wallet: new Map([[secondDestination.settlementCurrencyId, 1_000_000]]),
+    };
+    const markets = new Map([...initial.markets].filter(([, m]) =>
+      [f.source.seed.key, f.destination.seed.key, secondDestination.seed.key]
+        .includes(m.seed.regionKey),
+    ).map(([id, m]) => [id, { ...m,
+      priceByGood: new Map(m.priceByGood).set(IRON,
+        m.seed.regionKey === f.source.seed.key ? 1
+          : m.seed.regionKey === f.destination.seed.key ? 100 : 20),
+    }] as const));
+    const world: WorldState = {
+      ...f.world, markets,
+      regions: new Map([...f.world.regions, [secondDestination.regionId, secondDestination]]),
+      productionUnits: new Map([
+        [seller.productionUnitId, seller],
+        [f.buyerB.productionUnitId, f.buyerB],
+        [buyerB.productionUnitId, buyerB],
+      ]),
+      transportLinks: new Map([
+        [f.link.linkId, { ...f.link, travelTicks: 2 }],
+        [secondLink.linkId, { ...secondLink, travelTicks: 2 }],
+      ]),
+      monetaryAuthorities: authorities,
+    };
+    const options: M5AutonomousRegionalTradeOptions = {
+      ...f.options, settleMainMarketInPhase8: true,
+      infrastructureFactors: new Map([[f.link.linkId, 1], [secondLink.linkId, 1]]),
+      phase1TradeLawProvider: q => q.goodId === IRON &&
+        (q.linkId === f.link.linkId || q.linkId === secondLink.linkId) ? null : undefined,
+    };
+    const baseline = executeM5AutonomousRegionalTradeTick(
+      world, 7, households, (_phase, w) => w, options,
+    );
+    expect(baseline.phaseBoundaryError).toBeUndefined();
+    expect(baseline.reconciliationErrors).toBeNull();
+    const cargos = [...(baseline.world.shipments?.values() ?? [])];
+    const quantity = (linkId: typeof f.link.linkId) => cargos
+      .filter(c => c.transportLinkId === linkId).reduce((n, c) => n + c.quantity, 0);
+    // Explicit non-vacuous ranking and redirection controls.
+    if (headroom === 0) expect(quantity(f.link.linkId)).toBe(0);
+    else expect(quantity(f.link.linkId)).toBeGreaterThan(0);
+    if (headroom < 1024) expect(quantity(secondLink.linkId)).toBeGreaterThan(0);
+    else expect(quantity(secondLink.linkId)).toBe(0);
+    expect(quantity(f.link.linkId) + quantity(secondLink.linkId)).toBeCloseTo(10, 7);
+    const policy = { flowPressureAlpha: 0.25, flowCoefficient: 0.08,
+      reserveCoefficient: 0.02, maxAbsoluteLogMovePerTick: 0.03 };
+    const closed = executeM5AutonomousRegionalTradeTick(
+      world, 7, households, (_phase, w) => w,
+      { ...options, closeFxAtPhase11: policy },
+    );
+    expect(closed.phaseBoundaryError).toBeUndefined();
+    expect(closed.reconciliationErrors).toBeNull();
+    expect(closed.phaseTrace).toEqual([...Array(16).keys()]);
+    expect(closed.context.transactions).toEqual(baseline.context.transactions);
+    expect(closed.world.shipments).toEqual(baseline.world.shipments);
+    expect(closed.context.fxMonetaryClose?.activateTick).toBe(8);
+    expect(closed.context.fxMonetaryClose?.pools).toHaveLength(2);
+    expect(world.productionUnits.get(seller.productionUnitId)?.inputInventory.get(IRON)).toBe(10);
+    expect(world.shipments?.size ?? 0).toBe(0);
+  });
   it("keeps the paid Phase-7 quote through tick N and activates its successor for N+1", () => {
     const f = fixture();
     const pair = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()])
