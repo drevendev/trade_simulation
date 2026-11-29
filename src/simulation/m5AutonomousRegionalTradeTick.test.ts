@@ -183,6 +183,8 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(result.context.phase7FxReservations?.length).toBeGreaterThan(0);
     expect(phases.slice(0, 15).every(p => p.spot === pair.spotRateQuotePerBase)).toBe(true);
     const close = result.context.fxMonetaryClose!.pools[0]!;
+    expect(result.context.phase7DesiredFxFlowByLotOrdinal?.size).toBeGreaterThan(0);
+    expect(close.desiredDemandForBase + close.desiredSupplyOfBase).toBeGreaterThan(0);
     expect(close.nextSpot).not.toBe(close.currentSpot);
     expect(spot(result.world)).toBe(close.nextSpot);
     expect(cash(result.world)).toBe(phase11Cash);
@@ -193,6 +195,46 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
         if (phase === 7) nextPhase7Spot = spot(after);
       });
     expect(nextPhase7Spot).toBe(close.nextSpot);
+
+    // Exhaust the seller-invoice output reserve without changing any route,
+    // physical stock, wallet, spread or current spot. Compare to closed law.
+    const sourceCurrency = f.source.settlementCurrencyId;
+    const floor = sourceCurrency === pair.baseCurrencyId
+      ? pair.minOperationalReserveBase : pair.minOperationalReserveQuote;
+    const exhaustedWorld: WorldState = { ...world, monetaryAuthorities: new Map(
+      [...world.monetaryAuthorities].map(([id, a]) => [id, { ...a,
+        fxPools: new Map([...a.fxPools].map(([key, pool]) => [key, { ...pool,
+          cash: new Map(pool.cash).set(sourceCurrency, floor),
+        }])),
+      }]),
+    ) };
+    const exhausted = executeM5AutonomousRegionalTradeTick(
+      exhaustedWorld, 7, households, (_phase, w) => w, options,
+    );
+    expect(exhausted.phaseBoundaryError).toBeUndefined();
+    expect(exhausted.reconciliationErrors).toBeNull();
+    expect(exhausted.phaseTrace).toHaveLength(16);
+    const exhaustedClose = exhausted.context.fxMonetaryClose!.pools[0]!;
+    expect(exhausted.context.phase7FxReservations).toHaveLength(0);
+    expect(exhausted.context.transactions.filter(tx => tx.type === "FX_INPUT" ||
+      tx.type === "FX_OUTPUT" || tx.type === "SHIPMENT_DISPATCH")).toHaveLength(0);
+    expect(exhausted.context.phase7DesiredFxFlowByLotOrdinal)
+      .toEqual(result.context.phase7DesiredFxFlowByLotOrdinal);
+    expect(exhaustedClose.desiredDemandForBase).toBe(close.desiredDemandForBase);
+    expect(exhaustedClose.desiredSupplyOfBase).toBe(close.desiredSupplyOfBase);
+    expect(exhaustedClose.filledDemandForBase).toBe(0);
+    expect(exhaustedClose.filledSupplyOfBase).toBe(0);
+    expect(exhaustedClose.nextSpot).toBe(pair.spotRateQuotePerBase);
+    expect(cash(exhausted.world)).toEqual(cash(exhaustedWorld));
+    const closed = executeM5AutonomousRegionalTradeTick(
+      exhaustedWorld, 7, households, (_phase, w) => w,
+      { ...options, phase1TradeLawProvider: () => undefined },
+    );
+    expect(closed.phaseBoundaryError).toBeUndefined();
+    expect(closed.reconciliationErrors).toBeNull();
+    expect(closed.context.phase7DesiredFxFlowByLotOrdinal?.size).toBe(0);
+    expect(closed.context.fxMonetaryClose!.pools[0]!.desiredDemandForBase).toBe(0);
+    expect(closed.context.fxMonetaryClose!.pools[0]!.desiredSupplyOfBase).toBe(0);
   });
 });
 
