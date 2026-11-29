@@ -225,6 +225,14 @@ export function reconcileAndPlanFxClose(
   const reservations = new Map<string, FxReservation>();
   for (const reservation of context.phase7FxReservations ?? []) {
     if (reservation.tick !== context.tick || reservations.has(reservation.requestId)) fail("stale or duplicate reservation evidence");
+    const q = reservation.quote;
+    finite(q.desiredOutputAmount, "reserved desired FX output");
+    finite(q.feasibleOutputAmount, "reserved feasible FX output");
+    finite(q.requiredInputForFeasibleOutput, "reserved feasible FX input");
+    if (q.feasibleOutputAmount > q.desiredOutputAmount ||
+        ((q.feasibleOutputAmount === 0) !== (q.requiredInputForFeasibleOutput === 0))) {
+      fail("inconsistent FX reservation bounds");
+    }
     reservations.set(reservation.requestId, reservation);
   }
   const used = new Set<string>();
