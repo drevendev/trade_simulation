@@ -50,6 +50,28 @@ New to the simulation? Start here:
 - **[How the Local Market Works](docs/reference/local-market-guide.md)** — Price formation, supply/demand, shortage/surplus signals, and why deterministic ordering matters.
 - **[What Happens When a Trade Settles](docs/reference/market-settlement-and-taxes.md)** — Money and goods flow, buyer-gross vs. seller-net prices, consumption tax collection, and accounting reconciliation.
 
+## Run your first simulation
+
+Use Node.js 26.13.1 (the version tested in CI), or another supported stable release
+in the 22.x line (22.22.2 or newer), 24.x line (24.15.0 or newer), or 26.x line.
+Run from the repository root:
+
+```bash
+npm ci
+node src/diagnostics/runM4Quickstart.mjs
+```
+
+This executes the canonical TypeScript engine, using the deterministic M4 one-region
+preview fixture of `baseline-multistate-v1` (seed 42, 60 ticks). It prints the
+region, configuration version, realized production, gross wages, household purchases
+and capital formed. Production and purchases are mixed goods quantities, not GDP
+or currency values. Gross wages are in the region's settlement currency (ALP).
+The four measures are cumulative totals across all executed ticks, not final-tick
+values. This fixture demonstrates deterministic execution, not sustained economic
+activity or economic health; positive cumulative output does not establish either.
+Rerunning the same revision gives identical output. The Pages viewer displays saved-run data;
+this command actually runs the simulation and does not rewrite that data.
+
 ## Building and testing
 
 The current codebase is **TypeScript + Node.js + Vitest** for the canonical simulation engine.
