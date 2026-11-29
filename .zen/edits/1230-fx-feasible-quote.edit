@@ -1,0 +1,61 @@
+### FILE: src/simulation/fxMonetaryClose.ts
+<<<<<<< FIND
+    reservations.set(reservation.requestId, reservation);
+  }
+  const used = new Set<string>();
+=======
+    const pool = opening.pools.find(location => location.pool.pairId === q.pairId)?.pool;
+    if (!pool || q.spotRate !== pool.spotRateQuotePerBase ||
+        q.spread !== pool.transactionSpread ||
+        (q.direction !== "BASE_TO_QUOTE" && q.direction !== "QUOTE_TO_BASE")) {
+      fail("reservation quote differs from opening pool");
+    }
+    // Reprice the feasible output as an unconstrained desired amount. Only
+    // the canonical input calculation is used; this creates no reservation.
+    const fromBase = q.direction === "BASE_TO_QUOTE";
+    const feasibleQuote = quoteFxForPool(pool,
+      fromBase ? pool.baseCurrencyId : pool.quoteCurrencyId,
+      fromBase ? pool.quoteCurrencyId : pool.baseCurrencyId,
+      q.feasibleOutputAmount, { maxInputAmount: 0 });
+    if (q.requiredInputForFeasibleOutput !== feasibleQuote.requiredInputAmountAtDesiredOutput) {
+      fail("reservation feasible input differs from canonical quote");
+    }
+    reservations.set(reservation.requestId, reservation);
+  }
+  const used = new Set<string>();
+>>>>>>> REPLACE
+
+### FILE: src/simulation/fxMonetaryClose.test.ts
+<<<<<<< FIND
+  it("freezes quote and carried EMA with no actual exchange, including unfilled demand", () => {
+=======
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "rejects positive inconsistent %s feasible input before using reservation bounds", direction => {
+      const world = fixture();
+      const opening = captureFxCloseOpening(world, 7);
+      const paid = exchange(world, 7, direction);
+      expect(paid.settled).not.toBeNull();
+      const paidOpening = captureFxCloseOpening(paid.world, 7);
+      const q = paid.reservation.quote;
+      expect(q.requiredInputForFeasibleOutput).toBeGreaterThan(0);
+      const paidContext = context(7, paid.transactions, [paid.reservation]);
+      const valid = reconcileAndPlanFxClose(opening, paid.world, paidContext, POLICY);
+      expect(valid.pools[0]!.settlements).toBe(1);
+      expect(reconcileAndPlanFxClose(opening, world,
+        context(7, [], [paid.reservation]), POLICY).pools[0]!.settlements).toBe(0);
+      for (const factor of [0.5, 2]) {
+        const forged = { ...paid.reservation, quote: { ...q,
+          requiredInputForFeasibleOutput: q.requiredInputForFeasibleOutput * factor } };
+        expect(() => reconcileAndPlanFxClose(opening, world,
+          context(7, [], [forged]), POLICY)).toThrow(/feasible input differs from canonical quote/);
+        expect(() => reconcileAndPlanFxClose(opening, paid.world,
+          context(7, paid.transactions, [forged]), POLICY)).toThrow(/feasible input differs from canonical quote/);
+      }
+      expect(captureFxCloseOpening(world, 7)).toEqual(opening);
+      expect(captureFxCloseOpening(paid.world, 7)).toEqual(paidOpening);
+      expect(reconcileAndPlanFxClose(opening, paid.world, paidContext, POLICY)).toEqual(valid);
+    },
+  );
+
+  it("freezes quote and carried EMA with no actual exchange, including unfilled demand", () => {
+>>>>>>> REPLACE
