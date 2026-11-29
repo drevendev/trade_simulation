@@ -15,6 +15,8 @@ const phase1: PhaseHandler = (world, context) => context.phase === 1 ? {
 
 it("shrinks reverse-direction paid cargo before exhausting its quote reserve", () => {
   const { opening, options } = createM5PreviewScenario();
+  // Omit the optional policy entirely: this golden isolates Phase-7 settlement.
+  const { closeFxAtPhase11: _closePolicy, ...settlementOptions } = options;
   const baseline = buildInitialWorld(baselineScenario, baselineDefinitionPack,
     createDefaultSimulationConfig(), 42);
   const alpha = [...opening.monetaryAuthorities.values()].find(
@@ -50,7 +52,7 @@ it("shrinks reverse-direction paid cargo before exhausting its quote reserve", (
     let inputPaid = 0;
     const result = executeM5AutonomousRegionalTradeTick(
       world, M5_PREVIEW_TICK, phase1, (_phase, current) => current,
-      { ...options, closeFxAtPhase11: undefined }, (phase, before, after, context) => {
+      settlementOptions, (phase, before, after, context) => {
         if (phase !== 7) return;
         observed = true;
         const beforePool = before.monetaryAuthorities.get(beta.authorityId)!.fxPools.get(pair)!;
