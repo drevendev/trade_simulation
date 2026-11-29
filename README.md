@@ -52,7 +52,9 @@ New to the simulation? Start here:
 
 ## Run your first simulation
 
-With Node.js 22+ installed (use a supported version for the Vite toolchain), run from the repository root:
+Use Node.js 26.13.1 (the version tested in CI), or another supported stable release
+in the 22.x line (22.22.2 or newer), 24.x line (24.15.0 or newer), or 26.x line.
+Run from the repository root:
 
 ```bash
 npm ci
@@ -64,8 +66,10 @@ preview fixture of `baseline-multistate-v1` (seed 42, 60 ticks). It prints the
 region, configuration version, realized production, gross wages, household purchases
 and capital formed. Production and purchases are mixed goods quantities, not GDP
 or currency values. Gross wages are in the region's settlement currency (ALP).
-The fixture produces positive totals for all four measures; rerunning the same
-revision gives identical output. The Pages viewer displays saved-run data;
+The four measures are cumulative totals across all executed ticks, not final-tick
+values. This fixture demonstrates deterministic execution, not sustained economic
+activity or economic health; positive cumulative output does not establish either.
+Rerunning the same revision gives identical output. The Pages viewer displays saved-run data;
 this command actually runs the simulation and does not rewrite that data.
 
 ## Building and testing
