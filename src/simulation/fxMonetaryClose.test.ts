@@ -115,6 +115,43 @@ describe("M5 #675 / M5-FX-CLOSE-001 real FX monetary close", () => {
     expect(resolveCanonicalFxPool(world, PAIR).pool.cash.get(before.baseCurrencyId)).toBe(10_000);
   });
 
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "rejects malformed %s reservation bounds independently of settlement", direction => {
+      const world = fixture();
+      const opening = captureFxCloseOpening(world, 7);
+      const paid = exchange(world, 7, direction);
+      expect(paid.settled).not.toBeNull();
+      const ctx = context(7, paid.transactions, [paid.reservation]);
+      const valid = reconcileAndPlanFxClose(opening, paid.world, ctx, POLICY);
+      expect(valid.pools[0]!.settlements).toBe(1);
+      const paidOpening = captureFxCloseOpening(paid.world, 7);
+      const q = paid.reservation.quote;
+      const corruptions = [
+        { feasibleOutputAmount: NaN },
+        { feasibleOutputAmount: Infinity },
+        { requiredInputForFeasibleOutput: NaN },
+        { requiredInputForFeasibleOutput: Infinity },
+        { feasibleOutputAmount: -1 },
+        { requiredInputForFeasibleOutput: -1 },
+        { feasibleOutputAmount: q.desiredOutputAmount + 1 },
+        { feasibleOutputAmount: 0 },
+        { requiredInputForFeasibleOutput: 0 },
+      ];
+      for (const corruption of corruptions) {
+        const forged = { ...paid.reservation, quote: { ...q, ...corruption } };
+        // Check paid and unredeemed evidence; neither is allowed to carry
+        // invalid promises even when there are no legs to compare.
+        expect(() => reconcileAndPlanFxClose(opening, paid.world,
+          context(7, paid.transactions, [forged]), POLICY)).toThrow(/M5 FX close/);
+        expect(() => reconcileAndPlanFxClose(opening, world,
+          context(7, [], [forged]), POLICY)).toThrow(/M5 FX close/);
+      }
+      expect(captureFxCloseOpening(world, 7)).toEqual(opening);
+      expect(captureFxCloseOpening(paid.world, 7)).toEqual(paidOpening);
+      expect(reconcileAndPlanFxClose(opening, paid.world, ctx, POLICY)).toEqual(valid);
+    },
+  );
+
   it("freezes quote and carried EMA with no actual exchange, including unfilled demand", () => {
     const world = changePool(fixture(), p => ({ ...p, flowPressureEma: 0.8,
       cash: new Map(p.cash).set(p.baseCurrencyId, p.minOperationalReserveBase) }));
