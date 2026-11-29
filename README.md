@@ -41,7 +41,7 @@ Its 240-tick deterministic acceptance gate and milestone representation are reco
 [implementation ledger](docs/spec/implementation_status.csv). The release was published after
 machine-recorded merge provenance, through the repository's mechanical release workflow.
 
-**Interactive viewer:** [Open the GitHub Pages milestone viewer](https://drevendev.github.io/trade_simulation/) — the repository source defaults to an M4 saved-run spotlight, can switch to the real M3 market ticks, and provides six separately expandable M4, M3, M2, M1, M0 and legacy chapters. Existing M3 price/quantity charts and milestone data remain available inside their chapters. This source-level note does not assert that the latest Pages build has deployed.
+**Interactive viewer:** [Open the GitHub Pages milestone viewer](https://drevendev.github.io/trade_simulation/) — the repository source defaults to an M4 saved-run spotlight, can switch to the real M3 market ticks, and provides six separately expandable M4, M3, M2, M1, M0 and legacy chapters. Existing M3 price/quantity charts and milestone data remain available inside their chapters. This source-level note does not assert that the latest Pages build has deployed. The main dashboard is distinct from the [M5 Trade & FX technical preview (read-only; static sample)](https://drevendev.github.io/trade_simulation/m5.html), which follows paid dispatch, finite FX settlement and a subsequent delivery receipt. M5 integrated acceptance and release are still pending; see the [implementation ledger](docs/spec/implementation_status.csv).
 
 ## Understanding M3 local markets
 
@@ -139,8 +139,8 @@ is generated from that file and is presentation only. The summary below follows 
   satisfied the release workflow. This published release is historical; it is not a claim that later
   M5–M12 requirements are implemented.
 
-**Not implemented yet (later milestones M5–M8):**
-- Inter-regional transport, trade logistics and FX (M5)
+**Not implemented yet in full (later milestones M5–M8):**
+- Inter-regional transport, trade logistics and FX (M5; partial implementation)
 - Fiscal policy, governance, clans and debt (M6)
 - Monetary policy and currency dynamics (M7)
 - Demography, migration and expansion (M8)
