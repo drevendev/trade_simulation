@@ -248,6 +248,32 @@ describe("M5 #672 atomic settleFx / Handoff-04 §§19–21", () => {
     expect(ctx.priorTransactions).toEqual([]);
   });
 
+  it("rejects malformed original reservation demand and inconsistent zero-fill quotes", () => {
+    const { world, request, pool, payer, recipient } = fixture();
+    const ctx = context(world, request);
+    const payerBefore = readActorWallet(world, payer).get(request.inputCurrencyId);
+    const recipientBefore = readActorWallet(world, recipient).get(request.outputCurrencyId);
+    const quote = ctx.reservation.quote;
+    const malformed = [
+      { ...quote, desiredOutputAmount: Number.NaN },
+      { ...quote, desiredOutputAmount: Number.POSITIVE_INFINITY },
+      { ...quote, desiredOutputAmount: -1 },
+      { ...quote, feasibleOutputAmount: 0 },
+      { ...quote, requiredInputForFeasibleOutput: 0 },
+    ];
+    for (const bad of malformed) {
+      expect(() => settleFx(world, request, {
+        ...ctx, reservation: { ...ctx.reservation, quote: bad },
+      })).toThrow(/reserved desired output|invalid reserved amount/);
+      expect(resolveCanonicalFxPool(world, PAIR).pool).toBe(pool);
+      expect(readActorWallet(world, payer).get(request.inputCurrencyId)).toBe(payerBefore);
+      expect(readActorWallet(world, recipient).get(request.outputCurrencyId)).toBe(recipientBefore);
+      expect(ctx.priorTransactions).toEqual([]);
+    }
+    expect(settleFx(world, request, context(world, request, 2))?.receipt.outputAmount).toBe(2);
+    expect(settleFx(world, request, context(world, request, 0))).toBeNull();
+  });
+
   it("refuses a duplicate settlement ID before any pool or wallet change", () => {
     const { world, request } = fixture();
     const first = settleFx(world, request, context(world, request))!;
