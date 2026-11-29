@@ -1,11 +1,10 @@
 /**
  * Entry point of the canonical TypeScript engine.
  *
- * This file exists so that the toolchain has something to compile, test and build.
- * It deliberately contains **no canonical economics**: REQ-MIGRATION-003 placed the
- * Config, Domain, Simulation and Diagnostics module areas under `src/`, and the
- * canonical subsystems arrive from M1 onward. Anything economic added here before
- * then would be implementing the specification in the wrong order.
+ * This entry point reports toolchain status; it is not the simulation runner.
+ * Canonical economic subsystems live under the Config, Domain and Simulation
+ * module areas. See src/simulation/index.ts for the engine API and the README
+ * for a runnable diagnostic example.
  */
 
 export interface ToolchainStatus {
