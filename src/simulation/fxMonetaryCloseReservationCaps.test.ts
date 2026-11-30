@@ -109,4 +109,62 @@ describe("M5 #675 exact redeemed FX reservation authority", () => {
         context(tick, paid.transactions, [authentic]), POLICY)).toEqual(exact);
     },
   );
+
+  it.each([
+    ["BASE_TO_QUOTE", "FX_INPUT"],
+    ["BASE_TO_QUOTE", "FX_OUTPUT"],
+    ["QUOTE_TO_BASE", "FX_INPUT"],
+    ["QUOTE_TO_BASE", "FX_OUTPUT"],
+  ] as const)("independently rejects %s %s cap overruns", (direction, legType) => {
+    const world = fixture(), tick = 8;
+    const opening = captureFxCloseOpening(world, tick);
+    const walletSnapshot = (w: WorldState) => [...w.states].map(([id, state]) =>
+      [id, [...state.treasury.entries()]] as const);
+    const openingWallets = walletSnapshot(world);
+    const paid = exchange(world, tick, direction);
+    expect(paid.settled).not.toBeNull();
+    const authentic = paid.reservation;
+    const [input, output] = paid.settled!.ledgerLegs;
+    const before = captureFxCloseOpening(paid.world, tick);
+    const paidWallets = walletSnapshot(paid.world);
+    expect(paidWallets).not.toEqual(openingWallets);
+    const exact = reconcileAndPlanFxClose(opening, paid.world,
+      context(tick, paid.transactions, [authentic]), POLICY);
+    expect(exact.pools[0]!.settlements).toBe(1);
+    expect(input.moneyAmount).toBe(authentic.quote.requiredInputForFeasibleOutput);
+    expect(output.moneyAmount).toBe(authentic.quote.feasibleOutputAmount);
+
+    // Perturb just one journal leg, not the canonically priced reservation.
+    // Both journal amount fields agree; the rate and pool residual remain
+    // inside their legitimate accounting tolerance. Only one spending cap
+    // is exceeded, so the other cap cannot mask a missing guard.
+    const delta = opening.moneyEpsilon / 4;
+    const forged = paid.settled!.ledgerLegs.map(leg => leg.type === legType
+      ? { ...leg, amount: leg.moneyAmount + delta, moneyAmount: leg.moneyAmount + delta }
+      : leg);
+    const [forgedInput, forgedOutput] = forged;
+    const inputCap = authentic.quote.requiredInputForFeasibleOutput;
+    const outputCap = authentic.quote.feasibleOutputAmount;
+    expect(forgedInput!.moneyAmount > inputCap).toBe(legType === "FX_INPUT");
+    expect(forgedOutput!.moneyAmount > outputCap).toBe(legType === "FX_OUTPUT");
+    const pool = resolveCanonicalFxPool(world, PAIR).pool;
+    const expectedInput = direction === "BASE_TO_QUOTE"
+      ? forgedOutput!.moneyAmount / (pool.spotRateQuotePerBase * (1 - pool.transactionSpread))
+      : forgedOutput!.moneyAmount * pool.spotRateQuotePerBase * (1 + pool.transactionSpread);
+    expect(Math.abs(expectedInput - forgedInput!.moneyAmount)).toBeLessThan(opening.moneyEpsilon);
+    const afterPool = resolveCanonicalFxPool(paid.world, PAIR).pool;
+    expect(Math.abs(afterPool.cash.get(input.currencyId)! -
+      pool.cash.get(input.currencyId)! - forgedInput!.moneyAmount)).toBeLessThan(opening.moneyEpsilon);
+    expect(Math.abs(afterPool.cash.get(output.currencyId)! -
+      pool.cash.get(output.currencyId)! + forgedOutput!.moneyAmount)).toBeLessThan(opening.moneyEpsilon);
+
+    expect(() => reconcileAndPlanFxClose(opening, paid.world,
+      context(tick, forged, [authentic]), POLICY)).toThrow(/matching unspent reservation/);
+    expect(walletSnapshot(world)).toEqual(openingWallets);
+    expect(walletSnapshot(paid.world)).toEqual(paidWallets);
+    expect(captureFxCloseOpening(world, tick)).toEqual(opening);
+    expect(captureFxCloseOpening(paid.world, tick)).toEqual(before);
+    expect(reconcileAndPlanFxClose(opening, paid.world,
+      context(tick, paid.transactions, [authentic]), POLICY)).toEqual(exact);
+  });
 });
