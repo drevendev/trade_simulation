@@ -152,6 +152,34 @@ describe("M5 #675 / M5-FX-CLOSE-001 real FX monetary close", () => {
     },
   );
 
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "rejects positive inconsistent %s feasible input before using reservation bounds", direction => {
+      const world = fixture();
+      const opening = captureFxCloseOpening(world, 7);
+      const paid = exchange(world, 7, direction);
+      expect(paid.settled).not.toBeNull();
+      const paidOpening = captureFxCloseOpening(paid.world, 7);
+      const q = paid.reservation.quote;
+      expect(q.requiredInputForFeasibleOutput).toBeGreaterThan(0);
+      const paidContext = context(7, paid.transactions, [paid.reservation]);
+      const valid = reconcileAndPlanFxClose(opening, paid.world, paidContext, POLICY);
+      expect(valid.pools[0]!.settlements).toBe(1);
+      expect(reconcileAndPlanFxClose(opening, world,
+        context(7, [], [paid.reservation]), POLICY).pools[0]!.settlements).toBe(0);
+      for (const factor of [0.5, 2]) {
+        const forged = { ...paid.reservation, quote: { ...q,
+          requiredInputForFeasibleOutput: q.requiredInputForFeasibleOutput * factor } };
+        expect(() => reconcileAndPlanFxClose(opening, world,
+          context(7, [], [forged]), POLICY)).toThrow(/feasible input differs from canonical quote/);
+        expect(() => reconcileAndPlanFxClose(opening, paid.world,
+          context(7, paid.transactions, [forged]), POLICY)).toThrow(/feasible input differs from canonical quote/);
+      }
+      expect(captureFxCloseOpening(world, 7)).toEqual(opening);
+      expect(captureFxCloseOpening(paid.world, 7)).toEqual(paidOpening);
+      expect(reconcileAndPlanFxClose(opening, paid.world, paidContext, POLICY)).toEqual(valid);
+    },
+  );
+
   it("freezes quote and carried EMA with no actual exchange, including unfilled demand", () => {
     const world = changePool(fixture(), p => ({ ...p, flowPressureEma: 0.8,
       cash: new Map(p.cash).set(p.baseCurrencyId, p.minOperationalReserveBase) }));
