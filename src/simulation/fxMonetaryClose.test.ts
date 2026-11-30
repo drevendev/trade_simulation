@@ -398,6 +398,43 @@ describe("M5 #675 / M5-FX-CLOSE-001 real FX monetary close", () => {
     },
   );
 
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "rejects a sub-epsilon noncanonical %s execution price with balanced stocks", direction => {
+      const world = fixture(), opening = captureFxCloseOpening(world, 4);
+      const paid = exchange(world, 4, direction);
+      expect(paid.settled).not.toBeNull();
+      const valid = context(4, paid.transactions, [paid.reservation]);
+      expect(reconcileAndPlanFxClose(opening, paid.world, valid, POLICY).pools[0]!.settlements).toBe(1);
+
+      const input = paid.transactions[0]! as FxLedgerLeg;
+      expect(input.type).toBe("FX_INPUT");
+      if (input.fromAccount.type !== "ACTOR" || input.fromAccount.actor.type !== "STATE") {
+        throw new Error("fixture requires a State payer");
+      }
+      const payerId = input.fromAccount.actor.stateId;
+      const currency = input.currencyId!;
+      const forgedAmount = input.moneyAmount - 2 ** -32;
+      const difference = input.moneyAmount - forgedAmount;
+      expect(difference).toBeGreaterThan(0);
+      expect(difference).toBeLessThan(opening.moneyEpsilon);
+      expect(forgedAmount).toBeLessThanOrEqual(paid.reservation.quote.requiredInputForFeasibleOutput);
+      const forgedPoolWorld = changePool(paid.world, p => ({
+        ...p, cash: new Map(p.cash).set(currency, p.cash.get(currency)! - difference),
+      }));
+      const payer = forgedPoolWorld.states.get(payerId)!;
+      const forgedWorld = { ...forgedPoolWorld, states: new Map(forgedPoolWorld.states).set(payerId, {
+        ...payer, treasury: new Map(payer.treasury).set(currency, payer.treasury.get(currency)! + difference),
+      }) };
+      const before = captureFxCloseOpening(forgedWorld, 4);
+      expect(before.money).toEqual(captureFxCloseOpening(paid.world, 4).money);
+      const forged = context(4, [{ ...input, moneyAmount: forgedAmount, amount: forgedAmount },
+        ...paid.transactions.slice(1)], [paid.reservation]);
+      expect(() => reconcileAndPlanFxClose(opening, forgedWorld, forged, POLICY))
+        .toThrow(/FX legs disagree with opening spot\/spread/);
+      expect(captureFxCloseOpening(forgedWorld, 4)).toEqual(before);
+    },
+  );
+
   it("detects both money creation and a globally balanced unjournaled pool transfer", () => {
     const world = fixture(), opening = captureFxCloseOpening(world, 0);
     const { pool } = resolveCanonicalFxPool(world, PAIR);

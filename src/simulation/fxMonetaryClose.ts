@@ -270,10 +270,11 @@ export function reconcileAndPlanFxClose(
     const baseToQuote = input.currencyId === pool.baseCurrencyId && output.currencyId === pool.quoteCurrencyId;
     const quoteToBase = input.currencyId === pool.quoteCurrencyId && output.currencyId === pool.baseCurrencyId;
     if (!baseToQuote && !quoteToBase) fail("FX legs name incorrect currencies");
-    const expectedInput = baseToQuote
-      ? output.moneyAmount / (pool.spotRateQuotePerBase * (1 - pool.transactionSpread))
-      : output.moneyAmount * pool.spotRateQuotePerBase * (1 + pool.transactionSpread);
-    if (!Number.isFinite(expectedInput) || Math.abs(expectedInput - input.moneyAmount) > opening.moneyEpsilon) fail("FX legs disagree with opening spot/spread");
+    // Settlement posts the canonical quote's exact input for its realized output.
+    // Stock reconciliation epsilon must not authorize a different execution price.
+    const executionQuote = quoteFxForPool(pool, input.currencyId, output.currencyId,
+      output.moneyAmount, { maxInputAmount: 0 });
+    if (input.moneyAmount !== executionQuote.requiredInputAmountAtDesiredOutput) fail("FX legs disagree with opening spot/spread");
     const reservation = reservations.get(input.fxReservationRequestId);
     if (!reservation || used.has(reservation.requestId) || reservation.quote.pairId !== pairId ||
         reservation.payerKey !== actorRefKey(input.source!) ||
