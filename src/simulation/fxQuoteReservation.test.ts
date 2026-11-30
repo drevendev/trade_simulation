@@ -129,6 +129,42 @@ describe("M5 finite FX pool quote and reservations — Issue #671", () => {
       .feasibleOutputAmount).toBe(near);
   });
 
+  it.each([[BASE, QUOTE], [QUOTE, BASE]] as const)(
+    "never rounds up remaining output after a prior reservation: %s to %s",
+    (from, to) => {
+      const big = 1e16;
+      const source = pool({
+        cash: new Map([[BASE, big], [QUOTE, big]]),
+        spotRateQuotePerBase: 1,
+        transactionSpread: 0,
+        minOperationalReserveBase: 0,
+        minOperationalReserveQuote: 0,
+      });
+      const unsafe = big - 5;
+      expect(unsafe).toBe(big - 4);
+      expect(unsafe + 5).toBe(big);
+      expect(BigInt(unsafe) + 5n - BigInt(big)).toBe(1n);
+
+      const q = quoteFxForPool(source, from, to, big, {
+        reservedOutputAmount: 5,
+      });
+      expect(q.maxOutputByPoolReserve).toBe(big - 6);
+      expect(q.feasibleOutputAmount).toBe(big - 6);
+      expect(q.requiredInputForFeasibleOutput).toBe(big - 6);
+      expect(BigInt(q.feasibleOutputAmount) + 5n <= BigInt(big)).toBe(true);
+      expect(q.reserveLimited).toBe(true);
+
+      // Exact remainder and a smaller legitimate fill are not reduced.
+      expect(quoteFxForPool(source, from, to, big, {
+        reservedOutputAmount: 4,
+      }).feasibleOutputAmount).toBe(big - 4);
+      expect(quoteFxForPool(source, from, to, 10, {
+        reservedOutputAmount: 5,
+      }).feasibleOutputAmount).toBe(10);
+      expect([...source.cash]).toEqual([[BASE, big], [QUOTE, big]]);
+    },
+  );
+
   it("refuses a previously reserved full-stock promise when a tiny floor cannot survive", () => {
     const big = 1e16;
     const source = pool({
