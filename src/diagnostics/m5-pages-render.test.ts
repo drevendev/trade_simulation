@@ -412,6 +412,59 @@ describe("M5 Pages source-backed shell", () => {
     }
   });
 
+  it.each([
+    ["reused due ID", 8, true, "reuses a prior shipment identity for dispatch"],
+    ["premature delivery", 9, false, "before its scheduled arrival"],
+    ["repeated delivery", 7, false, "repeats a prior delivery receipt"],
+    ["reused delivered ID", 7, true, "reuses a prior shipment identity for dispatch"],
+  ] as const)("rejects adjacent receipts with %s but retains the paid dispatch", async (
+    _case, dueTick, redispatch, expected,
+  ) => {
+    const route = valid.routes[0]!;
+    const priorCargo = { ...shipment, arrivalTick: dueTick };
+    const prior: M5TradeTickPreview = {
+      ...valid,
+      routes: [{
+        ...route, departures: [priorCargo],
+        arrivals: dueTick === 7 ? [priorCargo] : [],
+        inTransitCount: dueTick === 7 ? 0 : 1,
+      }],
+    };
+    const nextCargo = { ...priorCargo, arrivalTick: 8 };
+    const next: M5TradeTickPreview = {
+      ...valid, tick: 8,
+      routes: [{
+        ...route, arrivals: [nextCargo],
+        departures: redispatch ? [nextCargo] : [],
+        status: redispatch ? "PAID_DISPATCH" : "NO_PAID_DISPATCH",
+        dispatchedWeightUnits: redispatch ? route.dispatchedWeightUnits : 0,
+        inTransitCount: 0,
+      }],
+      fxPools: valid.fxPools.map(pool => ({ ...pool, spotBefore: pool.spotAfter })),
+    };
+    // Each receipt is valid in isolation, including an instant paid shipment.
+    response = JSON.stringify(next);
+    const isolated = await open(360);
+    try {
+      expect(await isolated.locator("#status").innerText()).toContain("source-backed data loaded");
+    } finally {
+      await isolated.close();
+    }
+    response = JSON.stringify(prior);
+    arrivalResponse = JSON.stringify(next);
+    const page = await open(360);
+    try {
+      await page.waitForFunction(() =>
+        !(document.getElementById("arrival-status")?.textContent ?? "").includes("Loading"));
+      expect(await page.locator("#status").innerText()).toContain("source-backed data loaded");
+      expect(await page.locator("#arrival-status").innerText()).toContain(expected);
+      expect(await page.locator("#arrival-routes article").count()).toBe(0);
+      expect(await page.locator("#routes").innerText()).toContain("Paid dispatch");
+    } finally {
+      await page.close();
+    }
+  });
+
   it("rejects an arrival with forged route endpoints even when its paid cargo matches", async () => {
     response = publishedM5Source;
     const arrival = JSON.parse(publishedM5Arrival) as M5TradeTickPreview;
