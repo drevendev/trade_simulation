@@ -279,8 +279,8 @@ export function reconcileAndPlanFxClose(
         reservation.payerKey !== actorRefKey(input.source!) ||
         reservation.quote.direction !== (baseToQuote ? "BASE_TO_QUOTE" : "QUOTE_TO_BASE") ||
         reservation.quote.spotRate !== pool.spotRateQuotePerBase || reservation.quote.spread !== pool.transactionSpread ||
-        input.moneyAmount > reservation.quote.requiredInputForFeasibleOutput + opening.moneyEpsilon ||
-        output.moneyAmount > reservation.quote.feasibleOutputAmount + opening.moneyEpsilon) fail("FX settlement lacks a matching unspent reservation");
+        input.moneyAmount > reservation.quote.requiredInputForFeasibleOutput ||
+        output.moneyAmount > reservation.quote.feasibleOutputAmount) fail("FX settlement lacks a matching unspent reservation");
     used.add(reservation.requestId);
     flow.settlements += 1;
     if (baseToQuote) {
