@@ -274,6 +274,48 @@ describe("M5 #672 atomic settleFx / Handoff-04 §§19–21", () => {
     expect(settleFx(world, request, context(world, request, 0))).toBeNull();
   });
 
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "refuses inconsistent %s reservation prices before posting", direction => {
+      const { world, request, payer, recipient, pool } = fixture();
+      const req: FxSettlementRequest = direction === "BASE_TO_QUOTE" ? request : {
+        ...request, payer: recipient, recipient: payer,
+        inputCurrencyId: pool.quoteCurrencyId, outputCurrencyId: pool.baseCurrencyId,
+      };
+      const ctx = context(world, req);
+      const q = ctx.reservation.quote;
+      const beforePayer = [...readActorWallet(world, req.payer)];
+      const beforeRecipient = [...readActorWallet(world, req.recipient)];
+      const beforePool = [...pool.cash];
+      const full = settleFx(world, req, ctx);
+      expect(full?.receipt.outputAmount).toBe(10);
+      expect(q.requiredInputForFeasibleOutput).toBeGreaterThan(0);
+      for (const factor of [0.5, 2]) {
+        for (const forged of [
+          { ...q, requiredInputForFeasibleOutput: q.requiredInputForFeasibleOutput * factor },
+          { ...q, requiredInputAmountAtDesiredOutput: q.requiredInputAmountAtDesiredOutput * factor },
+        ]) {
+          expect(() => settleFx(world, req, {
+            ...ctx, reservation: { ...ctx.reservation, quote: forged },
+          })).toThrow(/reservation input differs from canonical quote/);
+        }
+      }
+      const empty = context(world, req, 0);
+      expect(settleFx(world, req, empty)).toBeNull();
+      expect(() => settleFx(world, req, {
+        ...empty, reservation: { ...empty.reservation, quote: {
+          ...empty.reservation.quote, requiredInputAmountAtDesiredOutput: 1,
+        } },
+      })).toThrow(/reservation input differs from canonical quote/);
+      expect(settleFx(world, req, context(world, req, 2))?.receipt.outputAmount).toBe(2);
+      expect([...readActorWallet(world, req.payer)]).toEqual(beforePayer);
+      expect([...readActorWallet(world, req.recipient)]).toEqual(beforeRecipient);
+      expect([...resolveCanonicalFxPool(world, PAIR).pool.cash]).toEqual(beforePool);
+      expect(ctx.priorTransactions).toEqual([]);
+      expect(empty.priorTransactions).toEqual([]);
+      expect(settleFx(world, req, ctx)).toEqual(full);
+    },
+  );
+
   it("refuses a duplicate settlement ID before any pool or wallet change", () => {
     const { world, request } = fixture();
     const first = settleFx(world, request, context(world, request))!;
