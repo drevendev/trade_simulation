@@ -413,20 +413,27 @@ describe("M5 Pages source-backed shell", () => {
   });
 
   it.each([
-    ["reused due ID", 8, true, "reuses a prior shipment identity for dispatch"],
-    ["premature delivery", 9, false, "before its scheduled arrival"],
-    ["repeated delivery", 7, false, "repeats a prior delivery receipt"],
-    ["reused delivered ID", 7, true, "reuses a prior shipment identity for dispatch"],
+    ["reused due ID", 8, true, false, "reuses a prior shipment identity for dispatch"],
+    ["premature delivery", 9, false, false, "before its scheduled arrival"],
+    ["repeated delivery", 7, false, false, "repeats a prior delivery receipt"],
+    ["reused delivered ID", 7, true, false, "reuses a prior shipment identity for dispatch"],
+    ["reused carried arrival ID", 7, true, true, "reuses a prior shipment identity for dispatch"],
+    ["repeated carried arrival", 7, false, true, "repeats a prior delivery receipt"],
   ] as const)("rejects adjacent receipts with %s but retains the paid dispatch", async (
-    _case, dueTick, redispatch, expected,
+    _case, dueTick, redispatch, arrivalOnly, expected,
   ) => {
     const route = valid.routes[0]!;
-    const priorCargo = { ...shipment, arrivalTick: dueTick };
+    // An arrival-only identity belongs to cargo dispatched before the observed tick.
+    // Keep an independent paid shipment so that the original dispatch is visible.
+    const priorCargo = {
+      ...shipment, arrivalTick: dueTick,
+      id: arrivalOnly ? "sh:carried:arrival-only" : shipment.id,
+    };
     const prior: M5TradeTickPreview = {
       ...valid,
       routes: [{
-        ...route, departures: [priorCargo],
-        arrivals: dueTick === 7 ? [priorCargo] : [],
+        ...route, departures: arrivalOnly ? [shipment] : [priorCargo],
+        arrivals: arrivalOnly ? [shipment, priorCargo] : dueTick === 7 ? [priorCargo] : [],
         inTransitCount: dueTick === 7 ? 0 : 1,
       }],
     };
