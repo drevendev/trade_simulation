@@ -1,0 +1,8 @@
+### FILE: src/simulation/fxMonetaryClose.ts
+<<<<<<< FIND
+        input.moneyAmount > reservation.quote.requiredInputForFeasibleOutput + opening.moneyEpsilon ||
+        output.moneyAmount > reservation.quote.feasibleOutputAmount + opening.moneyEpsilon) fail("FX settlement lacks a matching unspent reservation");
+=======
+        input.moneyAmount > reservation.quote.requiredInputForFeasibleOutput ||
+        output.moneyAmount > reservation.quote.feasibleOutputAmount) fail("FX settlement lacks a matching unspent reservation");
+>>>>>>> REPLACE
