@@ -200,6 +200,18 @@ export function settleFx(
     throw new Error("settleFx: invalid reserved amount");
   }
 
+  // A finite cap alone is not evidence of a canonical quote. Reprice the
+  // promised quantities without allocating live cash or reserve capacity.
+  const reservedQuote = reservation.quote;
+  const inputAt = (output: number): number => quoteFxForPool(
+    pool, request.inputCurrencyId, request.outputCurrencyId, output,
+    { maxInputAmount: 0 },
+  ).requiredInputAmountAtDesiredOutput;
+  if (reservedQuote.requiredInputForFeasibleOutput !== inputAt(reservedQuote.feasibleOutputAmount) ||
+      reservedQuote.requiredInputAmountAtDesiredOutput !== inputAt(reservedQuote.desiredOutputAmount)) {
+    throw new Error("settleFx: reservation input differs from canonical quote");
+  }
+
   const payerCash = readActorWallet(world, request.payer).get(request.inputCurrencyId) ?? 0;
   const recipientCash = readActorWallet(world, request.recipient).get(request.outputCurrencyId) ?? 0;
   amount(payerCash, "payer input cash");
