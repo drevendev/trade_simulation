@@ -1,0 +1,44 @@
+### FILE: docs/index.html
+<<<<<<< FIND
+<span class="showcase-provenance">Physical production · labor · essential needs</span>
+=======
+<span id="showcase-mode-subtitle" class="showcase-provenance">Physical production · labor · essential needs</span>
+>>>>>>> REPLACE
+
+### FILE: src/diagnostics/m4-pages-render.test.ts
+<<<<<<< FIND
+      expect(await page.locator("#showcase-milestone").inputValue()).toBe("m4");
+      await page.locator("#showcase-milestone").selectOption("m3");
+      expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M3 MARKET RUN");
+=======
+      expect(await page.locator("#showcase-milestone").inputValue()).toBe("m4");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
+      await page.locator("#showcase-milestone").selectOption("m3");
+      expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M3 MARKET RUN");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
+>>>>>>> REPLACE
+
+### FILE: src/diagnostics/m4-pages-render.test.ts
+<<<<<<< FIND
+      expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M4 SAVED RUN");
+      expect(await page.locator("#m4-run-summary").innerText()).toContain("Selected scenario:");
+=======
+      expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M4 SAVED RUN");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
+      expect(await page.locator("#m4-run-summary").innerText()).toContain("Selected scenario:");
+>>>>>>> REPLACE
+
+### FILE: src/diagnostics/m4-pages-render.test.ts
+<<<<<<< FIND
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(0);
+      await page.locator("#showcase-milestone").selectOption("m4");
+      expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
+=======
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(0);
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
+      await page.locator("#showcase-milestone").selectOption("m4");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
+      expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
+>>>>>>> REPLACE
