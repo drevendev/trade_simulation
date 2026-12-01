@@ -189,16 +189,19 @@
     description.textContent = m4
       ? "Scrub actual sampled ticks from a validated closed-economy run. These values measure what happened, not why."
       : "Scrub real market ticks. Prices, physical quantities and cash transfers have separate units.";
+    if (run.status !== "ready") {
+      source.textContent = run.status === "loading"
+        ? "Awaiting " + mode.toUpperCase() + " artifact validation."
+        : "No validated " + mode.toUpperCase() + " artifact is available for this selection.";
+      summary.textContent = run.status === "loading" ? "Loading verified " + mode.toUpperCase() + " observations…" :
+        "No validated " + mode.toUpperCase() + " observations were loaded.";
+      return unavailable(run.status === "loading" ? "Loading samples…" : run.error);
+    }
     const selectedFiles = new URLSearchParams(location.search).getAll("m4");
     const sourceFile = m4 && selectedFiles.length === 1 ? selectedFiles[0] : "m4-preview.json";
     source.textContent = m4
       ? "Selected validated " + sourceFile + " artifact. Detailed charts and exact values live in the M4 chapter."
       : "Validated m3-preview.json artifact. Detailed charts and settlement receipts live in the M3 chapter.";
-    if (run.status !== "ready") {
-      summary.textContent = run.status === "loading" ? "Loading verified " + mode.toUpperCase() + " observations…" :
-        "No validated " + mode.toUpperCase() + " observations were loaded.";
-      return unavailable(run.status === "loading" ? "Loading samples…" : run.error);
-    }
     const data = run.data;
     const samples = m4 ? data.samples : data.ticks;
     if (m4) {
