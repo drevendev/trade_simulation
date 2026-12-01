@@ -110,6 +110,18 @@
             tick.sellerNetReceipt + tick.consumptionTaxCollected))) {
         return "M3 tick settlement mismatch";
       }
+      // With every executed tick present, no unobserved flow remains.
+      if (p.ticks.length === p.scenario.ticksExecuted) {
+        for (const field of flowFields) {
+          const sampled = p.ticks.reduce((sum, tick) => sum + tick[field], 0);
+          const total = p.totals[field];
+          const roundingMargin = Math.max(1e-9,
+            8 * Number.EPSILON * p.ticks.length * Math.max(1, sampled, total));
+          if (Math.abs(sampled - total) > roundingMargin) {
+            return "M3 complete history total mismatch";
+          }
+        }
+      }
     }
     return null;
   }
