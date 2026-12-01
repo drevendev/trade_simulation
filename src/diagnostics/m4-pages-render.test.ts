@@ -474,8 +474,10 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
       const m3 = JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
       await page.waitForFunction(() => !(document.getElementById("m3-preview-body")?.textContent ?? "").includes("Loading the M3 local market"));
       expect(await page.locator("#showcase-milestone").inputValue()).toBe("m4");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
       await page.locator("#showcase-milestone").selectOption("m3");
       expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M3 MARKET RUN");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
       expect(await page.locator("#m4-run-summary").innerText()).toContain(m3.market.regionName);
       expect(await page.locator("#m4-run-summary").innerText()).toContain(m3.market.currencyCode);
       expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
@@ -507,6 +509,7 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
 
       await page.locator("#showcase-milestone").selectOption("m4");
       expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M4 SAVED RUN");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
       expect(await page.locator("#m4-run-summary").innerText()).toContain("Selected scenario:");
       expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(5);
       expect(await page.locator('[data-spotlight="sellerNetPrice"]').count()).toBe(0);
@@ -528,7 +531,9 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
       expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
       expect(await page.locator("#spotlight-metrics").innerText()).toContain("No verified sampled values");
       expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(0);
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
       await page.locator("#showcase-milestone").selectOption("m4");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Physical production · labor · essential needs");
       expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
       expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
     } finally { await page.close(); }
