@@ -56,7 +56,7 @@ function changeStateCash(world: WorldState, currency: CurrencyId, delta: number)
   }) };
 }
 function exchange(world: WorldState, tick: number, direction: "BASE_TO_QUOTE" | "QUOTE_TO_BASE", desired = 2,
-  prior: readonly EconomicTransaction[] = [], suffix = "a") {
+  prior: readonly EconomicTransaction[] = [], suffix = "a", settlementMaxInput = 10_000) {
   const { pool } = resolveCanonicalFxPool(world, PAIR);
   const alpha = [...world.states.values()].find(s => s.seed.key === "state:alpha")!;
   const beta = [...world.states.values()].find(s => s.seed.key === "state:beta")!;
@@ -71,7 +71,7 @@ function exchange(world: WorldState, tick: number, direction: "BASE_TO_QUOTE" | 
   const settled = settleFx(world, {
     settlementId: createFxSettlementId(`fxs:close:${tick}:${suffix}`), payer, recipient, pairId: PAIR,
     inputCurrencyId: input, outputCurrencyId: output, desiredOutputAmount: desired,
-    maxInputAmount: 10_000, purpose: "TRADE_GOODS",
+    maxInputAmount: settlementMaxInput, purpose: "TRADE_GOODS",
     originatingBundleId: createTransactionBundleId(`tb:close:${tick}:${suffix}`),
   }, { tick, reservation, priorTransactions: prior, recipientAcceptsOutputCurrency: true });
   return { world: settled?.world ?? world, transactions: settled?.transactions ?? prior, reservation, settled };
@@ -358,6 +358,49 @@ describe("M5 #675 / M5-FX-CLOSE-001 real FX monetary close", () => {
     expect(result.nextSpot).toBeGreaterThan(1);
   });
 
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "reconciles an actual %s input-cap haircut against a full reservation", direction => {
+      const world = fixture(), tick = 3, desired = 10, inputCap = 3;
+      const opening = captureFxCloseOpening(world, tick);
+      const paid = exchange(world, tick, direction, desired, [], "haircut", inputCap);
+      expect(paid.reservation.quote.feasibleOutputAmount).toBe(desired);
+      expect(paid.reservation.quote.requiredInputForFeasibleOutput).toBeGreaterThan(inputCap);
+      expect(paid.settled).not.toBeNull();
+      const receipt = paid.settled!.receipt;
+      expect(receipt.outputAmount).toBeGreaterThan(0);
+      expect(receipt.outputAmount).toBeLessThan(desired);
+      expect(receipt.inputAmount).toBeLessThanOrEqual(inputCap);
+      const expected = quoteFx(world, PAIR, receipt.inputCurrencyId, receipt.outputCurrencyId,
+        desired, { maxInputAmount: inputCap });
+      expect(receipt.outputAmount).toBe(expected.feasibleOutputAmount);
+      expect(receipt.inputAmount).toBe(expected.requiredInputForFeasibleOutput);
+      expect(paid.settled!.ledgerLegs.map(leg => leg.moneyAmount))
+        .toEqual([receipt.inputAmount, receipt.outputAmount]);
+      const close = reconcileAndPlanFxClose(opening, paid.world,
+        context(tick, paid.transactions, [paid.reservation]), POLICY).pools[0]!;
+      expect(close.settlements).toBe(1);
+      expect(direction === "BASE_TO_QUOTE" ? close.filledSupplyOfBase : close.filledDemandForBase)
+        .toBe(direction === "BASE_TO_QUOTE" ? receipt.inputAmount : receipt.outputAmount);
+      expect(captureFxCloseOpening(world, tick)).toEqual(opening);
+    },
+  );
+
+  it("reconciles a real base-to-quote reserve-limited fill", () => {
+    const world = changePool(fixture(), p => ({ ...p, cash: new Map(p.cash).set(p.quoteCurrencyId, 3) }));
+    const opening = captureFxCloseOpening(world, 3);
+    const paid = exchange(world, 3, "BASE_TO_QUOTE", 100);
+    expect(paid.reservation.quote.feasibleOutputAmount).toBe(2);
+    expect(paid.settled?.receipt.outputAmount).toBe(2);
+    expect(paid.settled!.receipt.inputAmount).toBe(paid.reservation.quote.requiredInputForFeasibleOutput);
+    const result = reconcileAndPlanFxClose(opening, paid.world,
+      context(3, paid.transactions, [paid.reservation]), POLICY).pools[0]!;
+    expect(result.settlements).toBe(1);
+    expect(result.desiredSupplyOfBase).toBe(paid.reservation.quote.requiredInputAmountAtDesiredOutput);
+    expect(result.filledSupplyOfBase).toBe(paid.settled!.receipt.inputAmount);
+    expect(result.quoteReserve).toBe(1);
+    expect(captureFxCloseOpening(world, 3)).toEqual(opening);
+  });
+
   it("keeps an informative balanced zero-spread exchange neutral", () => {
     const world = changePool(fixture(), p => ({ ...p, transactionSpread: 0 }));
     const a = exchange(world, 2, "BASE_TO_QUOTE", 2);
@@ -395,6 +438,43 @@ describe("M5 #675 / M5-FX-CLOSE-001 real FX monetary close", () => {
       expect(() => reconcileAndPlanFxClose(captureFxCloseOpening(world, 4), paid.world,
         context(4, transactions, reservations), POLICY)).toThrow(/M5 FX close/);
       expect(captureFxCloseOpening(paid.world, 4)).toEqual(before);
+    },
+  );
+
+  it.each(["BASE_TO_QUOTE", "QUOTE_TO_BASE"] as const)(
+    "rejects a sub-epsilon noncanonical %s execution price with balanced stocks", direction => {
+      const world = fixture(), opening = captureFxCloseOpening(world, 4);
+      const paid = exchange(world, 4, direction);
+      expect(paid.settled).not.toBeNull();
+      const valid = context(4, paid.transactions, [paid.reservation]);
+      expect(reconcileAndPlanFxClose(opening, paid.world, valid, POLICY).pools[0]!.settlements).toBe(1);
+
+      const input = paid.transactions[0]! as FxLedgerLeg;
+      expect(input.type).toBe("FX_INPUT");
+      if (input.fromAccount.type !== "ACTOR" || input.fromAccount.actor.type !== "STATE") {
+        throw new Error("fixture requires a State payer");
+      }
+      const payerId = input.fromAccount.actor.stateId;
+      const currency = input.currencyId!;
+      const forgedAmount = input.moneyAmount - 2 ** -32;
+      const difference = input.moneyAmount - forgedAmount;
+      expect(difference).toBeGreaterThan(0);
+      expect(difference).toBeLessThan(opening.moneyEpsilon);
+      expect(forgedAmount).toBeLessThanOrEqual(paid.reservation.quote.requiredInputForFeasibleOutput);
+      const forgedPoolWorld = changePool(paid.world, p => ({
+        ...p, cash: new Map(p.cash).set(currency, p.cash.get(currency)! - difference),
+      }));
+      const payer = forgedPoolWorld.states.get(payerId)!;
+      const forgedWorld = { ...forgedPoolWorld, states: new Map(forgedPoolWorld.states).set(payerId, {
+        ...payer, treasury: new Map(payer.treasury).set(currency, payer.treasury.get(currency)! + difference),
+      }) };
+      const before = captureFxCloseOpening(forgedWorld, 4);
+      expect(before.money).toEqual(captureFxCloseOpening(paid.world, 4).money);
+      const forged = context(4, [{ ...input, moneyAmount: forgedAmount, amount: forgedAmount },
+        ...paid.transactions.slice(1)], [paid.reservation]);
+      expect(() => reconcileAndPlanFxClose(opening, forgedWorld, forged, POLICY))
+        .toThrow(/FX legs disagree with opening spot\/spread/);
+      expect(captureFxCloseOpening(forgedWorld, 4)).toEqual(before);
     },
   );
 
