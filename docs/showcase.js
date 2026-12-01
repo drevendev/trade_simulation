@@ -29,7 +29,10 @@
   });
   const runs = { m4: { status: "loading" }, m3: { status: "loading" } };
   const num = v => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const pct = v => (v * 100).toFixed(1) + "%";
+  const pct = v => {
+    const rounded = (v * 100).toFixed(1);
+    return v > 0 && rounded === "0.0" ? "<0.1%" : rounded + "%";
+  };
   const nonnegative = v => typeof v === "number" && Number.isFinite(v) && v >= 0;
   const label = v => typeof v === "string" && v.trim().length > 0;
 
@@ -193,7 +196,8 @@
     if (m4) {
       const first = samples[0], last = samples[samples.length - 1];
       // Report endpoints of the validated recording, not an inferred path or cause.
-      // Keep exact numeric strings here so tiny nonzero endpoints are not presented as zero.
+      // Output and employment use exact numeric strings; coverage uses one decimal
+      // with a separate label for positive values that would round to zero.
       summary.textContent = "Selected scenario: " + (label(data.scenario.scenarioId) ? data.scenario.scenarioId : "unnamed scenario") +
         ". Run length: " + data.scenario.ticksExecuted + " ticks. " +
         (samples.length ? "Observed endpoints (ticks " + first.tick + "–" + last.tick + "): output " +
