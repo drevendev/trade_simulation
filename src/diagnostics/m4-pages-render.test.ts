@@ -160,6 +160,35 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it("distinguishes tiny positive need coverage from zero in summary and scrubber", async () => {
+    const page = await browser.newPage();
+    try {
+      const preview = artifact();
+      const samples = preview.samples.slice(0, 3).map((sample, index) => ({
+        ...sample, essentialCoverage: [0.0001, 0.25, 0][index]!,
+      }));
+      await page.route("**/m4-preview.json", route => route.fulfill({
+        status: 200, contentType: "application/json", body: JSON.stringify({ ...preview, samples }),
+      }));
+      await page.goto(baseUrl);
+      const slider = page.locator("#spotlight-tick");
+      await page.waitForFunction(() =>
+        !(document.getElementById("m4-preview-body")?.textContent ?? "").includes("Loading the M4 economy"));
+      expect(await slider.isEnabled()).toBe(true);
+      expect(await page.locator("#m4-run-summary").innerText()).toContain(
+        "essential-need coverage <0.1% → 0.0%");
+      const coverage = page.locator('[data-spotlight="essentialCoverage"] dd');
+      for (const [index, expected] of ["<0.1%", "25.0%", "0.0%"].entries()) {
+        await slider.evaluate((node, value) => {
+          (node as HTMLInputElement).value = String(value);
+          node.dispatchEvent(new Event("input", { bubbles: true }));
+        }, index);
+        expect(await coverage.innerText()).toContain(expected);
+        if (index === 0) expect(await coverage.innerText()).not.toContain("0.0%");
+      }
+    } finally { await page.close(); }
+  }, 60_000);
+
   it("scrubs real M4 samples and binds every metric and unit to the selected sample", async () => {
     const page = await pageAt("", 1280, false);
     try {
