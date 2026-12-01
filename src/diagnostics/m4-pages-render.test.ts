@@ -468,6 +468,47 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it("does not claim source validation while a selected M3 request is pending or fails", async () => {
+    const page = await browser.newPage();
+    let releaseM3: (() => void) | undefined;
+    const delayedM3 = new Promise<void>(resolve => { releaseM3 = resolve; });
+    try {
+      await page.route("**/m3-preview.json", async route => {
+        await delayedM3;
+        await route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+      });
+      await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() =>
+        (document.getElementById("m4-run-summary")?.textContent ?? "").startsWith("Selected scenario:"));
+      const source = page.locator("#showcase-source");
+      const validM4 = "Selected validated m4-preview.json artifact. Detailed charts and exact values live in the M4 chapter.";
+      expect(await source.innerText()).toBe(validM4);
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
+
+      await page.locator("#showcase-milestone").selectOption("m3");
+      expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
+      expect(await source.innerText()).toBe("Awaiting M3 artifact validation.");
+      expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+      expect(await page.locator("#spotlight-play").isDisabled()).toBe(true);
+      expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(0);
+
+      releaseM3?.();
+      await page.waitForFunction(() =>
+        (document.getElementById("m4-run-summary")?.textContent ?? "").startsWith("No validated M3"));
+      expect(await source.innerText()).toBe("No validated M3 artifact is available for this selection.");
+      expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+      expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(0);
+
+      await page.locator("#showcase-milestone").selectOption("m4");
+      expect(await source.innerText()).toBe(validM4);
+      expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
+    } finally {
+      releaseM3?.();
+      await page.close();
+    }
+  }, 60_000);
+
   it("switches all spotlight numbers and units between the validated M4 and M3 runs", async () => {
     const page = await pageAt("", 1280, false);
     try {
@@ -478,6 +519,8 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
       await page.locator("#showcase-milestone").selectOption("m3");
       expect(await page.locator("#showcase-mode-tag").innerText()).toBe("M3 MARKET RUN");
       expect(await page.locator("#showcase-mode-subtitle").innerText()).toBe("Prices · market clearing · payments");
+      expect(await page.locator("#showcase-source").innerText()).toBe(
+        "Validated m3-preview.json artifact. Detailed charts and settlement receipts live in the M3 chapter.");
       expect(await page.locator("#m4-run-summary").innerText()).toContain(m3.market.regionName);
       expect(await page.locator("#m4-run-summary").innerText()).toContain(m3.market.currencyCode);
       expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
