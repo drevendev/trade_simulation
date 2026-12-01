@@ -110,6 +110,56 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it("shows measured M4 endpoints without leaking them into other or unavailable recordings", async () => {
+    const page = await pageAt("", 1280, false);
+    try {
+      const preview = artifact();
+      const first = preview.samples[0]!, last = preview.samples.at(-1)!;
+      const summary = page.locator("#m4-run-summary");
+      expect(await page.locator("#showcase-title").innerText()).toBe("Explore how economies change.");
+      const expectEndpoints = async (a: typeof first, b: typeof last) => {
+        const text = await summary.innerText();
+        expect(text).toContain(`Observed endpoints (ticks ${a.tick}–${b.tick})`);
+        expect(text).toContain(`output ${a.outputProduced} → ${b.outputProduced} ${preview.region.goodsUnitLabel}/tick`);
+        expect(text).toContain(`employment ${a.employedWorkers} → ${b.employedWorkers} ${preview.region.workerUnitLabel}`);
+        expect(text).toContain(`essential-need coverage ${(a.essentialCoverage * 100).toFixed(1)}% → ${(b.essentialCoverage * 100).toFixed(1)}%`);
+        expect(text).toContain("do not establish the cause or the path between samples");
+      };
+      await expectEndpoints(first, last);
+      await page.locator("#showcase-milestone").selectOption("m3");
+      await page.waitForFunction(() =>
+        (document.getElementById("m4-run-summary")?.textContent ?? "").startsWith("Selected market:"));
+      expect(await summary.innerText()).not.toContain("Observed endpoints");
+      await page.locator("#showcase-milestone").selectOption("m4");
+      await expectEndpoints(first, last);
+      await page.evaluate(() => {
+        (window as unknown as { showcaseSavedRun: { failure: (mode: string, message: string) => void } })
+          .showcaseSavedRun.failure("m4", "unavailable recording");
+      });
+      expect(await summary.innerText()).not.toContain("Observed endpoints");
+      expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("derives endpoint copy from a different validated sparse recording", async () => {
+    const page = await browser.newPage();
+    try {
+      const preview = artifact();
+      const samples = preview.samples.slice(1, 3);
+      await page.route("**/m4-preview.json", route => route.fulfill({
+        status: 200, contentType: "application/json", body: JSON.stringify({ ...preview, samples }),
+      }));
+      await page.goto(baseUrl);
+      await page.waitForFunction(() =>
+        !(document.getElementById("m4-preview-body")?.textContent ?? "").includes("Loading the M4 economy"));
+      expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      const text = await page.locator("#m4-run-summary").innerText();
+      expect(text).toContain(`Observed endpoints (ticks ${samples[0]!.tick}–${samples[1]!.tick})`);
+      expect(text).toContain(`output ${samples[0]!.outputProduced} → ${samples[1]!.outputProduced}`);
+      expect(text).not.toContain("ticks 0–59");
+    } finally { await page.close(); }
+  }, 60_000);
+
   it("scrubs real M4 samples and binds every metric and unit to the selected sample", async () => {
     const page = await pageAt("", 1280, false);
     try {
@@ -590,6 +640,14 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
       expect(await page.locator("#spotlight-tick").getAttribute("max")).toBe(String(sparse.samples.length - 1));
       await page.locator("#chapter-m4 > summary").click();
       expect(await page.locator(".m4-chart").count()).toBeGreaterThan(0);
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("does not invent endpoints for an empty validated recording", async () => {
+    const page = await pageAt("?m4=m4-preview-empty.json", 1280, false);
+    try {
+      expect(await page.locator("#m4-run-summary").innerText()).not.toContain("Observed endpoints");
+      expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
     } finally { await page.close(); }
   }, 60_000);
 
