@@ -318,10 +318,29 @@
         "next-tick opening FX spot differs from prior closing spot");
     }
     const due = new Map();
+    const previousDepartures = new Set();
+    const previousArrivals = new Set();
     for (const route of dispatch.routes) {
-      for (const cargo of route.departures.filter(item => item.arrivalTick === arrival.tick)) {
-        assert(!due.has(cargo.id), "duplicate paid shipment identity");
-        due.set(cargo.id, { linkId: route.linkId, from: route.from, to: route.to, cargo });
+      for (const receipt of route.arrivals) previousArrivals.add(receipt.id);
+      for (const cargo of route.departures) {
+        previousDepartures.add(cargo.id);
+        if (cargo.arrivalTick === arrival.tick) {
+          due.set(cargo.id, { linkId: route.linkId, from: route.from, to: route.to, cargo });
+        }
+      }
+    }
+    // A shipment identity is allocated once, not once per receipt. Compare the
+    // observed ticks without assuming knowledge of older, unobserved cargo.
+    for (const route of arrival.routes) {
+      for (const cargo of route.departures) {
+        assert(!previousDepartures.has(cargo.id) && !previousArrivals.has(cargo.id),
+          "adjacent tick reuses a prior shipment identity for dispatch");
+      }
+      for (const receipt of route.arrivals) {
+        assert(!previousArrivals.has(receipt.id),
+          "adjacent tick repeats a prior delivery receipt");
+        assert(!previousDepartures.has(receipt.id) || due.has(receipt.id),
+          "adjacent tick delivers a prior shipment before its scheduled arrival");
       }
     }
     const exactKeys = [
