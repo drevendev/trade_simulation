@@ -191,10 +191,16 @@
     const data = run.data;
     const samples = m4 ? data.samples : data.ticks;
     if (m4) {
+      const first = samples[0], last = samples[samples.length - 1];
+      // Report endpoints of the validated recording, not an inferred path or cause.
+      // Keep exact numeric strings here so tiny nonzero endpoints are not presented as zero.
       summary.textContent = "Selected scenario: " + (label(data.scenario.scenarioId) ? data.scenario.scenarioId : "unnamed scenario") +
         ". Run length: " + data.scenario.ticksExecuted + " ticks. " +
-        (samples.length ? "Samples span ticks " + samples[0].tick + "–" + samples[samples.length - 1].tick +
-          "; last sampled output: " + samples[samples.length - 1].outputProduced + " " + data.region.goodsUnitLabel + "/tick." :
+        (samples.length ? "Observed endpoints (ticks " + first.tick + "–" + last.tick + "): output " +
+          first.outputProduced + " → " + last.outputProduced + " " + data.region.goodsUnitLabel + "/tick; employment " +
+          first.employedWorkers + " → " + last.employedWorkers + " " + data.region.workerUnitLabel +
+          "; essential-need coverage " + pct(first.essentialCoverage) + " → " + pct(last.essentialCoverage) +
+          ". Sampled values only; they do not establish the cause or the path between samples." :
           "No sampled ticks or observed output values.");
     } else {
       summary.textContent = "Selected market: " + data.market.goodName + " in " + data.market.regionName +
