@@ -189,6 +189,68 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it("distinguishes real tiny M4 output from zero and preserves ordinary values", async () => {
+    const page = await pageAt("", 1280, false);
+    try {
+      const preview = artifact();
+      const slider = page.locator("#spotlight-tick");
+      const output = page.locator('[data-spotlight="outputProduced"] dd');
+      for (const [tick, expected] of [[0, "148.50"], [10, "<0.01"], [15, "0.00"]] as const) {
+        const index = preview.samples.findIndex(sample => sample.tick === tick);
+        expect(index).toBeGreaterThanOrEqual(0);
+        const sample = preview.samples[index]!;
+        if (tick === 10) {
+          expect(sample.outputProduced).toBeGreaterThan(0);
+          expect(sample.outputProduced).toBeLessThan(0.005);
+        }
+        if (tick === 15) expect(sample.outputProduced).toBe(0);
+        await slider.evaluate((node, value) => {
+          (node as HTMLInputElement).value = String(value);
+          node.dispatchEvent(new Event("input", { bubbles: true }));
+        }, index);
+        expect(await output.evaluate(node => node.firstChild?.textContent)).toBe(expected);
+        expect(await output.locator("small").innerText()).toBe(preview.region.goodsUnitLabel + " / tick");
+      }
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("preserves tiny M3 quantities and money in the validated showcase projection", async () => {
+    const page = await pageAt("", 1280, false);
+    try {
+      await page.waitForFunction(() =>
+        !(document.getElementById("m3-preview-body")?.textContent ?? "").includes("Loading the M3 local market"));
+      const m3 = JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
+      const totals = { ...m3.totals, clearedQuantity: 0.0001, sellerNetReceipt: 0.0002,
+        consumptionTaxCollected: 0.0001, buyerGrossCost: 0.0003 };
+      const tick = { ...m3.ticks[0]!, sellerNetPrice: 2, householdGrossPrice: 3,
+        clearedQuantity: totals.clearedQuantity, unmetDemandQuantity: 0,
+        sellerNetReceipt: totals.sellerNetReceipt, buyerGrossCost: totals.buyerGrossCost,
+        consumptionTaxCollected: totals.consumptionTaxCollected };
+      const data = { ...m3, ticks: [tick], totals, settlementIdentity: {
+        ...m3.settlementIdentity, buyerGrossCost: totals.buyerGrossCost,
+        sellerNetReceiptPlusTax: totals.sellerNetReceipt + totals.consumptionTaxCollected,
+        residual: totals.buyerGrossCost - (totals.sellerNetReceipt + totals.consumptionTaxCollected),
+      }};
+      await page.evaluate(payload => {
+        (window as unknown as { showcaseSavedRun: { ready: (mode: string, data: unknown) => void } })
+          .showcaseSavedRun.ready("m3", payload);
+      }, data);
+      await page.locator("#showcase-milestone").selectOption("m3");
+      expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      const summary = await page.locator("#m4-run-summary").innerText();
+      expect(summary).toContain("Cumulative clearing: <0.01 " + m3.market.quantityUnitLabel);
+      expect(summary).toContain("buyers paid <0.01 " + m3.market.currencyCode);
+      for (const [field, expected] of [
+        ["clearedQuantity", "<0.01"], ["buyerGrossCost", "<0.01"],
+        ["consumptionTaxCollected", "<0.01"], ["unmetDemandQuantity", "0.00"],
+        ["sellerNetPrice", "2.00"],
+      ] as const) {
+        const card = page.locator('[data-spotlight="' + field + '"] dd');
+        expect(await card.evaluate(node => node.firstChild?.textContent), field).toBe(expected);
+      }
+    } finally { await page.close(); }
+  }, 60_000);
+
   it("scrubs real M4 samples and binds every metric and unit to the selected sample", async () => {
     const page = await pageAt("", 1280, false);
     try {
