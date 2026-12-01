@@ -10,6 +10,7 @@
   const summary = byId("m4-run-summary");
   const heading = byId("showcase-player-title");
   const tag = byId("showcase-mode-tag");
+  const subtitle = byId("showcase-mode-subtitle");
   const description = byId("showcase-run-description");
   const source = byId("showcase-source");
   if (![select, slider, playButton, readout, metrics, summary, heading, tag, description, source].every(Boolean)) return;
@@ -181,6 +182,9 @@
     if (!run) return;
     const m4 = mode === "m4";
     tag.textContent = m4 ? "M4 SAVED RUN" : "M3 MARKET RUN";
+    if (subtitle) subtitle.textContent = m4
+      ? "Physical production · labor · essential needs"
+      : "Prices · market clearing · payments";
     heading.textContent = m4 ? "An economy at a glance" : "Inside a local market";
     description.textContent = m4
       ? "Scrub actual sampled ticks from a validated closed-economy run. These values measure what happened, not why."
