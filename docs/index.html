@@ -503,6 +503,22 @@
         return "M3 tick settlement mismatch";
       }
     }
+    // A complete tick series has no unobserved flow to explain a different total.
+    if (preview.ticks.length === preview.scenario?.ticksExecuted &&
+        preview.ticks.every((tick, index) => tick.tick === index + 1)) {
+      for (const field of ["clearedQuantity", "sellerNetReceipt", "buyerGrossCost", "consumptionTaxCollected"]) {
+        const total = totals[field];
+        if (!nonnegative(total) || !preview.ticks.every(tick => nonnegative(tick[field]))) {
+          return "invalid M3 totals";
+        }
+        const sampled = preview.ticks.reduce((sum, tick) => sum + tick[field], 0);
+        const roundingMargin = Math.max(1e-9,
+          8 * Number.EPSILON * preview.ticks.length * Math.max(1, sampled, total));
+        if (!Number.isFinite(sampled) || Math.abs(sampled - total) > roundingMargin) {
+          return "M3 complete history total mismatch";
+        }
+      }
+    }
     return null;
   }
 
