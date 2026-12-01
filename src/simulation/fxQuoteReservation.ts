@@ -255,10 +255,14 @@ export function quoteFxForPool(
       !preservesFxPoolFloor(stock, floor, priorReserved)) {
     throw new Error("prior FX reservations exceed the operational pool output");
   }
-  const available = openingAvailable - priorReserved;
-  if (priorReserved > 0 && available === openingAvailable) {
+  const roundedAvailable = openingAvailable - priorReserved;
+  if (priorReserved > 0 && roundedAvailable === openingAvailable) {
     throw new Error("FX reservation cannot be represented at pool precision");
   }
+  // Existing promises consume the finite opening budget just like a floor.
+  // Subtraction can round UP; adding the promised and new outputs can then
+  // round DOWN and conceal that overcommitment (e.g. 1e16 - 5).
+  const available = safeFxPoolOutputBudget(openingAvailable, priorReserved);
 
   const inputPerOutput = direction === "BASE_TO_QUOTE"
     ? 1 / (pool.spotRateQuotePerBase * (1 - pool.transactionSpread))
