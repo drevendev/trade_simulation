@@ -28,7 +28,11 @@
     if (document.hidden) stopPlayback();
   });
   const runs = { m4: { status: "loading" }, m3: { status: "loading" } };
-  const num = v => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // Preserve the difference between a positive observation and an exact zero.
+  const num = v => {
+    const rounded = Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return v > 0 && rounded === "0.00" ? "<0.01" : rounded;
+  };
   const pct = v => {
     const rounded = (v * 100).toFixed(1);
     return v > 0 && rounded === "0.0" ? "<0.1%" : rounded + "%";
