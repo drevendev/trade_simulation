@@ -1,0 +1,54 @@
+### FILE: src/diagnostics/m4-pages-render.test.ts
+<<<<<<< FIND
+  it("accepts valid sparse M4 samples without requiring equality with whole-run flows", async () => {
+=======
+  it.each(["outputProduced", "grossWagesPaid", "consistent"] as const)(
+    "validates complete M4 flow history: %s",
+    async variant => {
+      const page = await browser.newPage();
+      try {
+        const preview = artifact();
+        // Synthetic dense history: retain observed values, assign contiguous
+        // tick IDs, and calculate the two reconstructable whole-run totals.
+        const samples = preview.samples.map((sample, tick) => ({ ...sample, tick }));
+        const totals = {
+          ...preview.totals,
+          outputProduced: samples.reduce((sum, sample) => sum + sample.outputProduced, 0),
+          grossWagesPaid: samples.reduce((sum, sample) => sum + sample.grossWagesPaid, 0),
+        };
+        expect(samples.length).toBeGreaterThan(1);
+        expect(totals.outputProduced).toBeGreaterThan(0);
+        expect(totals.grossWagesPaid).toBeGreaterThan(0);
+        const fixture = {
+          ...preview,
+          scenario: { ...preview.scenario, ticksExecuted: samples.length, sampleEveryTicks: 1 },
+          samples,
+          totals: variant === "consistent"
+            ? totals
+            : { ...totals, [variant]: totals[variant] + 10 },
+        };
+        await page.route("**/m4-preview.json", route => route.fulfill({
+          status: 200, contentType: "application/json", body: JSON.stringify(fixture),
+        }));
+        await page.goto(baseUrl);
+        await page.waitForFunction(() =>
+          !(document.getElementById("m4-preview-body")?.textContent ?? "").includes("Loading the M4 economy"));
+        await page.locator("#chapter-m4 > summary").click();
+        if (variant === "consistent") {
+          expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+          expect(await page.locator("#spotlight-tick").getAttribute("max")).toBe(String(samples.length - 1));
+          expect(await page.locator('[data-spotlight="outputProduced"]').count()).toBe(1);
+          expect(await page.locator("#m4-preview-body svg").count()).toBeGreaterThan(0);
+        } else {
+          expect(await page.locator("#m4-preview-body").innerText())
+            .toContain(`M4 complete history total mismatch: ${variant}`);
+          expect(await page.locator("#m4-preview-body svg").count()).toBe(0);
+          expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+          expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(0);
+        }
+      } finally { await page.close(); }
+    }, 60_000,
+  );
+
+  it("accepts valid sparse M4 samples without requiring equality with whole-run flows", async () => {
+>>>>>>> REPLACE
