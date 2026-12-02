@@ -28,6 +28,9 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopPlayback();
   });
+  // Navigation and BFCache restoration must not preserve an armed playback timer.
+  // Returning to this page keeps the selected sample but requires explicit Play.
+  window.addEventListener("pagehide", stopPlayback);
   const runs = { m4: { status: "loading" }, m3: { status: "loading" } };
   // Preserve the difference between a positive observation and an exact zero.
   const num = v => {
