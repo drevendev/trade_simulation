@@ -716,6 +716,48 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     }, 60_000,
   );
 
+  it.each(["physical", "money"] as const)(
+    "rejects impossible sparse M3 %s subtotals in both views",
+    async kind => {
+      const page = await browser.newPage();
+      try {
+        const m3 = JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
+        const ticks = m3.ticks.filter((_, index) => index % 2 === 0);
+        expect(ticks.length).toBeLessThan(m3.scenario.ticksExecuted);
+        const totals = { ...m3.totals };
+        const fields = kind === "physical"
+          ? ["clearedQuantity"] as const
+          : ["sellerNetReceipt", "buyerGrossCost", "consumptionTaxCollected"] as const;
+        for (const field of fields) {
+          const sampled = ticks.reduce((sum, tick) => sum + tick[field], 0);
+          totals[field] = sampled / 2;
+          expect(ticks.every(tick => tick[field] <= totals[field])).toBe(true);
+        }
+        const forged = { ...m3, ticks, totals, settlementIdentity: {
+          ...m3.settlementIdentity,
+          buyerGrossCost: totals.buyerGrossCost,
+          sellerNetReceiptPlusTax: totals.sellerNetReceipt + totals.consumptionTaxCollected,
+          residual: totals.buyerGrossCost - (totals.sellerNetReceipt + totals.consumptionTaxCollected),
+        }};
+        await page.route("**/m3-preview.json", route => route.fulfill({
+          status: 200, contentType: "application/json", body: JSON.stringify(forged),
+        }));
+        await page.goto(baseUrl);
+        await page.waitForFunction(() =>
+          (document.getElementById("m4-run-summary")?.textContent ?? "").startsWith("Selected scenario:"));
+        await page.locator("#showcase-milestone").selectOption("m3");
+        await page.waitForFunction(() =>
+          !(document.getElementById("m3-preview-body")?.textContent ?? "").includes("Loading the M3 local market"));
+        expect(await page.locator("#spotlight-readout").innerText()).toContain("M3 observations exceed whole-run total");
+        expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+        expect(await page.locator("#m3-preview-body").textContent()).toContain("M3 observations exceed whole-run total");
+        expect(await page.locator("#m3-preview-body svg").count()).toBe(0);
+        await page.locator("#showcase-milestone").selectOption("m4");
+        expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      } finally { await page.close(); }
+    }, 60_000,
+  );
+
   it("accepts genuinely sparse M3 samples with totals covering more unobserved flow", async () => {
     const page = await browser.newPage();
     try {
@@ -736,6 +778,7 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
       expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
       expect(await page.locator('[data-spotlight="consumptionTaxCollected"]').count()).toBe(1);
       expect(await page.locator("#spotlight-tick").getAttribute("max")).toBe(String(sparse.ticks.length - 1));
+      expect(await page.locator("#m3-preview-body svg").count()).toBeGreaterThan(0);
     } finally { await page.close(); }
   }, 60_000);
   it("fails closed on invalid M3 tax totals and impossible sampled tax receipts without affecting M4", async () => {
