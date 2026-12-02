@@ -13,10 +13,30 @@ interface PreviewFixture {
   scenario: { scenarioId: string; ticksExecuted: number };
   region: { goodsUnitLabel: string };
   samples: Array<{ tick: number; outputProduced: number }>;
+  totals: {
+    outputProduced: number;
+    grossWagesPaid: number;
+    capitalBuilt: number;
+    householdPurchaseQuantity: number;
+  };
 }
 
 function fixture(): PreviewFixture {
   return JSON.parse(JSON.stringify(published)) as PreviewFixture;
+}
+
+function emptyFixture(): PreviewFixture {
+  const empty = fixture();
+  empty.scenario.ticksExecuted = 0;
+  empty.samples = [];
+  // All realized flows start at zero and accumulate only during executed ticks.
+  empty.totals = {
+    outputProduced: 0,
+    grossWagesPaid: 0,
+    capitalBuilt: 0,
+    householdPurchaseQuantity: 0,
+  };
+  return empty;
 }
 
 async function pageFor(artifact: unknown, url = "https://pages.example.test/index.html") {
@@ -87,10 +107,7 @@ describe("M4 Pages selected-run provenance (#820)", () => {
   });
 
   it("describes empty runs without fabricating an observed final output", async () => {
-    const empty = fixture();
-    empty.scenario.ticksExecuted = 0;
-    empty.samples = [];
-    const { page } = await pageFor(empty);
+    const { page } = await pageFor(emptyFixture());
     try {
       const summary = page.window.document.getElementById("m4-run-summary")?.textContent ?? "";
       expect(summary).toContain("Run length: 0 ticks.");
@@ -102,6 +119,25 @@ describe("M4 Pages selected-run provenance (#820)", () => {
       page.window.close();
     }
   });
+
+  it.each(["outputProduced", "grossWagesPaid"] as const)(
+    "rejects positive %s with zero executed ticks", async key => {
+      const impossible = emptyFixture();
+      impossible.totals[key] = 1;
+      const { page } = await pageFor(impossible);
+      try {
+        const document = page.window.document;
+        expect(document.getElementById("m4-run-summary")?.textContent)
+          .toContain("No validated observations are available.");
+        expect(document.querySelector(".m4-state h3")?.textContent).toBe("M4 preview error");
+        expect(document.querySelector(".m4-state p")?.textContent)
+          .toContain(`M4 complete history total mismatch: ${key}`);
+        expect(document.querySelector(".m4-chart")).toBeNull();
+      } finally {
+        page.window.close();
+      }
+    },
+  );
 
   it("does not announce a validated successful run for a rejected artifact", async () => {
     const broken = fixture();
