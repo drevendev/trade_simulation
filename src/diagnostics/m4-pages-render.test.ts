@@ -716,6 +716,51 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     }, 60_000,
   );
 
+  it.each(["physical", "money", "consistent"] as const)(
+    "validates M3 zero-executed-tick history: %s",
+    async kind => {
+      const page = await browser.newPage();
+      try {
+        const m3 = JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
+        const totals = {
+          clearedQuantity: kind === "physical" ? 10 : 0,
+          sellerNetReceipt: kind === "money" ? 10 : 0,
+          buyerGrossCost: kind === "money" ? 10 : 0,
+          consumptionTaxCollected: 0,
+          allocationCount: 0,
+        };
+        const fixture = {
+          ...m3, scenario: { ...m3.scenario, ticksExecuted: 0 }, ticks: [], totals,
+          settlementIdentity: {
+            ...m3.settlementIdentity,
+            buyerGrossCost: totals.buyerGrossCost,
+            sellerNetReceiptPlusTax: totals.sellerNetReceipt,
+            residual: 0,
+          },
+        };
+        await page.route("**/m3-preview.json", route => route.fulfill({
+          status: 200, contentType: "application/json", body: JSON.stringify(fixture),
+        }));
+        await page.goto(baseUrl);
+        await page.locator("#showcase-milestone").selectOption("m3");
+        await page.waitForFunction(() =>
+          !(document.getElementById("m3-preview-body")?.textContent ?? "").includes("Loading the M3 local market"));
+        const detail = await page.locator("#m3-preview-body").textContent();
+        const readout = await page.locator("#spotlight-readout").innerText();
+        if (kind === "consistent") {
+          expect(detail).toContain("No ticks in this M3 run");
+          expect(readout).toBe("This run has no observed ticks");
+        } else {
+          expect(detail).toContain("M3 complete history total mismatch");
+          expect(readout).toContain("M3 complete history total mismatch");
+        }
+        expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+        expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(0);
+        expect(await page.locator("#m3-preview-body svg").count()).toBe(0);
+      } finally { await page.close(); }
+    }, 60_000,
+  );
+
   it.each(["physical", "money"] as const)(
     "rejects impossible sparse M3 %s subtotals in both views",
     async kind => {
