@@ -58,7 +58,7 @@
             "sellerNetReceipt", "buyerGrossCost", "consumptionTaxCollected"].every(k => nonnegative(tick[k]))) return "invalid M3 metric";
       previous = tick.tick;
     }
-    if (p.ticks.length) {
+    if (p.ticks.length || p.scenario.ticksExecuted === 0) {
       if (!p.totals || !nonnegative(p.totals.clearedQuantity) ||
           !nonnegative(p.totals.buyerGrossCost) || !nonnegative(p.totals.consumptionTaxCollected) ||
           !nonnegative(p.totals.sellerNetReceipt)) return "invalid M3 totals";
