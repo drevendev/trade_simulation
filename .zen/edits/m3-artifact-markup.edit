@@ -1,0 +1,52 @@
+### FILE: docs/index.html
+<<<<<<< FIND
+    if (preview.market === null || typeof preview.market !== "object") return "the artifact names no market";
+    return null;
+=======
+    if (preview.market === null || typeof preview.market !== "object") return "the artifact names no market";
+    const executed = preview.scenario?.ticksExecuted;
+    if (!Number.isSafeInteger(executed) || executed < 0) return "invalid M3 scenario tick count";
+    let previous = 0;
+    for (const tick of preview.ticks) {
+      if (!tick || !Number.isSafeInteger(tick.tick) || tick.tick <= previous || tick.tick > executed) {
+        return "invalid or unordered M3 tick";
+      }
+      previous = tick.tick;
+    }
+    return null;
+>>>>>>> REPLACE
+<<<<<<< FIND
+      ? `<div class="split" role="img" aria-label="Of ${num(total)} ${money} paid by buyers, ` +
+=======
+      ? `<div class="split" role="img" aria-label="Of ${num(total)} ${escapeHtml(money)} paid by buyers, ` +
+>>>>>>> REPLACE
+<<<<<<< FIND
+      return `<tr${selected}><th scope="row">${tick.tick}</th>${cells}</tr>`;
+=======
+      return `<tr${selected}><th scope="row">${escapeHtml(tick.tick)}</th>${cells}</tr>`;
+>>>>>>> REPLACE
+<<<<<<< FIND
+        <span class="turn-readout" id="m3-tick-readout" role="status">tick ${lastTick}</span>
+=======
+        <span class="turn-readout" id="m3-tick-readout" role="status">tick ${escapeHtml(lastTick)}</span>
+>>>>>>> REPLACE
+### FILE: src/diagnostics/m3ArtifactMarkup.test.ts
+<<<<<<< FIND
+    window.fetch = (async () => ({
+      ok: true,
+      text: async () => JSON.stringify(payload),
+    })) as typeof window.fetch;
+=======
+    Object.defineProperty(window, "fetch", { value: async () => ({
+      ok: true,
+      text: async () => JSON.stringify(payload),
+    }) });
+>>>>>>> REPLACE
+<<<<<<< FIND
+      const fixture = artifact();
+      fixture.market.currencyCode = currencyCode;
+      const dom = await renderDetail(fixture);
+=======
+      const fixture = artifact();
+      const dom = await renderDetail({ ...fixture, market: { ...fixture.market, currencyCode } });
+>>>>>>> REPLACE
