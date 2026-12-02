@@ -444,6 +444,15 @@
     if (preview.requirement !== "REQ-VISUALIZATION-006") return "the artifact is not an M3 preview";
     if (!Array.isArray(preview.ticks)) return "the artifact carries no tick series";
     if (preview.market === null || typeof preview.market !== "object") return "the artifact names no market";
+    const executed = preview.scenario?.ticksExecuted;
+    if (!Number.isSafeInteger(executed) || executed < 0) return "invalid M3 scenario tick count";
+    let previous = 0;
+    for (const tick of preview.ticks) {
+      if (!tick || !Number.isSafeInteger(tick.tick) || tick.tick <= previous || tick.tick > executed) {
+        return "invalid or unordered M3 tick";
+      }
+      previous = tick.tick;
+    }
     return null;
   }
 
@@ -643,7 +652,7 @@
     const netShare = total > 0 ? (tick.sellerNetReceipt / total) * 100 : 0;
     const taxShare = total > 0 ? (tick.consumptionTaxCollected / total) * 100 : 0;
     const bar = total > 0
-      ? `<div class="split" role="img" aria-label="Of ${num(total)} ${money} paid by buyers, ` +
+      ? `<div class="split" role="img" aria-label="Of ${num(total)} ${escapeHtml(money)} paid by buyers, ` +
         `${num(tick.sellerNetReceipt)} went to sellers and ${num(tick.consumptionTaxCollected)} to the treasury.">` +
         `<i style="width:${netShare.toFixed(1)}%;background:${css("--cleared")}"></i>` +
         `<i style="width:${taxShare.toFixed(1)}%;background:${css("--tax")}"></i></div>`
@@ -675,7 +684,7 @@
         num(tick.sellerNetReceipt), num(tick.buyerGrossCost), num(tick.consumptionTaxCollected),
       ].map(value => `<td>${escapeHtml(value)}</td>`).join("");
       const selected = tick.tick === selectedTick ? " aria-current=\"true\"" : "";
-      return `<tr${selected}><th scope="row">${tick.tick}</th>${cells}</tr>`;
+      return `<tr${selected}><th scope="row">${escapeHtml(tick.tick)}</th>${cells}</tr>`;
     }).join("");
 
     return `<div class="scroll-x"><table>` +
@@ -712,7 +721,7 @@
         <input type="range" id="m3-tick" min="1" max="${preview.ticks.length}"
                value="${preview.ticks.length}" step="1"
                aria-describedby="m3-tick-readout">
-        <span class="turn-readout" id="m3-tick-readout" role="status">tick ${lastTick}</span>
+        <span class="turn-readout" id="m3-tick-readout" role="status">tick ${escapeHtml(lastTick)}</span>
       </div>
 
       <h3 id="m3-metrics-title">Headline metrics for the selected tick</h3>

@@ -19,10 +19,10 @@ async function renderDetail(payload: unknown) {
       script => script.textContent?.includes("function settlementVisual(preview, tick)"),
     );
     if (!script?.textContent) throw new Error("M3 detail script not found");
-    window.fetch = (async () => ({
+    Object.defineProperty(window, "fetch", { value: async () => ({
       ok: true,
       text: async () => JSON.stringify(payload),
-    })) as typeof window.fetch;
+    }) });
     window.eval(script.textContent);
     await setImmediate();
     return dom;
@@ -37,8 +37,7 @@ describe("M3 standalone detail artifact markup boundary", () => {
     "keeps currency label %s literal inside the settlement accessible name",
     async currencyCode => {
       const fixture = artifact();
-      fixture.market.currencyCode = currencyCode;
-      const dom = await renderDetail(fixture);
+      const dom = await renderDetail({ ...fixture, market: { ...fixture.market, currencyCode } });
       try {
         const split = dom.window.document.querySelector("#m3-settlement .split");
         expect(split).not.toBeNull();
