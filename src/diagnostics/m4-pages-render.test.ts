@@ -678,6 +678,44 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     }, 60_000,
   );
 
+  it.each(["physical", "money"] as const)(
+    "rejects inflated %s M3 totals when all executed ticks are observed",
+    async kind => {
+      const page = await browser.newPage();
+      try {
+        const m3 = JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
+        expect(m3.ticks.map(tick => tick.tick)).toEqual(
+          Array.from({ length: m3.scenario.ticksExecuted }, (_, index) => index + 1));
+        const totals = kind === "physical"
+          ? { ...m3.totals, clearedQuantity: m3.totals.clearedQuantity + 10 }
+          : { ...m3.totals, sellerNetReceipt: m3.totals.sellerNetReceipt + 10,
+              buyerGrossCost: m3.totals.buyerGrossCost + 10 };
+        const forged = { ...m3, totals, settlementIdentity: {
+          ...m3.settlementIdentity,
+          buyerGrossCost: totals.buyerGrossCost,
+          sellerNetReceiptPlusTax: totals.sellerNetReceipt + totals.consumptionTaxCollected,
+          residual: totals.buyerGrossCost - (totals.sellerNetReceipt + totals.consumptionTaxCollected),
+        }};
+        await page.route("**/m3-preview.json", route => route.fulfill({
+          status: 200, contentType: "application/json", body: JSON.stringify(forged),
+        }));
+        await page.goto(baseUrl);
+        await page.waitForFunction(() =>
+          (document.getElementById("m4-run-summary")?.textContent ?? "").startsWith("Selected scenario:"));
+        await page.locator("#showcase-milestone").selectOption("m3");
+        await page.waitForFunction(() =>
+          !(document.getElementById("m3-preview-body")?.textContent ?? "").includes("Loading the M3 local market"));
+        expect(await page.locator("#spotlight-readout").innerText()).toContain("M3 complete history total mismatch");
+        expect(await page.locator("#spotlight-tick").isDisabled()).toBe(true);
+        expect(await page.locator("#spotlight-metrics [data-spotlight]").count()).toBe(0);
+        expect(await page.locator("#m3-preview-body").textContent()).toContain("M3 complete history total mismatch");
+        expect(await page.locator("#m3-preview-body svg").count()).toBe(0);
+        await page.locator("#showcase-milestone").selectOption("m4");
+        expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      } finally { await page.close(); }
+    }, 60_000,
+  );
+
   it("accepts genuinely sparse M3 samples with totals covering more unobserved flow", async () => {
     const page = await browser.newPage();
     try {
