@@ -983,6 +983,57 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it.each(["m3", "m4"] as const)("reveals a delayed %s exact-table fragment without opening other chapters", async mode => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/" + mode + "-preview.json", async route => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page.goto(baseUrl + "#" + mode + "-table", { waitUntil: "domcontentloaded" });
+      expect(await page.locator("#" + mode + "-table").count()).toBe(0);
+      expect(await page.locator("details.chapter[open]").count()).toBe(0);
+      release();
+      await page.waitForFunction(mode => {
+        const table = document.getElementById(mode + "-table");
+        const chapter = document.getElementById("chapter-" + mode) as HTMLDetailsElement | null;
+        if (!table || !chapter?.open) return false;
+        const rect = table.getBoundingClientRect();
+        return rect.bottom > 0 && rect.top < window.innerHeight;
+      }, mode);
+      expect(await page.locator("details.chapter[open]").count()).toBe(1);
+      expect(await page.locator("#" + mode + "-table").isVisible()).toBe(true);
+    } finally { release(); await page.close(); }
+  }, 60_000);
+
+  it("ignores malformed and superseded fragments, then handles an encoded static link", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/m4-preview.json", async route => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page.goto(baseUrl + "#%E0%A4%A", { waitUntil: "domcontentloaded" });
+      expect(await page.locator("details.chapter[open]").count()).toBe(0);
+      await page.evaluate(() => { location.hash = "#m4-table"; });
+      await page.evaluate(() => { location.hash = "#unknown-chapter-target"; });
+      release();
+      await page.locator("#m4-table").waitFor({ state: "attached" });
+      expect(await page.locator("details.chapter[open]").count()).toBe(0);
+      await page.evaluate(() => { location.hash = "#%6d1-preview"; });
+      await page.waitForFunction(() => (document.getElementById("chapter-m1") as HTMLDetailsElement).open);
+      expect(await page.locator("details.chapter[open]").count()).toBe(1);
+      expect(await page.locator("#m1-preview").isVisible()).toBe(true);
+      expect(errors).toEqual([]);
+    } finally { release(); await page.close(); }
+  }, 60_000);
+
   it("renders three explanatory groups covering output, employment/needs, and inventory/capital with unlike units split", async () => {
     const page = await pageAt();
     try {
