@@ -473,7 +473,7 @@
   // optional external spotlight script (also in the jsdom Pages harness).
   // Never render its cash-split charts from a contradictory settlement receipt.
   function validateMoneySplit(preview) {
-    if (!Array.isArray(preview.ticks) || !preview.ticks.length) return null;
+    if (!Array.isArray(preview.ticks) || (!preview.ticks.length && preview.scenario?.ticksExecuted !== 0)) return null;
     const totals = preview.totals, receipt = preview.settlementIdentity;
     const nonnegative = n => typeof n === "number" && Number.isFinite(n) && n >= 0;
     if (!totals || !receipt ||
