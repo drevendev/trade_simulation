@@ -31,6 +31,7 @@ import { createPhase5WageSettlementHandler, applyWageSettlementTransition } from
 import { createPhase5ProductionExecutionHandler, applyProductionExecutionTransition } from "./productionExecution";
 import { createM5CanonicalRegionalPhase2Bridge } from "./m5SettledPhase4Bridge";
 import { executeM5CanonicalIntakeTradeTick } from "./m5LiveQuotedTradeTick";
+import type { Phase7DesiredFxFlow } from "./phase7AutoFxReservations";
 import { createPhase8Handler } from "./phase8MainMarketClearing";
 import { executeMarketSettlement } from "./marketSettlement";
 import { applyMarketSettlementTransition } from "./marketSettlementTransition";
@@ -100,6 +101,8 @@ export function executeM5AutonomousRegionalTradeTick(
   const fxPolicy = options.closeFxAtPhase11 === undefined ? undefined : { ...options.closeFxAtPhase11 };
   const fxOpening = fxPolicy === undefined ? undefined : captureFxCloseOpening(openingWorld, tickNumber);
   let fxClose: FxMonetaryClose | undefined;
+  // Private pre-reservation evidence: intervening handlers never own this map.
+  let originalFxDemand: ReadonlyMap<number, Phase7DesiredFxFlow> | undefined;
   const householdPhase2 = options.planHouseholdNeedsInPhase2 === true
     ? createPhase2HouseholdConsumptionPlanningHandler({ taxPolicy: options.procurement.taxPolicy })
     : null;
@@ -172,12 +175,16 @@ export function executeM5AutonomousRegionalTradeTick(
     : null;
   const handler: PhaseHandler = (world, context, pending) => {
     if (context.phase === 11 && fxPolicy !== undefined && fxOpening !== undefined) {
-      if (context.fxMonetaryClose !== undefined) {
+      if (context.fxMonetaryClose !== undefined || context.phase7DesiredFxFlowByLotOrdinal !== undefined) {
         throw new Error("M5 FX close forbids externally supplied monetary close evidence");
       }
+      if (originalFxDemand === undefined) {
+        throw new Error("M5 FX close requires original Phase-7 desired flow evidence");
+      }
       // Single-owned Phase 11; all tick-N settlement consumers have finished.
-      fxClose = reconcileAndPlanFxClose(fxOpening, world, context, fxPolicy);
-      return { ...context, fxMonetaryClose: fxClose };
+      const closeContext = { ...context, phase7DesiredFxFlowByLotOrdinal: new Map(originalFxDemand) };
+      fxClose = reconcileAndPlanFxClose(fxOpening, world, closeContext, fxPolicy);
+      return { ...closeContext, fxMonetaryClose: fxClose };
     }
     // Phase-9 reads stocks *after* the Phase-8 transition. The shared M4
     // handler intentionally projects no second purchase from allocations.
@@ -195,13 +202,27 @@ export function executeM5AutonomousRegionalTradeTick(
     });
     return { ...cleared, transactions: [...cleared.transactions, ...postings] };
   };
+  const assertOriginalFxDemandAtPublication = (
+    current: ReadonlyMap<number, Phase7DesiredFxFlow> | undefined,
+  ): void => {
+    // The Phase-11 context carries a mutable Map copy for diagnostics. It
+    // must not replace the privately captured, frozen lot evidence after
+    // reconciliation (including in-place edits by an intervening handler).
+    if (!(current instanceof Map) || originalFxDemand === undefined ||
+        current.size !== originalFxDemand.size ||
+        [...originalFxDemand].some(([ordinal, flow]) => current.get(ordinal) !== flow)) {
+      throw new Error("M5 FX close original desired flow evidence changed after Phase 11");
+    }
+  };
   const applyTransition: PhaseWorldTransition = (phase, world, context) => {
     if (fxOpening !== undefined && phase === 11) return world;
     if (fxOpening !== undefined && phase === 15) {
       if (fxClose === undefined || context.fxMonetaryClose !== fxClose) {
         throw new Error("M5 FX close requires its own Phase-11 evidence at publication");
       }
+      assertOriginalFxDemandAtPublication(context.phase7DesiredFxFlowByLotOrdinal);
       const afterOtherClose = bridge.applyPhaseTransition(phase, world, context);
+      assertOriginalFxDemandAtPublication(context.phase7DesiredFxFlowByLotOrdinal);
       return publishFxClose(fxOpening, afterOtherClose, context, fxClose);
     }
     if (phase === 5 && canonicalLabor !== null) {
@@ -255,5 +276,11 @@ export function executeM5AutonomousRegionalTradeTick(
     options.phase1TradeLawProvider,
     options.procurement.taxPolicy,
     options.procurement.priceConfig,
+    fxPolicy === undefined ? undefined : flows => {
+      if (originalFxDemand !== undefined) {
+        throw new Error("M5 FX close received duplicate original Phase-7 desired flow evidence");
+      }
+      originalFxDemand = new Map(flows);
+    },
   );
 }
