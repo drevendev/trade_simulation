@@ -69,6 +69,12 @@
       if (!Number.isFinite(observed) || observed - total > summationMargin) {
         return `sampled ${key} exceeds totals.${key}`;
       }
+      // Strictly ordered ticks in [0, ticksExecuted) imply full coverage here.
+      // Only a genuinely sparse recording can have unobserved positive flow.
+      if (preview.samples.length === preview.scenario.ticksExecuted &&
+          total - observed > summationMargin) {
+        return `M4 complete history total mismatch: ${key}`;
+      }
     }
     return null;
   }
