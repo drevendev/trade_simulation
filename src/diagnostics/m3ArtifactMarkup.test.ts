@@ -58,7 +58,11 @@ describe("M3 standalone detail artifact markup boundary", () => {
     ["out of order", 1],
   ])("rejects a %s tick identity without rendering the detail", async (_name, invalid) => {
     const fixture = artifact();
-    const ticks = [{ ...fixture.ticks[1] }, { ...fixture.ticks[2], tick: invalid }];
+    const second = fixture.ticks[1], third = fixture.ticks[2];
+    if (!second || !third || second.tick !== 2 || third.tick !== 3) {
+      throw new Error("M3 fixture must contain consecutive ticks 2 and 3");
+    }
+    const ticks = [{ ...second }, { ...third, tick: invalid }];
     const dom = await renderDetail({ ...fixture, ticks });
     try {
       const body = dom.window.document.getElementById("m3-preview-body")!;
@@ -69,11 +73,15 @@ describe("M3 standalone detail artifact markup boundary", () => {
 
   it("keeps a valid sparse integer history renderable", async () => {
     const fixture = artifact();
-    const ticks = [fixture.ticks[0], fixture.ticks[fixture.ticks.length - 1]];
+    const first = fixture.ticks[0], last = fixture.ticks[fixture.ticks.length - 1];
+    if (!first || !last || last.tick - first.tick < 2) {
+      throw new Error("M3 fixture must span a genuinely sparse history");
+    }
+    const ticks = [first, last];
     const dom = await renderDetail({ ...fixture, ticks });
     try {
       const document = dom.window.document;
-      expect(document.querySelector("#m3-tick-readout")?.textContent).toBe("tick " + ticks[1].tick);
+      expect(document.querySelector("#m3-tick-readout")?.textContent).toBe("tick " + last.tick);
       expect(Array.from(document.querySelectorAll("#m3-table tbody th"), n => n.textContent))
         .toEqual(ticks.map(tick => String(tick.tick)));
       expect(document.querySelectorAll("#m3-charts svg")).toHaveLength(2);
