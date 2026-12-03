@@ -12,7 +12,7 @@ function fixture() {
   return {
     ...artifact,
     scenario: { ...artifact.scenario, ticksExecuted: 0 },
-    ticks: [],
+    ticks: [] as ReturnType<typeof saved>["ticks"],
     totals: {
       clearedQuantity: 0, sellerNetReceipt: 0, buyerGrossCost: 0,
       consumptionTaxCollected: 0, allocationCount: 0,
@@ -74,6 +74,28 @@ describe("M3 exact zero-tick realized-flow provenance", () => {
       const doc = dom.window.document;
       const body = doc.getElementById("m3-preview-body");
       expect(body?.textContent).toContain("M3 local market could not be read");
+      expect(body?.querySelector("svg, table")).toBeNull();
+      expect(doc.getElementById("spotlight-readout")?.textContent).toContain("could not be displayed");
+      expect((doc.getElementById("spotlight-play") as HTMLButtonElement).disabled).toBe(true);
+    } finally { dom.window.close(); }
+  });
+
+  it("rejects a zero-tick run with an observation and balanced sub-tolerance flows", async () => {
+    const payload = fixture();
+    const [observation] = saved().ticks;
+    expect(observation?.tick).toBe(1);
+    payload.ticks.push({
+      ...observation, clearedQuantity: 0, sellerNetReceipt: 0, buyerGrossCost: 0,
+      consumptionTaxCollected: 0, allocationCount: 0,
+    });
+    payload.totals.buyerGrossCost = payload.totals.sellerNetReceipt = 1e-12;
+    payload.settlementIdentity.buyerGrossCost = payload.settlementIdentity.sellerNetReceiptPlusTax = 1e-12;
+    const dom = await render(payload);
+    try {
+      const doc = dom.window.document;
+      const body = doc.getElementById("m3-preview-body");
+      expect(body?.textContent).toContain("M3 local market could not be read");
+      expect(body?.textContent).toContain("M3 zero-tick run carries observations");
       expect(body?.querySelector("svg, table")).toBeNull();
       expect(doc.getElementById("spotlight-readout")?.textContent).toContain("could not be displayed");
       expect((doc.getElementById("spotlight-play") as HTMLButtonElement).disabled).toBe(true);
