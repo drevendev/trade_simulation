@@ -443,6 +443,9 @@
     if (preview === null || typeof preview !== "object") return "the artifact is not an object";
     if (preview.requirement !== "REQ-VISUALIZATION-006") return "the artifact is not an M3 preview";
     if (!Array.isArray(preview.ticks)) return "the artifact carries no tick series";
+    if (preview.scenario?.ticksExecuted === 0 && preview.ticks.length !== 0) {
+      return "M3 zero-tick run carries observations";
+    }
     if (preview.market === null || typeof preview.market !== "object") return "the artifact names no market";
     return null;
   }
@@ -462,8 +465,8 @@
         !nonnegative(receipt.moneyEpsilon)) return "invalid M3 settlement receipt";
     const epsilon = Math.min(receipt.moneyEpsilon, 1e-9);
     const closeMoney = (a, b) => Number.isFinite(a) && Number.isFinite(b) &&
-      Math.abs(a - b) <= Math.max(epsilon,
-        8 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b)));
+      (preview.scenario?.ticksExecuted === 0 ? a === b : Math.abs(a - b) <= Math.max(epsilon,
+        8 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b))));
     if (!closeMoney(totals.buyerGrossCost,
           totals.sellerNetReceipt + totals.consumptionTaxCollected)) {
       return "M3 cumulative settlement mismatch";
@@ -493,7 +496,8 @@
       const sampled = preview.ticks.reduce((sum, tick) => sum + tick[field], 0);
       const roundingMargin = Math.max(1e-9,
         8 * Number.EPSILON * preview.ticks.length * Math.max(1, sampled, total));
-      if (complete && (!Number.isFinite(sampled) || Math.abs(sampled - total) > roundingMargin)) {
+      if (complete && (!Number.isFinite(sampled) ||
+          (preview.scenario?.ticksExecuted === 0 ? total !== 0 : Math.abs(sampled - total) > roundingMargin))) {
         return "M3 complete history total mismatch";
       }
       if (preview.ticks.some(tick => tick[field] > total)) {
