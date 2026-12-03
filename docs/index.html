@@ -443,6 +443,9 @@
     if (preview === null || typeof preview !== "object") return "the artifact is not an object";
     if (preview.requirement !== "REQ-VISUALIZATION-006") return "the artifact is not an M3 preview";
     if (!Array.isArray(preview.ticks)) return "the artifact carries no tick series";
+    if (preview.scenario?.ticksExecuted === 0 && preview.ticks.length !== 0) {
+      return "M3 zero-tick run carries observations";
+    }
     if (preview.market === null || typeof preview.market !== "object") return "the artifact names no market";
     return null;
   }
