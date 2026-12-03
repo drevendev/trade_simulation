@@ -131,7 +131,7 @@ describe("M4 Pages selected-run provenance (#820)", () => {
           .toContain("No validated observations are available.");
         expect(document.querySelector(".m4-state h3")?.textContent).toBe("M4 preview error");
         expect(document.querySelector(".m4-state p")?.textContent)
-          .toContain(`M4 complete history total mismatch: ${key}`);
+          .toContain(`totals.${key} must be zero when no ticks were executed`);
         expect(document.querySelector(".m4-chart")).toBeNull();
       } finally {
         page.window.close();
