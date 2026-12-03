@@ -47,7 +47,8 @@ def summarize(report: dict, lockfile: dict) -> str:
     totals = metadata.get("vulnerabilities", {})
     if not isinstance(totals, dict):
         raise ValueError("npm audit vulnerability counts are malformed")
-    actual = dict.fromkeys(("info", "low", "moderate", "high", "critical"), 0)
+    severity_order = ("info", "low", "moderate", "high", "critical")
+    actual = dict.fromkeys(severity_order, 0)
     lines = ["Scope describes lockfile dependency classification, NOT exploit reachability.",
              "This is diagnostic evidence: findings remain open until separately remediated."]
     for package, detail in sorted(findings.items()):
@@ -63,6 +64,12 @@ def summarize(report: dict, lockfile: dict) -> str:
         references = []
         for item in via:
             if isinstance(item, dict):
+                if "severity" in item:
+                    advisory_severity = item["severity"]
+                    if not isinstance(advisory_severity, str) or advisory_severity not in actual:
+                        raise ValueError(f"npm audit advisory for {_safe(package)} has invalid severity")
+                    if severity_order.index(advisory_severity) > severity_order.index(severity):
+                        raise ValueError(f"npm audit advisory severity exceeds package severity for {_safe(package)}")
                 references.append(_safe(item.get("url") or item.get("source") or "advisory"))
             elif isinstance(item, str):
                 references.append("via:" + _safe(item))
