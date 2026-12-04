@@ -133,16 +133,22 @@ function stock(world: WorldState, request: CrossCurrencyDispatchRequest): number
   ).get(request.goodId) ?? 0;
 }
 function snapshot(world: WorldState, request: CrossCurrencyDispatchRequest) {
-  const pool = resolveCanonicalFxPool(world, request.fxPairId).pool;
-  return {
-    sellerStock: stock(world, request),
-    buyerCash: [...readActorWallet(world, request.buyer)],
-    sellerCash: [...readActorWallet(world, request.seller)],
-    poolCash: [...pool.cash],
-    shipments: [...(world.shipments ?? new Map())],
-    capacity: [...request.remainingCargoWeightByLink],
-    journal: [...request.priorTransactions],
-  };
+  // Detach nested values as well as Maps: a write through a shared receipt,
+  // shipment, wallet or inventory reference must not change the witness.
+  return structuredClone({
+    regions: world.regions,
+    states: world.states,
+    currencies: world.currencies,
+    monetaryAuthorities: world.monetaryAuthorities,
+    clans: world.clans,
+    cohorts: world.cohorts,
+    productionUnits: world.productionUnits,
+    markets: world.markets,
+    transportLinks: world.transportLinks,
+    shipments: world.shipments,
+    pendingTransitions: world.pendingTransitions,
+    request,
+  });
 }
 function unchanged(world: WorldState, request: CrossCurrencyDispatchRequest,
   call: () => unknown) {
@@ -652,6 +658,33 @@ describe("M5 #673 atomic cross-currency Phase-7 dispatch", () => {
       }),
     };
     unchanged(huge, f.request, () => settleCrossCurrencyTradeDispatch(huge, f.request));
+  });
+
+  it("preserves every opening owner when a late destination treasury credit is unrepresentable", () => {
+    const f = fixture();
+    if (f.treasury.type !== "STATE") throw new Error("fixture needs a State treasury");
+    const state = f.world.states.get(f.treasury.stateId)!;
+    const treasury = new Map(state.treasury).set(f.destinationCurrency, 1e16);
+    const huge: WorldState = {
+      ...f.world, states: new Map(f.world.states).set(state.stateId, { ...state, treasury }),
+    };
+    // A normal positive tariff and tax both target this treasury. At 1e16,
+    // their combined credit of one rounds away. FX has already been staged.
+    const normal = settleCrossCurrencyTradeDispatch(f.world, f.request)!;
+    expect(normal.shipment.tariffAmount).toBe(0.5);
+    expect(normal.shipment.consumptionTaxAmount).toBe(0.5);
+    expect(normal.shipment.transportFeeAmount).toBe(1);
+    const opening = snapshot(huge, f.request);
+    expect(() => settleCrossCurrencyTradeDispatch(huge, f.request))
+      .toThrow(/Phase-7 money bundle: money leg cannot be represented/);
+    expect(snapshot(huge, f.request)).toEqual(opening);
+
+    // Sensitivity control: a hypothetical leaked write must not also
+    // change the saved witness via an aliased nested Map.
+    treasury.set(f.destinationCurrency, 1e16 + 2);
+    expect(snapshot(huge, f.request)).not.toEqual(opening);
+    treasury.set(f.destinationCurrency, 1e16);
+    expect(snapshot(huge, f.request)).toEqual(opening);
   });
 
   it("fails an unobservable physical stock removal before attempting FX", () => {
