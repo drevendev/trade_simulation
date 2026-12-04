@@ -14,7 +14,7 @@ const phase1: PhaseHandler = (world, context) => context.phase === 1 ? {
   )),
 } : context.phase === 2 ? { ...context, householdMarketIntents: [] } : context;
 
-function unionFixture() {
+function sharedTenderFixture(union: boolean) {
   const { opening: base, options } = createM5PreviewScenario();
   const link = [...base.transportLinks.values()][0]!;
   const source = base.regions.get(link.fromRegionId)!;
@@ -43,16 +43,24 @@ function unionFixture() {
       seed: { ...target.seed, settlementCurrencyKey: shared.currencyKey },
     }),
     states: new Map([...base.states].map(([id, state]) => [
-      id, id === alpha.stateId || id === beta.stateId ? {
-        ...state, effectiveCurrencyId: currency, memberAuthorityId: issuer.authorityId,
+      id, id === beta.stateId ? {
+        ...state, effectiveCurrencyId: currency,
+        memberAuthorityId: union ? issuer.authorityId : null,
+        seed: { ...state.seed, effectiveCurrencyRegime: union ? shared : {
+          currencyKey: shared.currencyKey,
+          regimeType: "FOREIGN_LEGAL_TENDER" as const, policyAuthorityKey: null,
+        } },
+        treasury: wallet(state.treasury),
+      } : id === alpha.stateId && union ? {
+        ...state, memberAuthorityId: issuer.authorityId,
         seed: { ...state.seed, effectiveCurrencyRegime: shared },
-        treasury: id === beta.stateId ? wallet(state.treasury) : state.treasury,
       } : state,
     ] as const)),
     monetaryAuthorities: new Map([...base.monetaryAuthorities].map(([id, authority]): [MonetaryAuthorityId, MonetaryAuthorityState] => {
       if (id === issuer.authorityId) return [id, {
-        ...authority, memberStateIds: [alpha.stateId, beta.stateId],
-        seed: { ...authority.seed, memberStateKeys: [alpha.seed.key, beta.seed.key] },
+        ...authority, memberStateIds: union ? [alpha.stateId, beta.stateId] : [alpha.stateId],
+        seed: { ...authority.seed,
+          memberStateKeys: union ? [alpha.seed.key, beta.seed.key] : [alpha.seed.key] },
       }];
       return [id, { ...authority,
         memberStateIds: authority.memberStateIds.filter(member => member !== beta.stateId),
@@ -67,6 +75,17 @@ function unionFixture() {
       id, cohort.seed.regionKey === target.seed.key ? { ...cohort, wallet: wallet(cohort.wallet) } : cohort,
     ] as const)),
   };
+  const destinationState = opening.states.get(beta.stateId)!;
+  expect(destinationState.effectiveCurrencyId).toBe(currency);
+  expect(destinationState.seed.effectiveCurrencyRegime.regimeType)
+    .toBe(union ? "MONETARY_UNION" : "FOREIGN_LEGAL_TENDER");
+  expect(destinationState.seed.effectiveCurrencyRegime.policyAuthorityKey)
+    .toBe(union ? issuer.seed.key : null);
+  expect(destinationState.memberAuthorityId).toBe(union ? issuer.authorityId : null);
+  expect([...opening.monetaryAuthorities.values()].some(authority =>
+    authority.memberStateIds.includes(beta.stateId))).toBe(union);
+  expect(opening.states.get(alpha.stateId)!.seed.effectiveCurrencyRegime.regimeType)
+    .toBe(union ? "MONETARY_UNION" : "INDEPENDENT_FLOAT");
   return { opening, options, source, target, currency, link };
 }
 
@@ -122,9 +141,9 @@ function reconcile(expected: ReadonlyMap<string, number>, actual: ReadonlyMap<st
   }
 }
 
-describe("M5 monetary-union acceptance", () => {
-  it("pays across a State border without FX and delivers once", () => {
-    const { opening, options, source, target, currency, link } = unionFixture();
+describe("M5 shared legal tender acceptance", () => {
+  it.each([true, false])("pays across a State border without FX and delivers once (union=%s)", (union) => {
+    const { opening, options, source, target, currency, link } = sharedTenderFixture(union);
     const run = (world: WorldState, tick: number, closed = false,
       observer?: PhaseWorldTransitionObserver) => executeM5AutonomousRegionalTradeTick(
       world, tick, phase1, (_phase, current) => current,
