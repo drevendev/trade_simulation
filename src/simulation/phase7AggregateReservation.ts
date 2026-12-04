@@ -13,6 +13,10 @@
  */
 import type { SimulationConfig } from "../config/simulationConfig";
 import type { CurrencyId, GoodId, RegionId, TransportLinkId } from "../domain/id";
+import {
+  EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount,
+} from "../domain/exactStockAmount";
 import { cargoCapacityUse, effectiveTransportLinkCapacity, hasUsableTransportCapacity } from "./transportCapacity";
 import {
   rankWithEpsilonTies, previewPhase7RankedCandidatesBeforeFx,
@@ -127,19 +131,16 @@ function consume(budget: number, used: number, label: string, precisionTolerance
 }
 
 /**
- * Compensated sum of accepted allocations: a fixed *absolute* epsilon cannot
- * be spent anew with every candidate sharing one stock/cash/cargo/FX pool.
+ * Exact dyadic sum of accepted allocations. Projecting the compensated sum
+ * and opening-minus-closing to Number can hide tail drift after a large
+ * earlier reservation. Keep both operands exact until the fixed absolute
+ * tolerance comparison; the ephemeral planning budgets remain Numbers.
  */
-interface DebitSum { readonly sum: number; readonly correction: number }
+type DebitSum = ExactStockAmount;
 
 function recordDebit(totals: Map<string, DebitSum>, key: string, used: number): void {
   if (used === 0) return;
-  const previous = totals.get(key) ?? { sum: 0, correction: 0 };
-  const next = previous.sum + used;
-  const error = Math.abs(previous.sum) >= Math.abs(used)
-    ? previous.sum - next + used
-    : used - next + previous.sum;
-  totals.set(key, { sum: next, correction: previous.correction + error });
+  totals.set(key, exactAdd(totals.get(key) ?? EXACT_ZERO, exactFromNumber(used)));
 }
 
 function validateCumulativeDebits(
@@ -149,11 +150,15 @@ function validateCumulativeDebits(
   label: string,
   tolerance: number,
 ): void {
-  for (const [key, { sum, correction }] of totals) {
-    const committed = sum + correction;
-    const observed = requiredBudget(original, key, label) - requiredBudget(remaining, key, label);
-    if (!Number.isFinite(committed) || !Number.isFinite(observed) ||
-        Math.abs(observed - committed) > tolerance) {
+  const epsilon = exactFromNumber(tolerance);
+  const negativeEpsilon = exactNegate(epsilon);
+  for (const [key, committed] of totals) {
+    const observed = exactSubtract(
+      exactFromNumber(requiredBudget(original, key, label)),
+      exactFromNumber(requiredBudget(remaining, key, label)),
+    );
+    const error = exactSubtract(observed, committed);
+    if (exactCompare(error, epsilon) > 0 || exactCompare(error, negativeEpsilon) < 0) {
       throw new Error(label + " cumulative reservation lost numeric precision");
     }
   }
