@@ -16,11 +16,16 @@ const phase1: PhaseHandler = (world, context) => context.phase === 1 ? {
 
 function sharedTenderFixture(union: boolean) {
   const { opening: base, options } = createM5PreviewScenario();
-  const link = [...base.transportLinks.values()][0]!;
-  const source = base.regions.get(link.fromRegionId)!;
-  const target = base.regions.get(link.toRegionId)!;
+  const baseLink = [...base.transportLinks.values()][0]!;
+  const source = base.regions.get(baseLink.fromRegionId)!;
+  const target = base.regions.get(baseLink.toRegionId)!;
   const alpha = base.states.get(source.controllerStateId!)!;
   const beta = base.states.get(target.controllerStateId!)!;
+  // The transport owner must differ from the importing treasury in both cases.
+  const link = { ...baseLink,
+    seed: { ...baseLink.seed, feeReceiverStateKey: alpha.seed.key },
+    feeReceiver: { type: "STATE" as const, stateId: alpha.stateId },
+  };
   const issuer = base.monetaryAuthorities.get(alpha.memberAuthorityId!)!;
   const currency = source.settlementCurrencyId;
   const former = target.settlementCurrencyId;
@@ -38,6 +43,7 @@ function sharedTenderFixture(union: boolean) {
   };
   const opening: WorldState = {
     ...base,
+    transportLinks: new Map(base.transportLinks).set(link.linkId, link),
     regions: new Map(base.regions).set(target.regionId, {
       ...target, settlementCurrencyId: currency,
       seed: { ...target.seed, settlementCurrencyKey: shared.currencyKey },
@@ -144,6 +150,10 @@ function reconcile(expected: ReadonlyMap<string, number>, actual: ReadonlyMap<st
 describe("M5 shared legal tender acceptance", () => {
   it.each([true, false])("pays across a State border without FX and delivers once (union=%s)", (union) => {
     const { opening, options, source, target, currency, link } = sharedTenderFixture(union);
+    const tariffRecipient: ActorRef = { type: "STATE", stateId: target.controllerStateId! };
+    expect(link.feeReceiver).toEqual({ type: "STATE", stateId: source.controllerStateId! });
+    expect(link.feeReceiver).not.toEqual(tariffRecipient);
+    expect(link.seed.feeReceiverStateKey).toBe(opening.states.get(source.controllerStateId!)!.seed.key);
     const run = (world: WorldState, tick: number, closed = false,
       observer?: PhaseWorldTransitionObserver) => executeM5AutonomousRegionalTradeTick(
       world, tick, phase1, (_phase, current) => current,
@@ -153,6 +163,7 @@ describe("M5 shared legal tender acceptance", () => {
     const result = run(opening, M5_PREVIEW_TICK, false, (phase, before, after, context) => {
       if (phase !== 7) return;
       observed = true;
+      expect(before.transportLinks.get(link.linkId)?.feeReceiver).toEqual(link.feeReceiver);
       const cargos = context.phase7DispatchedShipments!;
       expect(cargos.length).toBeGreaterThan(0);
       const journal = context.transactions.filter(tx => tx.phase === 7);
@@ -191,11 +202,9 @@ describe("M5 shared legal tender acceptance", () => {
         expect(cargo.quantity).toBeCloseTo(sale.quantity!, 8);
         for (const [kind, amount, recipient] of [
           ["TRADE_GOODS_SALE", cargo.buyerGoodsPaymentAmount, cargo.seller],
-          ["IMPORT_TARIFF", cargo.tariffAmount,
-            { type: "STATE", stateId: target.controllerStateId! } as ActorRef],
+          ["IMPORT_TARIFF", cargo.tariffAmount, tariffRecipient],
           ["TRANSPORT_FEE", cargo.transportFeeAmount, link.feeReceiver],
-          ["CONSUMPTION_TAX", cargo.consumptionTaxAmount,
-            { type: "STATE", stateId: target.controllerStateId! } as ActorRef],
+          ["CONSUMPTION_TAX", cargo.consumptionTaxAmount, tariffRecipient],
         ] as const) {
           if (amount === 0) {
             expect(bundle.filter(tx => tx.type === kind)).toHaveLength(0);
@@ -204,7 +213,14 @@ describe("M5 shared legal tender acceptance", () => {
           const receipt = one(kind);
           expect(recipient).toBeTruthy();
           expect(receipt.source).toEqual(cargo.buyer);
-          expect(receipt.destination).toEqual(recipient);
+          const verifyRecipient = (destination: unknown) => expect(destination).toEqual(recipient);
+          verifyRecipient(receipt.destination);
+          if (kind === "TRANSPORT_FEE") {
+            // Negative control: rerouting this real positive fee to the tariff
+            // owner must fail the very same recipient assertion.
+            const misrouted = { ...receipt, destination: tariffRecipient };
+            expect(() => verifyRecipient(misrouted.destination)).toThrow();
+          }
           expect(receipt.currencyId).toBe(currency);
           expect(receipt.moneyAmount).toBeCloseTo(amount, 8);
           expect(receipt.fxSettlementId).toBeUndefined();
