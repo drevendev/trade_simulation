@@ -291,6 +291,88 @@ describe("M5 #673 atomic cross-currency Phase-7 dispatch", () => {
       .toMatch(/NONPOSTING/);
   });
 
+  it("reconciles an exactly representable paid FX bundle without a tolerance", () => {
+    const f = fixture();
+    const { owningAuthorityId, pool } = resolveCanonicalFxPool(f.world, f.request.fxPairId);
+    const authority = f.world.monetaryAuthorities.get(owningAuthorityId)!;
+    // Test-only dyadic prices and balances: both FX directions have exact
+    // binary64 input amounts. This is not a change to the lifetime numeric contract.
+    const exactPool = {
+      ...pool, spotRateQuotePerBase: 2, transactionSpread: 0,
+      minOperationalReserveBase: 1, minOperationalReserveQuote: 1,
+      cash: new Map([[pool.baseCurrencyId, 100], [pool.quoteCurrencyId, 100]]),
+    };
+    const world: WorldState = {
+      ...f.world,
+      monetaryAuthorities: new Map(f.world.monetaryAuthorities).set(owningAuthorityId, {
+        ...authority, fxPools: new Map(authority.fxPools).set(pool.pairId, exactPool),
+      }),
+    };
+    const request: CrossCurrencyDispatchRequest = {
+      ...f.request,
+      reservation: {
+        ...f.request.reservation,
+        quote: quoteFx(world, pool.pairId, f.destinationCurrency, f.sourceCurrency,
+          30, { maxInputAmount: 100 }),
+      },
+    };
+    const opening = structuredClone(snapshot(world, request));
+    const beforeFee = cash(world, f.receiver, f.destinationCurrency);
+    const beforeTax = cash(world, f.treasury, f.destinationCurrency);
+    const beforeBuyerGoods = readMarketActorInventory(world, f.buyer, "GENERAL").get(GOOD) ?? 0;
+    // q=2, source invoice=6; e=2 quote/base with zero spread.
+    const inputPrincipal = f.sourceCurrency === pool.baseCurrencyId ? 12 : 3;
+    const result = settleCrossCurrencyTradeDispatch(world, request)!;
+    expect(result).not.toBeNull();
+    expect(result.sizing.quantity).toBe(2);
+    expect(result.fxReceipt.inputAmount).toBe(inputPrincipal);
+    expect(result.fxReceipt.outputAmount).toBe(6);
+    const afterPool = resolveCanonicalFxPool(result.world, pool.pairId).pool;
+    const buyerDelta = cash(result.world, f.buyer, f.destinationCurrency) - 100;
+    const sellerDelta = cash(result.world, f.seller, f.sourceCurrency) - 5;
+    const feeDelta = cash(result.world, f.receiver, f.destinationCurrency) - beforeFee;
+    const taxDelta = cash(result.world, f.treasury, f.destinationCurrency) - beforeTax;
+    const poolInputDelta = afterPool.cash.get(f.destinationCurrency)! - 100;
+    const poolOutputDelta = afterPool.cash.get(f.sourceCurrency)! - 100;
+    expect([buyerDelta, sellerDelta, feeDelta, taxDelta, poolInputDelta, poolOutputDelta])
+      .toEqual([-inputPrincipal - 2, 6, 1, 1, inputPrincipal, -6]);
+    expect(buyerDelta + feeDelta + taxDelta + poolInputDelta).toBe(0);
+    expect(sellerDelta + poolOutputDelta).toBe(0);
+
+    const postingTypes = new Set(["FX_INPUT", "FX_OUTPUT", "TRANSPORT_FEE",
+      "IMPORT_TARIFF", "CONSUMPTION_TAX"]);
+    const postings = result.newTransactions.filter(tx => postingTypes.has(tx.type));
+    const expected = [
+      ["FX_INPUT", f.destinationCurrency, inputPrincipal],
+      ["FX_OUTPUT", f.sourceCurrency, 6],
+      ["TRANSPORT_FEE", f.destinationCurrency, 1],
+      ["IMPORT_TARIFF", f.destinationCurrency, 0.5],
+      ["CONSUMPTION_TAX", f.destinationCurrency, 0.5],
+    ];
+    const assertPostings = (rows: typeof postings) => {
+      expect(rows.map(tx => [tx.type, tx.currencyId, tx.moneyAmount])).toEqual(expected);
+    };
+    assertPostings(postings);
+    // This nonzero discrepancy is smaller than the normal money tolerance.
+    const corrupted = postings.map(tx => tx.type === "IMPORT_TARIFF"
+      ? { ...tx, moneyAmount: 0.5 + 2 ** -40 } : tx);
+    expect(() => assertPostings(corrupted)).toThrow();
+    expect(postings.find(tx => tx.type === "TRANSPORT_FEE")?.destination).toEqual(f.receiver);
+    expect(postings.find(tx => tx.type === "IMPORT_TARIFF")?.destination).toEqual(f.treasury);
+    expect(postings.find(tx => tx.type === "CONSUMPTION_TAX")?.destination).toEqual(f.treasury);
+    expect(result.newTransactions.find(tx => tx.type === "TRADE_GOODS_SALE")?.reason)
+      .toMatch(/NONPOSTING/);
+    expect(stock(result.world, request)).toBe(8);
+    expect(result.shipment.quantity).toBe(2);
+    expect(result.world.shipments?.get(request.shipmentId)).toEqual(result.shipment);
+    expect(readMarketActorInventory(result.world, f.buyer, "GENERAL").get(GOOD) ?? 0)
+      .toBe(beforeBuyerGoods);
+    expect(result.remainingCargoWeightByLink.get(request.transportLinkId)).toBe(48);
+    expect(snapshot(world, request)).toEqual(opening);
+    expect(cash(world, f.receiver, f.destinationCurrency)).toBe(beforeFee);
+    expect(cash(world, f.treasury, f.destinationCurrency)).toBe(beforeTax);
+  });
+
   it("shrinks a reserved FX lot before goods move and recalculates every destination charge", () => {
     const f = fixture(3);
     const result = settleCrossCurrencyTradeDispatch(f.world, f.request)!;
