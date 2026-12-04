@@ -133,16 +133,22 @@ function stock(world: WorldState, request: CrossCurrencyDispatchRequest): number
   ).get(request.goodId) ?? 0;
 }
 function snapshot(world: WorldState, request: CrossCurrencyDispatchRequest) {
-  const pool = resolveCanonicalFxPool(world, request.fxPairId).pool;
-  return {
-    sellerStock: stock(world, request),
-    buyerCash: [...readActorWallet(world, request.buyer)],
-    sellerCash: [...readActorWallet(world, request.seller)],
-    poolCash: [...pool.cash],
-    shipments: [...(world.shipments ?? new Map())],
-    capacity: [...request.remainingCargoWeightByLink],
-    journal: [...request.priorTransactions],
-  };
+  // Detach nested values as well as Maps: a write through a shared receipt,
+  // shipment, wallet or inventory reference must not change the witness.
+  return structuredClone({
+    regions: world.regions,
+    states: world.states,
+    currencies: world.currencies,
+    monetaryAuthorities: world.monetaryAuthorities,
+    clans: world.clans,
+    cohorts: world.cohorts,
+    productionUnits: world.productionUnits,
+    markets: world.markets,
+    transportLinks: world.transportLinks,
+    shipments: world.shipments,
+    pendingTransitions: world.pendingTransitions,
+    request,
+  });
 }
 function unchanged(world: WorldState, request: CrossCurrencyDispatchRequest,
   call: () => unknown) {
@@ -652,6 +658,72 @@ describe("M5 #673 atomic cross-currency Phase-7 dispatch", () => {
       }),
     };
     unchanged(huge, f.request, () => settleCrossCurrencyTradeDispatch(huge, f.request));
+  });
+
+  it("preserves every opening owner when a late destination treasury credit is unrepresentable", () => {
+    const f = fixture();
+    const first = settleCrossCurrencyTradeDispatch(f.world, f.request)!;
+    validateTradeShipmentRegistry(first.world);
+    // Keep valid existing cargo and journal data, but detach their frozen
+    // values so the sensitivity controls can simulate nested leaked writes.
+    const cargo = structuredClone(first.shipment);
+    const paidWorld: WorldState = {
+      ...first.world, shipments: new Map(first.world.shipments).set(cargo.id, cargo),
+    };
+    const second: CrossCurrencyDispatchRequest = {
+      ...f.request,
+      bundleId: createTransactionBundleId("tb:7:cross:second"),
+      settlementId: createFxSettlementId("fxs:7:cross:second"),
+      shipmentId: "sh:7:cross:second" as ShipmentId,
+      plannedQuantity: 1,
+      priorTransactions: structuredClone(first.transactions),
+      remainingCargoWeightByLink: first.remainingCargoWeightByLink,
+      reservation: {
+        ...f.request.reservation,
+        requestId: "fx:req:dispatch-7-second",
+        quote: quoteFx(paidWorld, f.request.fxPairId,
+          f.destinationCurrency, f.sourceCurrency, 3, { maxInputAmount: 60 }),
+      },
+    };
+    expect(paidWorld.shipments?.size).toBe(1);
+    expect(second.priorTransactions.length).toBeGreaterThan(0);
+    const normal = settleCrossCurrencyTradeDispatch(paidWorld, second)!;
+    expect(normal.world.shipments?.size).toBe(2);
+    expect(normal.shipment.quantity).toBe(1);
+    expect(normal.shipment.tariffAmount).toBe(0.25);
+    expect(normal.shipment.consumptionTaxAmount).toBe(0.25);
+    expect(normal.shipment.transportFeeAmount).toBe(0.5);
+
+    if (f.treasury.type !== "STATE") throw new Error("fixture needs a State treasury");
+    const state = paidWorld.states.get(f.treasury.stateId)!;
+    const treasury = new Map(state.treasury).set(f.destinationCurrency, 1e16);
+    const huge: WorldState = {
+      ...paidWorld, states: new Map(paidWorld.states).set(state.stateId, { ...state, treasury }),
+    };
+    // The second shipment's combined destination treasury credit of 0.5
+    // rounds away at 1e16, after a fresh FX reservation has been staged.
+    const opening = snapshot(huge, second);
+    expect(() => settleCrossCurrencyTradeDispatch(huge, second))
+      .toThrow(/Phase-7 money bundle: money leg cannot be represented/);
+    expect(snapshot(huge, second)).toEqual(opening);
+
+    // Independent nested sensitivity controls: a leaked write must not
+    // change the saved witness via an aliased treasury, cargo or journal.
+    treasury.set(f.destinationCurrency, 1e16 + 2);
+    expect(snapshot(huge, second)).not.toEqual(opening);
+    treasury.set(f.destinationCurrency, 1e16);
+    expect(snapshot(huge, second)).toEqual(opening);
+    const quantity = cargo.quantity;
+    Object.assign(cargo, { quantity: quantity + 1 });
+    expect(snapshot(huge, second)).not.toEqual(opening);
+    Object.assign(cargo, { quantity });
+    expect(snapshot(huge, second)).toEqual(opening);
+    const prior = second.priorTransactions[0]!;
+    const tick = prior.tick;
+    Object.assign(prior, { tick: tick + 1 });
+    expect(snapshot(huge, second)).not.toEqual(opening);
+    Object.assign(prior, { tick });
+    expect(snapshot(huge, second)).toEqual(opening);
   });
 
   it("fails an unobservable physical stock removal before attempting FX", () => {
