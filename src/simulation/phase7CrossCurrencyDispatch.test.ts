@@ -662,29 +662,68 @@ describe("M5 #673 atomic cross-currency Phase-7 dispatch", () => {
 
   it("preserves every opening owner when a late destination treasury credit is unrepresentable", () => {
     const f = fixture();
+    const first = settleCrossCurrencyTradeDispatch(f.world, f.request)!;
+    validateTradeShipmentRegistry(first.world);
+    // Keep valid existing cargo and journal data, but detach their frozen
+    // values so the sensitivity controls can simulate nested leaked writes.
+    const cargo = structuredClone(first.shipment);
+    const paidWorld: WorldState = {
+      ...first.world, shipments: new Map(first.world.shipments).set(cargo.id, cargo),
+    };
+    const second: CrossCurrencyDispatchRequest = {
+      ...f.request,
+      bundleId: createTransactionBundleId("tb:7:cross:second"),
+      settlementId: createFxSettlementId("fxs:7:cross:second"),
+      shipmentId: "sh:7:cross:second" as ShipmentId,
+      plannedQuantity: 1,
+      priorTransactions: structuredClone(first.transactions),
+      remainingCargoWeightByLink: first.remainingCargoWeightByLink,
+      reservation: {
+        ...f.request.reservation,
+        requestId: "fx:req:dispatch-7-second",
+        quote: quoteFx(paidWorld, f.request.fxPairId,
+          f.destinationCurrency, f.sourceCurrency, 3, { maxInputAmount: 60 }),
+      },
+    };
+    expect(paidWorld.shipments?.size).toBe(1);
+    expect(second.priorTransactions.length).toBeGreaterThan(0);
+    const normal = settleCrossCurrencyTradeDispatch(paidWorld, second)!;
+    expect(normal.world.shipments?.size).toBe(2);
+    expect(normal.shipment.quantity).toBe(1);
+    expect(normal.shipment.tariffAmount).toBe(0.25);
+    expect(normal.shipment.consumptionTaxAmount).toBe(0.25);
+    expect(normal.shipment.transportFeeAmount).toBe(0.5);
+
     if (f.treasury.type !== "STATE") throw new Error("fixture needs a State treasury");
-    const state = f.world.states.get(f.treasury.stateId)!;
+    const state = paidWorld.states.get(f.treasury.stateId)!;
     const treasury = new Map(state.treasury).set(f.destinationCurrency, 1e16);
     const huge: WorldState = {
-      ...f.world, states: new Map(f.world.states).set(state.stateId, { ...state, treasury }),
+      ...paidWorld, states: new Map(paidWorld.states).set(state.stateId, { ...state, treasury }),
     };
-    // A normal positive tariff and tax both target this treasury. At 1e16,
-    // their combined credit of one rounds away. FX has already been staged.
-    const normal = settleCrossCurrencyTradeDispatch(f.world, f.request)!;
-    expect(normal.shipment.tariffAmount).toBe(0.5);
-    expect(normal.shipment.consumptionTaxAmount).toBe(0.5);
-    expect(normal.shipment.transportFeeAmount).toBe(1);
-    const opening = snapshot(huge, f.request);
-    expect(() => settleCrossCurrencyTradeDispatch(huge, f.request))
+    // The second shipment's combined destination treasury credit of 0.5
+    // rounds away at 1e16, after a fresh FX reservation has been staged.
+    const opening = snapshot(huge, second);
+    expect(() => settleCrossCurrencyTradeDispatch(huge, second))
       .toThrow(/Phase-7 money bundle: money leg cannot be represented/);
-    expect(snapshot(huge, f.request)).toEqual(opening);
+    expect(snapshot(huge, second)).toEqual(opening);
 
-    // Sensitivity control: a hypothetical leaked write must not also
-    // change the saved witness via an aliased nested Map.
+    // Independent nested sensitivity controls: a leaked write must not
+    // change the saved witness via an aliased treasury, cargo or journal.
     treasury.set(f.destinationCurrency, 1e16 + 2);
-    expect(snapshot(huge, f.request)).not.toEqual(opening);
+    expect(snapshot(huge, second)).not.toEqual(opening);
     treasury.set(f.destinationCurrency, 1e16);
-    expect(snapshot(huge, f.request)).toEqual(opening);
+    expect(snapshot(huge, second)).toEqual(opening);
+    const quantity = cargo.quantity;
+    Object.assign(cargo, { quantity: quantity + 1 });
+    expect(snapshot(huge, second)).not.toEqual(opening);
+    Object.assign(cargo, { quantity });
+    expect(snapshot(huge, second)).toEqual(opening);
+    const prior = second.priorTransactions[0]!;
+    const tick = prior.tick;
+    Object.assign(prior, { tick: tick + 1 });
+    expect(snapshot(huge, second)).not.toEqual(opening);
+    Object.assign(prior, { tick });
+    expect(snapshot(huge, second)).toEqual(opening);
   });
 
   it("fails an unobservable physical stock removal before attempting FX", () => {
