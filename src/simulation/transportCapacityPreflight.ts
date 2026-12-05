@@ -8,7 +8,7 @@
  */
 import type { SimulationConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId, TransportLinkId } from "../domain/id";
-import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+import { exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
   projectExactToNumber, type ExactStockAmount } from "../domain/exactStockAmount";
 import {
   cargoCapacityUse,
@@ -133,8 +133,8 @@ export function planTransportCapacityPreflight(
 
   const budgets = new Map<TransportLinkId, number>();
   const remaining = new Map<TransportLinkId, number>();
-  // Actual accepted binary64 lots own the accounting; retain their exact
-  // cumulative sum privately and project only the public numeric usage.
+  // Until an addition rounds, public usage is itself the exact sum. Keep
+  // private dyads only for links that have ever needed a rounded projection.
   const usedByLink = new Map<TransportLinkId, number>();
   const exactUseByLink = new Map<TransportLinkId, ExactStockAmount>();
   const tolerance = exactFromNumber(epsilon);
@@ -148,7 +148,6 @@ export function planTransportCapacityPreflight(
     budgets.set(candidate.linkId, capacity);
     remaining.set(candidate.linkId, capacity);
     usedByLink.set(candidate.linkId, 0);
-    exactUseByLink.set(candidate.linkId, EXACT_ZERO);
     usability.set(candidate.linkId, usable);
   }
 
@@ -179,18 +178,30 @@ export function planTransportCapacityPreflight(
         if (!Number.isFinite(use) || use <= 0 || use > available) {
           throw new Error("transport cargo reservation exceeds or underflows available capacity");
         }
-        const exactUse = exactAdd(exactUseByLink.get(request.linkId)!, exactFromNumber(use));
-        const nextUse = projectExactToNumber(exactUse);
+        const previousUse = usedByLink.get(request.linkId)!;
+        let exactUse = exactUseByLink.get(request.linkId);
+        let nextUse = previousUse + use;
+        // FastTwoSum's exactness test: with finite nonnegative operands, the
+        // rounded sum minus the larger operand is exact (Sterbenz's lemma).
+        // If that difference equals the smaller operand, no bits were lost.
+        // Once rounding has occurred, never reconstruct a dyad from its
+        // rounded public projection; continue from the retained exact total.
+        if (exactUse !== undefined || !Number.isFinite(nextUse) ||
+            nextUse - Math.max(previousUse, use) !== Math.min(previousUse, use)) {
+          exactUse = exactAdd(exactUse ?? exactFromNumber(previousUse), exactFromNumber(use));
+          nextUse = projectExactToNumber(exactUse);
+        }
         const capacity = budgets.get(request.linkId)!;
         const after = capacity - nextUse;
         // The public use must represent the exact sum within one epsilon.
         // Preserve the conservative cursor and reject invisible debits.
-        if (!withinTolerance(exactSubtract(exactFromNumber(nextUse), exactUse), tolerance) ||
+        if ((exactUse !== undefined &&
+            !withinTolerance(exactSubtract(exactFromNumber(nextUse), exactUse), tolerance)) ||
             nextUse > capacity || after < 0 || after >= available) {
           throw new Error("transport reservation loses cargo-weight precision or exceeds capacity");
         }
         usedByLink.set(request.linkId, nextUse);
-        exactUseByLink.set(request.linkId, exactUse);
+        if (exactUse !== undefined) exactUseByLink.set(request.linkId, exactUse);
         remaining.set(request.linkId, after);
       }
     }
@@ -211,7 +222,7 @@ export function planTransportCapacityPreflight(
   // reconcile within ONE absolute epsilon per link, not one per lot.
   for (const [linkId, capacity] of budgets) {
     const observed = exactSubtract(exactFromNumber(capacity), exactFromNumber(remaining.get(linkId)!));
-    const exactBooked = exactUseByLink.get(linkId)!;
+    const exactBooked = exactUseByLink.get(linkId) ?? exactFromNumber(usedByLink.get(linkId)!);
     // Physical capacity is a hard bound, not a publication tolerance.
     if (exactCompare(exactBooked, exactFromNumber(capacity)) > 0) {
       throw new Error("transport exact cargo use exceeds physical capacity");
