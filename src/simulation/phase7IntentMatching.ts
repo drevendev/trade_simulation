@@ -9,6 +9,8 @@
  * only after atomic Phase-7 dispatch commits the same lots.
  */
 import type { CurrencyId } from "../domain/id";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount } from "../domain/exactStockAmount";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
 import type { Phase7AggregateReservation } from "./phase7AggregateReservation";
@@ -115,15 +117,24 @@ function observableDebits(
 function reconcileIntentDebits(
   initial: ReadonlyMap<MarketIntentId, number>,
   remaining: ReadonlyMap<MarketIntentId, number>,
-  allocated: ReadonlyMap<MarketIntentId, number>,
+  allocated: ReadonlyMap<MarketIntentId, ExactStockAmount>,
   epsilon: number,
   label: string,
 ): void {
+  const tolerance = exactFromNumber(epsilon);
+  const lower = exactNegate(tolerance);
   for (const [id, requested] of allocated) {
     const before = initial.get(id);
     const after = remaining.get(id);
-    if (before === undefined || after === undefined || !Number.isFinite(requested) ||
-        !Number.isFinite(before - after) || Math.abs((before - after) - requested) > epsilon) {
+    if (before === undefined || after === undefined || !Number.isFinite(before) ||
+        !Number.isFinite(after)) {
+      throw new Error("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
+    }
+    // Do not round either the accumulated fills or opening-minus-closing.
+    // A large earlier fill can hide later individually tolerated drift.
+    const observed = exactSubtract(exactFromNumber(before), exactFromNumber(after));
+    const error = exactSubtract(observed, requested);
+    if (exactCompare(error, tolerance) > 0 || exactCompare(error, lower) < 0) {
       throw new Error("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
     }
   }
@@ -347,9 +358,9 @@ function matchActorIntents(
   const originalSeller = new Map(sellerRemain);
   const originalBuyer = new Map(buyerRemain);
   const originalSpend = new Map(buyerSpend);
-  const allocatedSeller = new Map<MarketIntentId, number>();
-  const allocatedBuyer = new Map<MarketIntentId, number>();
-  const allocatedSpend = new Map<MarketIntentId, number>();
+  const allocatedSeller = new Map<MarketIntentId, ExactStockAmount>();
+  const allocatedBuyer = new Map<MarketIntentId, ExactStockAmount>();
+  const allocatedSpend = new Map<MarketIntentId, ExactStockAmount>();
   const lots: Phase7ActorMatchLot[] = [];
   const ranked = rankWithEpsilonTies(requests.map((r) => r.candidate), scoreEpsilon);
   let totalReservedQuantity = 0;
@@ -537,12 +548,12 @@ function matchActorIntents(
     lots.push(...planned);
     for (const s of sellerFills) {
       const id = s.evidence.intent.id;
-      allocatedSeller.set(id, (allocatedSeller.get(id) ?? 0) + s.fill);
+      allocatedSeller.set(id, exactAdd(allocatedSeller.get(id) ?? EXACT_ZERO, exactFromNumber(s.fill)));
     }
     for (const b of buyerFills) {
       const id = b.evidence.intent.id;
-      allocatedBuyer.set(id, (allocatedBuyer.get(id) ?? 0) + b.fill);
-      allocatedSpend.set(id, (allocatedSpend.get(id) ?? 0) + b.fill * quote);
+      allocatedBuyer.set(id, exactAdd(allocatedBuyer.get(id) ?? EXACT_ZERO, exactFromNumber(b.fill)));
+      allocatedSpend.set(id, exactAdd(allocatedSpend.get(id) ?? EXACT_ZERO, exactFromNumber(b.fill * quote)));
     }
     for (const [k, v] of nextSeller) sellerRemain.set(k, v);
     for (const [k, v] of nextBuyer) buyerRemain.set(k, v);
