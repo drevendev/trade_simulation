@@ -282,6 +282,31 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     }
   });
 
+  it("retains the exact accumulated tail after subsequent exact additions (#1302)", () => {
+    const link = linkWithCapacity(forward, 1, 1);
+    // Exact prefix, then an inexact addition, then TWO exact additions of
+    // the rounded projection. Dropping the retained dyad at either would
+    // hide a physical overrun of 2^-55.
+    const amounts = [0.125, 0.125, 0.1, 0.4, 0.25];
+    const lots = amounts.map((amount, i) =>
+      candidate(`sticky-${i}`, link, wood, amounts.length - i, amount, 1));
+    expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(1);
+    const exactUnits = amounts.reduce((sum, amount) => sum + BigInt(amount * 2 ** 55), 0n);
+    expect(exactUnits - 2n ** 55n).toBe(1n);
+    for (const order of [lots, [...lots].reverse()]) {
+      expect(() => preflight(order, [link])).toThrow(/exact cargo use exceeds physical capacity/);
+    }
+
+    // Same exact prefix and final quantity; all additions are exact.
+    const exactLots = lots.map((lot, i) =>
+      ({ ...lot, requestedQuantity: [0.125, 0.125, 0.125, 0.375, 0.25][i]! }));
+    const result = preflight(exactLots, [link]);
+    expect(result.reservations.every(r => r.refusal === null)).toBe(true);
+    expect(result.usedByLink.get(link.linkId)).toBe(1);
+    expect(result.remainingByLink.get(link.linkId)).toBe(0);
+    expect(preflight([...exactLots].reverse(), [link])).toEqual(result);
+  });
+
   it("rejects invalid ID/score/quantity/cargo arithmetic and cannot expose a partial plan", () => {
     const good = candidate("ok", forward, wood, 1, 2, 1);
     const bad: TransportCapacityRequest[] = [
