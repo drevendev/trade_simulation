@@ -71,6 +71,62 @@ function budgets(
 const match = (requests: readonly Phase7ActorMatchRequest[], b: Phase7ActorMatchBudgets) =>
   matchPhase7ActorIntents(requests, b, 1e-9, 1e-9, 1e-9);
 
+describe("M5 #1300 exact cumulative per-intent commitments", () => {
+  const opening = 110_000_000;
+  const prefix = 100_000_000;
+  const physical = prefix + 1;
+  const labels = ["seller intent", "buyer intent", "buyer intent spend"] as const;
+
+  function fixture(label: typeof labels[number], tails: readonly number[]) {
+    const s = seller("masked-intent-s", label === "seller intent" ? opening : physical);
+    const originalBuyer = buyer("masked-intent-b", label === "buyer intent" ? opening : physical);
+    const spend = label === "buyer intent spend" ? opening : physical;
+    const b = { ...originalBuyer, intent: { ...originalBuyer.intent, maxSpend: spend },
+      remainingBuyerSpend: spend };
+    // Only the selected intent has a large closing balance; physical owners
+    // and the other commitments finish near one unit and reconcile independently.
+    const balances = budgets([s], [b], physical, physical);
+    const plans = [prefix, ...tails].map((quantity, i) => {
+      const plan = request(String.fromCharCode(97 + i), quantity, [s], [b]);
+      return { ...plan, candidate: { ...plan.candidate, maximumOwnQuantity: prefix } };
+    });
+    return { s, b, balances, plans };
+  }
+
+  for (const label of labels) {
+    it("refuses masked cumulative " + label + " drift in either plan order", () => {
+      const { balances, plans } = fixture(label, [0.3, 0.3]);
+      const stock = [...balances.sellerExportableByEndpoint];
+      const cash = [...balances.buyerCashByActorCurrency];
+      // The large prefix hides two ~7.45e-10 tail errors from a Number sum.
+      for (const orderedPlans of [plans, [...plans].reverse()]) {
+        expect(() => match(orderedPlans, balances))
+          .toThrow("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
+      }
+      expect([...balances.sellerExportableByEndpoint]).toEqual(stock);
+      expect([...balances.buyerCashByActorCurrency]).toEqual(cash);
+    });
+
+    it("accepts one tolerated tail and exact fractional tails for " + label, () => {
+      for (const tails of [[0.3], [0.25, 0.25]]) {
+        const { s, b, balances, plans } = fixture(label, tails);
+        const stock = [...balances.sellerExportableByEndpoint];
+        const cash = [...balances.buyerCashByActorCurrency];
+        const result = match(plans, balances);
+        expect(match([...plans].reverse(), balances)).toEqual(result);
+        expect(result.lots.map(lot => lot.quantity)).toEqual([prefix, ...tails]);
+        const closing = tails.reduce((left, use) => left - use, opening - prefix);
+        const actual = label === "seller intent" ? result.remainingSellerByIntent.get(s.intent.id)
+          : label === "buyer intent" ? result.remainingBuyerByIntent.get(b.intent.id)
+            : result.remainingBuyerSpendByIntent.get(b.intent.id);
+        expect(actual).toBe(closing);
+        expect([...balances.sellerExportableByEndpoint]).toEqual(stock);
+        expect([...balances.buyerCashByActorCurrency]).toEqual(cash);
+      }
+    });
+  }
+});
+
 describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
   it("proportionally splits both sides, emits O(S+B) stable matched lots and preserves ownership/buckets", () => {
     const sa = seller("sa", 6), sb = seller("sb", 4);
