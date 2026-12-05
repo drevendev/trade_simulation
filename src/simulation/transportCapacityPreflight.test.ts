@@ -212,6 +212,40 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     expect(integral.remainingByLink.get(link.linkId)).toBe(99_999_800);
   });
 
+  it("rejects combined rounding drift even when both individual errors fit epsilon (#1302)", () => {
+    const link = linkWithCapacity(forward, 2 ** 24, 1);
+    const prefix = candidate("prefix", link, wood, 3, 2 ** 24 / 3, 1);
+    const first = candidate("first", link, iron, 2, 0.1, 1);
+    const second = candidate("second", link, iron, 1, 0.3, 1);
+    // Exact opening-minus-closing differs from the accepted lots by
+    // 1.303851610012785e-9, although both rounded-use error components
+    // individually fit the configured 1e-9 tolerance.
+    for (const lots of [[prefix, first, second], [second, first, prefix]]) {
+      expect(() => preflight(lots, [link])).toThrow(/final cargo-capacity reconciliation/);
+    }
+    expect(link.seed.baseCapacity).toBe(2 ** 24);
+  });
+
+  it("retains tolerated one-tail and exact-quarter cargo controls (#1302)", () => {
+    const link = linkWithCapacity(forward, 2 ** 24, 1);
+    const prefix = candidate("prefix", link, wood, 3, 2 ** 24 / 3, 1);
+    const first = candidate("first", link, iron, 2, 0.1, 1);
+    const second = candidate("second", link, iron, 1, 0.3, 1);
+    for (const lots of [
+      [prefix, first],
+      [prefix, { ...first, requestedQuantity: 0.25 }, { ...second, requestedQuantity: 0.25 }],
+    ]) {
+      const result = preflight(lots, [link]);
+      expect(result.reservations.map(r => r.reservedQuantity))
+        .toEqual(lots.map(r => r.requestedQuantity));
+      expect(result.reservations.every(r => r.refusal === null)).toBe(true);
+      expect(result.remainingByLink.get(link.linkId)).toBe(
+        link.seed.baseCapacity - result.usedByLink.get(link.linkId)!,
+      );
+      expect(preflight([...lots].reverse(), [link])).toEqual(result);
+    }
+  });
+
   it("rejects invalid ID/score/quantity/cargo arithmetic and cannot expose a partial plan", () => {
     const good = candidate("ok", forward, wood, 1, 2, 1);
     const bad: TransportCapacityRequest[] = [
