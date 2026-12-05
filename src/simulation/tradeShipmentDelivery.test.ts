@@ -533,7 +533,12 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
         publicInventory: new Map(original.publicInventory).set(GOOD, 0),
       }),
     };
-    const priorTransactions: readonly import("./tickOrchestrator").EconomicTransaction[] = [];
+    const priorTransactions: readonly import("./tickOrchestrator").EconomicTransaction[] = [{
+      tick: 6, phase: 7, type: "TRANSPORT_FEE", amount: 2,
+      transactionId: createTransactionId("tx:prior:masked-arrival"),
+      bundleId: createTransactionBundleId("tb:prior:masked-arrival"),
+    }];
+    const journalBefore = structuredClone(priorTransactions);
     function withLots(quantities: number[], reverse: boolean): WorldState {
       const lots = quantities.map((quantity, i): TradeShipmentState => ({
         ...shipment, id: ("sh:delivery:masked:" + i) as ShipmentId, quantity,
@@ -545,21 +550,27 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
     }
     const request = { tick: 8, phase: 1 as const, priorTransactions };
     for (const reverse of [false, true]) {
-      // Both tail credits individually satisfy epsilon. Rounding the exact
-      // total back to Number hides their combined -1.3411e-9 stock drift.
-      const bad = withLots([20_000_000, 0.02, 0.04], reverse);
-      const before = structuredClone({ states: bad.states, shipments: bad.shipments });
-      expect(() => deliverDueTradeShipments(bad, request))
-        .toThrow(/cumulative.*precision/);
-      expect({ states: bad.states, shipments: bad.shipments }).toEqual(before);
-      expect(priorTransactions).toEqual([]);
+      // Each tail credit satisfies epsilon, but the rounded endpoint hides
+      // exact signed drift: -1.3411e-9 (loss) or +1.4901e-9 (creation).
+      for (const tails of [[0.02, 0.04], [0.05, 0.05]]) {
+        const bad = withLots([20_000_000, ...tails], reverse);
+        const before = structuredClone(bad);
+        expect(() => deliverDueTradeShipments(bad, request))
+          .toThrow(/cumulative.*precision/);
+        expect(bad).toEqual(before);
+        expect(priorTransactions).toEqual(journalBefore);
+      }
 
-      const tolerated = withLots([20_000_000, 0.04], reverse);
-      const accepted = deliverDueTradeShipments(tolerated, request);
-      expect(stateGoods(accepted.world, buyer)).toBe(20_000_000 + 0.04);
-      expect(accepted.deliveredShipmentIds).toHaveLength(2);
-      expect(accepted.world.shipments?.size).toBe(0);
-      expect(stateGoods(tolerated, buyer)).toBe(0);
+      for (const tail of [0.04, 0.05]) {
+        const tolerated = withLots([20_000_000, tail], reverse);
+        const accepted = deliverDueTradeShipments(tolerated, request);
+        expect(stateGoods(accepted.world, buyer)).toBe(20_000_000 + tail);
+        expect(accepted.deliveredShipmentIds).toHaveLength(2);
+        expect(accepted.world.shipments?.size).toBe(0);
+        expect(stateGoods(tolerated, buyer)).toBe(0);
+        expect(accepted.transactions).toEqual([...journalBefore, ...accepted.newTransactions]);
+        expect(priorTransactions).toEqual(journalBefore);
+      }
 
       const exact = withLots([20_000_000, 0.03125, 0.0625], reverse);
       const delivered = deliverDueTradeShipments(exact, request);
@@ -569,6 +580,8 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
       expect(delivered.world.shipments?.size).toBe(0);
       expect(stateGoods(exact, buyer)).toBe(0);
       expect(exact.shipments?.size).toBe(3);
+      expect(delivered.transactions).toEqual([...journalBefore, ...delivered.newTransactions]);
+      expect(priorTransactions).toEqual(journalBefore);
     }
   });
 
