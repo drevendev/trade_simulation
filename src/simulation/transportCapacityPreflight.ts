@@ -212,6 +212,10 @@ export function planTransportCapacityPreflight(
   for (const [linkId, capacity] of budgets) {
     const observed = exactSubtract(exactFromNumber(capacity), exactFromNumber(remaining.get(linkId)!));
     const exactBooked = exactUseByLink.get(linkId)!;
+    // Physical capacity is a hard bound, not a publication tolerance.
+    if (exactCompare(exactBooked, exactFromNumber(capacity)) > 0) {
+      throw new Error("transport exact cargo use exceeds physical capacity");
+    }
     // Do not compose two separately tolerated rounding errors: compare the
     // observed opening-minus-closing directly with actual accepted lots.
     if (!withinTolerance(exactSubtract(observed, exactBooked), tolerance) ||
