@@ -246,6 +246,42 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     }
   });
 
+  it("rejects exact physical overbooking even below publication epsilon (SLP-1303-01)", () => {
+    const cap = 2 ** 24;
+    const link = linkWithCapacity(forward, cap, 1);
+    const a = candidate("a", link, wood, 2, 0.1, 1);
+    const b = candidate("b", link, iron, 1, cap - 0.1, 1);
+    // Independent integer witness: scaling each binary64 operand by 2^55
+    // is exact for these fixtures. Convert BEFORE adding, not after.
+    const scaled = (value: number) => BigInt(value * 2 ** 55);
+    const excess = scaled(a.requestedQuantity) + scaled(b.requestedQuantity) - scaled(cap);
+    expect(excess).toBe(13421773n);
+    expect(Number(excess) / 2 ** 55).toBeLessThan(config.numeric.quantityEpsilon!);
+    expect(a.requestedQuantity + b.requestedQuantity).toBe(cap);
+    for (const lots of [[a, b], [b, a]]) {
+      expect(() => preflight(lots, [link])).toThrow(/exact cargo use exceeds physical capacity/);
+    }
+    expect(link.seed.baseCapacity).toBe(cap);
+  });
+
+  it("accepts exact physical saturation in either input order (SLP-1303-01)", () => {
+    const cap = 2 ** 24;
+    const link = linkWithCapacity(forward, cap, 1);
+    const a = candidate("a", link, wood, 2, 0.25, 1);
+    const b = candidate("b", link, iron, 1, cap - 0.25, 1);
+    for (const lots of [[a, b], [b, a]]) {
+      const result = preflight(lots, [link]);
+      expect(result.reservations.map(r => [r.capacityUsed, r.refusal]))
+        .toEqual([[0.25, null], [cap - 0.25, null]]);
+      const exactAccepted = result.reservations.reduce(
+        (sum, r) => sum + BigInt(r.capacityUsed * 4), 0n,
+      );
+      expect(exactAccepted).toBe(BigInt(cap) * 4n);
+      expect(result.usedByLink.get(link.linkId)).toBe(cap);
+      expect(result.remainingByLink.get(link.linkId)).toBe(0);
+    }
+  });
+
   it("rejects invalid ID/score/quantity/cargo arithmetic and cannot expose a partial plan", () => {
     const good = candidate("ok", forward, wood, 1, 2, 1);
     const bad: TransportCapacityRequest[] = [
