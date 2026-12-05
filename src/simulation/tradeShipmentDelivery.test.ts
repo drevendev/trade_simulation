@@ -518,6 +518,60 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
     expect(stateGoods(okay.world, buyer)).toBe(1e16 + 2);
   });
 
+  it("rejects masked cumulative arrival drift after a large exact prefix", () => {
+    const { inTransit, shipment, buyer } = fixture();
+    if (buyer.type !== "STATE") throw new Error("expected State");
+    const original = inTransit.states.get(buyer.stateId)!;
+    const opening = {
+      ...inTransit,
+      simulationConfig: {
+        ...inTransit.simulationConfig,
+        numeric: { ...inTransit.simulationConfig.numeric, quantityEpsilon: 1e-9 },
+      },
+      states: new Map(inTransit.states).set(buyer.stateId, {
+        ...original,
+        publicInventory: new Map(original.publicInventory).set(GOOD, 0),
+      }),
+    };
+    const priorTransactions: readonly import("./tickOrchestrator").EconomicTransaction[] = [];
+    function withLots(quantities: number[], reverse: boolean): WorldState {
+      const lots = quantities.map((quantity, i): TradeShipmentState => ({
+        ...shipment, id: ("sh:delivery:masked:" + i) as ShipmentId, quantity,
+        ...(shipment.fxSettlementId === undefined ? {} :
+          { fxSettlementId: "fxs:delivery:masked:" + i }),
+      }));
+      if (reverse) lots.reverse();
+      return { ...opening, shipments: new Map(lots.map(lot => [lot.id, lot])) };
+    }
+    const request = { tick: 8, phase: 1 as const, priorTransactions };
+    for (const reverse of [false, true]) {
+      // Both tail credits individually satisfy epsilon. Rounding the exact
+      // total back to Number hides their combined -1.3411e-9 stock drift.
+      const bad = withLots([20_000_000, 0.02, 0.04], reverse);
+      const before = structuredClone({ states: bad.states, shipments: bad.shipments });
+      expect(() => deliverDueTradeShipments(bad, request))
+        .toThrow(/cumulative.*precision/);
+      expect({ states: bad.states, shipments: bad.shipments }).toEqual(before);
+      expect(priorTransactions).toEqual([]);
+
+      const tolerated = withLots([20_000_000, 0.04], reverse);
+      const accepted = deliverDueTradeShipments(tolerated, request);
+      expect(stateGoods(accepted.world, buyer)).toBe(20_000_000 + 0.04);
+      expect(accepted.deliveredShipmentIds).toHaveLength(2);
+      expect(accepted.world.shipments?.size).toBe(0);
+      expect(stateGoods(tolerated, buyer)).toBe(0);
+
+      const exact = withLots([20_000_000, 0.03125, 0.0625], reverse);
+      const delivered = deliverDueTradeShipments(exact, request);
+      expect(stateGoods(delivered.world, buyer)).toBe(20_000_000.09375);
+      expect(delivered.newTransactions.map(tx => tx.quantity))
+        .toEqual([20_000_000, 0.03125, 0.0625]);
+      expect(delivered.world.shipments?.size).toBe(0);
+      expect(stateGoods(exact, buyer)).toBe(0);
+      expect(exact.shipments?.size).toBe(3);
+    }
+  });
+
   it("delivers mixed ProductionUnit stock buckets once without cross-bucket goods loss", () => {
     const { inTransit, shipment } = fixture();
     const destinationKey = inTransit.regions.get(shipment.destinationRegionId)!.seed.key;
