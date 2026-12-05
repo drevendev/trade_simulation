@@ -485,6 +485,56 @@ describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
     expect([...balances.buyerCashByActorCurrency.entries()]).toEqual(originalCash);
   });
 
+  for (const resource of ["stock", "wallet"] as const) {
+    for (const tail of [0.3, 0.25]) {
+      it(`reconciles cumulative ${resource} after a large exact plan (tail ${tail})`, () => {
+        const large = 1e16;
+        const bigSeller = seller("prefix-s", large);
+        const initialBuyer = buyer("prefix-b", large);
+        const bigBuyer = {
+          ...initialBuyer,
+          intent: { ...initialBuyer.intent, maxSpend: large },
+          remainingBuyerSpend: large,
+        };
+        const prefix = request("a", large, [bigSeller], [bigBuyer]);
+        const largePlan = { ...prefix, candidate: { ...prefix.candidate, maximumOwnQuantity: large } };
+        const smallSellers = ["b", "c"].map((id) => seller("tail-s-" + id, tail));
+        const smallBuyers = ["b", "c"].map((id) => buyer("tail-b-" + id, tail));
+        const smallPlans = smallSellers.map((s, i) =>
+          request(["b", "c"][i]!, tail, [s], [smallBuyers[i]!]));
+        const stock = new Map<string, number>([[phase7SellerEndpointKey(bigSeller.intent), large]]);
+        const cash = new Map<string, number>([[phase7BuyerActorCashKey(bigBuyer.intent.actor, currency), large]]);
+        for (const s of smallSellers) {
+          stock.set(phase7SellerEndpointKey(s.intent), resource === "stock" ? 10_000_000 : tail);
+        }
+        for (const b of smallBuyers) {
+          cash.set(phase7BuyerActorCashKey(b.intent.actor, currency), resource === "wallet" ? 10_000_000 : tail);
+        }
+        const balances = { sellerExportableByEndpoint: stock, buyerCashByActorCurrency: cash };
+        const stockBefore = [...stock];
+        const cashBefore = [...cash];
+        // Each separate debit is within the existing tolerance.
+        expect(match([largePlan], balances).lots).toHaveLength(1);
+        for (const plan of smallPlans) expect(match([plan], balances).lots).toHaveLength(1);
+        const plans = [largePlan, ...smallPlans];
+        if (tail === 0.3) {
+          // A Number sum of the large prefix and the two small debits erases
+          // their combined error (~1.49e-9), which exceeds the single 1e-9 bound.
+          for (const ordered of [plans, [...plans].reverse()]) {
+            expect(() => match(ordered, balances))
+              .toThrow(/cumulative observable actor debits cannot reconcile reservations/);
+          }
+        } else {
+          const result = match(plans, balances);
+          expect(result.lots.map((lot) => lot.quantity)).toEqual([large, tail, tail]);
+          expect(match([...plans].reverse(), balances).lots).toEqual(result.lots);
+        }
+        expect([...stock]).toEqual(stockBefore);
+        expect([...cash]).toEqual(cashBefore);
+      });
+    }
+  }
+
   it("refuses opposite cumulative seller-intent drift hidden by one shared endpoint", () => {
     // Opposite 0.7 and 0.3 rounding errors cancel at the physical endpoint,
     // but each distinct intent would publish a materially false Phase-8 stock.
