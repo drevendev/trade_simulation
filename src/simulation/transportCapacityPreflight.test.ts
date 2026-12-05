@@ -212,6 +212,101 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     expect(integral.remainingByLink.get(link.linkId)).toBe(99_999_800);
   });
 
+  it("rejects combined rounding drift even when both individual errors fit epsilon (#1302)", () => {
+    const link = linkWithCapacity(forward, 2 ** 24, 1);
+    const prefix = candidate("prefix", link, wood, 3, 2 ** 24 / 3, 1);
+    const first = candidate("first", link, iron, 2, 0.1, 1);
+    const second = candidate("second", link, iron, 1, 0.3, 1);
+    // Exact opening-minus-closing differs from the accepted lots by
+    // 1.303851610012785e-9, although both rounded-use error components
+    // individually fit the configured 1e-9 tolerance.
+    for (const lots of [[prefix, first, second], [second, first, prefix]]) {
+      expect(() => preflight(lots, [link])).toThrow(/final cargo-capacity reconciliation/);
+    }
+    expect(link.seed.baseCapacity).toBe(2 ** 24);
+  });
+
+  it("retains tolerated one-tail and exact-quarter cargo controls (#1302)", () => {
+    const link = linkWithCapacity(forward, 2 ** 24, 1);
+    const prefix = candidate("prefix", link, wood, 3, 2 ** 24 / 3, 1);
+    const first = candidate("first", link, iron, 2, 0.1, 1);
+    const second = candidate("second", link, iron, 1, 0.3, 1);
+    for (const lots of [
+      [prefix, first],
+      [prefix, { ...first, requestedQuantity: 0.25 }, { ...second, requestedQuantity: 0.25 }],
+    ]) {
+      const result = preflight(lots, [link]);
+      expect(result.reservations.map(r => r.reservedQuantity))
+        .toEqual(lots.map(r => r.requestedQuantity));
+      expect(result.reservations.every(r => r.refusal === null)).toBe(true);
+      expect(result.remainingByLink.get(link.linkId)).toBe(
+        link.seed.baseCapacity - result.usedByLink.get(link.linkId)!,
+      );
+      expect(preflight([...lots].reverse(), [link])).toEqual(result);
+    }
+  });
+
+  it("rejects exact physical overbooking even below publication epsilon (SLP-1303-01)", () => {
+    const cap = 2 ** 24;
+    const link = linkWithCapacity(forward, cap, 1);
+    const a = candidate("a", link, wood, 2, 0.1, 1);
+    const b = candidate("b", link, iron, 1, cap - 0.1, 1);
+    // Independent integer witness: scaling each binary64 operand by 2^55
+    // is exact for these fixtures. Convert BEFORE adding, not after.
+    const scaled = (value: number) => BigInt(value * 2 ** 55);
+    const excess = scaled(a.requestedQuantity) + scaled(b.requestedQuantity) - scaled(cap);
+    expect(excess).toBe(13421773n);
+    expect(Number(excess) / 2 ** 55).toBeLessThan(config.numeric.quantityEpsilon!);
+    expect(a.requestedQuantity + b.requestedQuantity).toBe(cap);
+    for (const lots of [[a, b], [b, a]]) {
+      expect(() => preflight(lots, [link])).toThrow(/exact cargo use exceeds physical capacity/);
+    }
+    expect(link.seed.baseCapacity).toBe(cap);
+  });
+
+  it("accepts exact physical saturation in either input order (SLP-1303-01)", () => {
+    const cap = 2 ** 24;
+    const link = linkWithCapacity(forward, cap, 1);
+    const a = candidate("a", link, wood, 2, 0.25, 1);
+    const b = candidate("b", link, iron, 1, cap - 0.25, 1);
+    for (const lots of [[a, b], [b, a]]) {
+      const result = preflight(lots, [link]);
+      expect(result.reservations.map(r => [r.capacityUsed, r.refusal]))
+        .toEqual([[0.25, null], [cap - 0.25, null]]);
+      const exactAccepted = result.reservations.reduce(
+        (sum, r) => sum + BigInt(r.capacityUsed * 4), 0n,
+      );
+      expect(exactAccepted).toBe(BigInt(cap) * 4n);
+      expect(result.usedByLink.get(link.linkId)).toBe(cap);
+      expect(result.remainingByLink.get(link.linkId)).toBe(0);
+    }
+  });
+
+  it("retains the exact accumulated tail after subsequent exact additions (#1302)", () => {
+    const link = linkWithCapacity(forward, 1, 1);
+    // Exact prefix, then an inexact addition, then TWO exact additions of
+    // the rounded projection. Dropping the retained dyad at either would
+    // hide a physical overrun of 2^-55.
+    const amounts = [0.125, 0.125, 0.1, 0.4, 0.25];
+    const lots = amounts.map((amount, i) =>
+      candidate(`sticky-${i}`, link, wood, amounts.length - i, amount, 1));
+    expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(1);
+    const exactUnits = amounts.reduce((sum, amount) => sum + BigInt(amount * 2 ** 55), 0n);
+    expect(exactUnits - 2n ** 55n).toBe(1n);
+    for (const order of [lots, [...lots].reverse()]) {
+      expect(() => preflight(order, [link])).toThrow(/exact cargo use exceeds physical capacity/);
+    }
+
+    // Same exact prefix and final quantity; all additions are exact.
+    const exactLots = lots.map((lot, i) =>
+      ({ ...lot, requestedQuantity: [0.125, 0.125, 0.125, 0.375, 0.25][i]! }));
+    const result = preflight(exactLots, [link]);
+    expect(result.reservations.every(r => r.refusal === null)).toBe(true);
+    expect(result.usedByLink.get(link.linkId)).toBe(1);
+    expect(result.remainingByLink.get(link.linkId)).toBe(0);
+    expect(preflight([...exactLots].reverse(), [link])).toEqual(result);
+  });
+
   it("rejects invalid ID/score/quantity/cargo arithmetic and cannot expose a partial plan", () => {
     const good = candidate("ok", forward, wood, 1, 2, 1);
     const bad: TransportCapacityRequest[] = [
