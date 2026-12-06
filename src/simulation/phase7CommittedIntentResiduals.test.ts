@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber } from "../domain/exactStockAmount";
 import type { CohortId, GoodId, ProductionUnitId, RegionId } from "../domain/id";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
 import {
+  capPhase7IntentDispatchQuantity,
   projectPhase8CommittedTradeResiduals as projectWithPrecision,
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
@@ -385,4 +387,55 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     expect(receipts).toEqual([committed("sh:b", 0.3, 0.3), committed("sh:a", 0.3, 0.3)]);
   });
 
+});
+
+describe("M5 #1294 conservative pre-dispatch intent quantity ceiling", () => {
+  it("resizes the actual tick-9 competing-route witness before committing the second FX lot", () => {
+    const first = 0.39398592079724226;
+    const planned = 9.606014079202758;
+    const used = exactFromNumber(first);
+    const opening = exactFromNumber(10);
+    expect(10 - first).toBe(planned);
+    expect(exactCompare(exactAdd(used, exactFromNumber(planned)), opening)).toBe(1);
+    const capped = capPhase7IntentDispatchQuantity(planned, 10, used, precision.quantityEpsilon);
+    expect(capped).toBe(9.606014079202756);
+    expect(exactCompare(exactAdd(used, exactFromNumber(capped)), opening)).toBe(-1);
+    const intents = [{ ...seller, desiredQuantity: 10 },
+      { ...buyer, desiredQuantity: 10, maxSpend: 100 }];
+    const receipts = [committed("sh:1", first, 1), committed("sh:2", capped, 2)];
+    const original = structuredClone({ intents, receipts });
+    const result = projectPhase8CommittedTradeResiduals(intents, receipts);
+    expect(result).toEqual(projectPhase8CommittedTradeResiduals(
+      [...intents].reverse(), [...receipts].reverse(),
+    ));
+    expect({ intents, receipts }).toEqual(original);
+  });
+
+  it.each([
+    [1, 0, 0.5, 0.5],
+    [1, 0.125, 0.875, 0.875],
+    [1, 0.1, 0.2, 0.2],
+    [1, 1, Number.EPSILON, 0],
+    [1, 0.1, 0.9, 0.8999999999999999],
+    [Number.MIN_VALUE, 0, Number.MIN_VALUE, Number.MIN_VALUE],
+  ])("retains authorized quantities and floors only an overshoot: %s / %s / %s",
+    (opening, prior, planned, expected) => {
+      const result = capPhase7IntentDispatchQuantity(
+        planned, opening, exactFromNumber(prior), precision.quantityEpsilon,
+      );
+      expect(result).toBe(expected);
+      expect(exactCompare(exactAdd(exactFromNumber(prior), exactFromNumber(result)),
+        exactFromNumber(opening))).not.toBe(1);
+    });
+
+  it("rejects material mismatches, prior overruns and malformed quantities", () => {
+    expect(() => capPhase7IntentDispatchQuantity(0.75, 1, exactFromNumber(0.5), 1e-9))
+      .toThrow(/materially exceeds/);
+    expect(() => capPhase7IntentDispatchQuantity(0, 1, exactFromNumber(2), 1e-9))
+      .toThrow(/prior dispatch exceeds/);
+    expect(() => capPhase7IntentDispatchQuantity(NaN, 1, EXACT_ZERO, 1e-9))
+      .toThrow(/invalid exact dispatch/);
+    expect(() => capPhase7IntentDispatchQuantity(1, 1, exactFromNumber(-1), 1e-9))
+      .toThrow(/invalid exact dispatch/);
+  });
 });
