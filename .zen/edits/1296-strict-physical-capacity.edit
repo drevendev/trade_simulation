@@ -1,0 +1,76 @@
+### FILE: src/simulation/phase7AggregateReservation.ts
+<<<<<<< FIND
+  validateCumulativeDebits(initialLinks, links, linkDebits, "cargo weight", quantityEpsilon);
+=======
+  validateCumulativeDebits(initialLinks, links, linkDebits, "cargo weight", quantityEpsilon);
+  // Reconciliation tolerance is not permission to exceed physical capacity.
+  // Compare actual accepted binary64 cargo lots with the frozen opening bound.
+  for (const [linkId, committed] of linkDebits) {
+    if (exactCompare(committed, exactFromNumber(requiredBudget(initialLinks, linkId, "cargo weight"))) > 0) {
+      throw new Error("Phase-7 aggregate exact cargo use exceeds physical capacity");
+    }
+  }
+>>>>>>> REPLACE
+### FILE: src/simulation/phase7AggregateExactDebits.test.ts
+<<<<<<< FIND
+function fixture(target: Target, tail: number) {
+=======
+function fixture(target: Target, tail: number, initial = opening, debits = [firstDebit, tail, tail]) {
+>>>>>>> REPLACE
+<<<<<<< FIND
+  for (const [i, debit] of [firstDebit, tail, tail].entries()) {
+=======
+  for (const [i, debit] of debits.entries()) {
+>>>>>>> REPLACE
+<<<<<<< FIND
+      seed: { ...base.seed, condition: 1, baseCapacity: target === "cargo weight" ? opening : quantity },
+=======
+      seed: { ...base.seed, condition: 1, baseCapacity: target === "cargo weight" ? initial : quantity },
+>>>>>>> REPLACE
+<<<<<<< FIND
+    supply.set(stockKey, target === "export stock" ? opening : quantity);
+    demand.set(demandKey, target === "import demand" ? opening : quantity);
+    cash.set(cashKey, target === "buyer cash" ? opening : (cash.get(cashKey) ?? 0) + quantity * unitCost);
+    const pair = "fx:aggregate-test";
+    if (foreign) fx.set(phase7FxOutputKey(pair, source.settlementCurrencyId), opening);
+=======
+    supply.set(stockKey, target === "export stock" ? initial : quantity);
+    demand.set(demandKey, target === "import demand" ? initial : quantity);
+    cash.set(cashKey, target === "buyer cash" ? initial : (cash.get(cashKey) ?? 0) + quantity * unitCost);
+    const pair = "fx:aggregate-test";
+    if (foreign) fx.set(phase7FxOutputKey(pair, source.settlementCurrencyId), initial);
+>>>>>>> REPLACE
+<<<<<<< FIND
+        score: 3 - i, maximumOwnQuantity: quantity,
+=======
+        score: debits.length - i, maximumOwnQuantity: quantity,
+>>>>>>> REPLACE
+<<<<<<< FIND
+describe("M5 #1296 exact cumulative regional reservations", () => {
+=======
+describe("M5 #1296 exact cumulative regional reservations", () => {
+  it("rejects exact cargo overbooking even when rounded residual and tolerance permit it", () => {
+    const lots = [0.125, 0.125, 0.1, 0.4, 0.25];
+    // The ordinary residual reaches zero; the exact lots total 1 + 2^-55.
+    expect(lots.reduce((remaining, lot) => remaining - lot, 1)).toBe(0);
+    const { run, input, before } = fixture("cargo weight", 0, 1, lots);
+    for (const reverse of [false, true]) {
+      expect(() => run(reverse)).toThrow("Phase-7 aggregate exact cargo use exceeds physical capacity");
+      expect(input).toEqual(before);
+    }
+  });
+
+  it.each([
+    { lots: [0.125, 0.125, 0.125, 0.375, 0.25], residual: 0 },
+    { lots: [0.125, 0.125, 0.25, 0.25], residual: 0.25 },
+  ])("accepts cargo within the strict physical bound: $lots", ({ lots, residual }) => {
+    const { run, input, before } = fixture("cargo weight", 0, 1, lots);
+    const result = run();
+    expect(result.reservations.map(r => [r.allocatedQuantity, r.cargoWeightReserved, r.refusal]))
+      .toEqual(lots.map(lot => [1, lot, null]));
+    expect([...result.remainingCargoWeightByLink.values()]).toEqual([residual]);
+    expect(run(true)).toEqual(result);
+    expect(input).toEqual(before);
+  });
+
+>>>>>>> REPLACE
