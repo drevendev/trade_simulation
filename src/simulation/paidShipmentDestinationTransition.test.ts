@@ -63,11 +63,7 @@ describe("REQ-MARKET-008 paid cargo across destination controller activation", (
     const effectiveJurisdictionByRegion = resolveEffectiveJurisdictionAtPhase1(border, 17);
     expect(effectiveJurisdictionByRegion.get(origin.regionId)).toBe(foreign);
     expect(effectiveJurisdictionByRegion.get(destination.regionId)).toBe(home);
-    const snapshot = (world: WorldState) => structuredClone({
-      cohorts: world.cohorts, states: world.states, shipments: world.shipments,
-      regions: world.regions, pendingTransitions: world.pendingTransitions,
-      links: world.transportLinks, monetaryAuthorities: world.monetaryAuthorities,
-    });
+    const snapshot = (world: WorldState) => structuredClone(world);
     const stock = (world: WorldState, id: typeof source.cohortId) =>
       world.cohorts.get(id)!.householdInventory.get(FOOD) ?? 0;
     const cash = (world: WorldState, actor: ActorRef) =>
@@ -112,8 +108,20 @@ describe("REQ-MARKET-008 paid cargo across destination controller activation", (
       ] },
     };
     const queuedBefore = snapshot(queued);
+    // Non-retroactivity and a stale-transition refusal are real Phase-1 controls.
+    expect(applyJurisdictionTransitionsAtPhase1(queued, 17)).toBe(queued);
+    expect(() => applyJurisdictionTransitionsAtPhase1(queued, 19))
+      .toThrow(/Stale Phase-1 jurisdiction change/);
+    expect(queued).toEqual(queuedBefore);
     const changed = applyJurisdictionTransitionsAtPhase1(queued, 18);
     expect(changed.regions.get(destination.regionId)!.controllerStateId).toBe(foreign);
+    expect(changed).toEqual({
+      ...queuedBefore,
+      regions: new Map(queuedBefore.regions).set(destination.regionId, {
+        ...queuedBefore.regions.get(destination.regionId)!, controllerStateId: foreign,
+      }),
+      pendingTransitions: { ...queuedBefore.pendingTransitions, jurisdictionChanges: [] },
+    });
     expect(changed.pendingTransitions.jurisdictionChanges).toEqual([]);
     expect(changed.shipments!.get(shipmentId)).toEqual(frozen);
     expect(() => validateTradeShipmentRegistry(changed)).not.toThrow();
@@ -144,22 +152,30 @@ describe("REQ-MARKET-008 paid cargo across destination controller activation", (
 
     // All persistent state other than the paid buyer's named inventory and
     // shipment removal must match the pre-arrival world, including every wallet.
-    const receiver = changed.cohorts.get(target.cohortId)!;
+    const receiver = changedBefore.cohorts.get(target.cohortId)!;
     expect(arrived.world).toEqual({
-      ...changed,
-      cohorts: new Map(changed.cohorts).set(target.cohortId, {
+      ...changedBefore,
+      cohorts: new Map(changedBefore.cohorts).set(target.cohortId, {
         ...receiver, householdInventory: new Map(receiver.householdInventory).set(FOOD, 2),
       }),
       shipments: new Map(),
     });
-    expect(arrived.world.cohorts).toEqual(control.world.cohorts);
-    expect(arrived.world.states).toEqual(control.world.states);
+    // Across the control and transition paths only the destination controller
+    // differs; no other persistent field may depend on the new jurisdiction.
+    expect(arrived.world).toEqual({
+      ...control.world,
+      regions: new Map(control.world.regions).set(destination.regionId, {
+        ...control.world.regions.get(destination.regionId)!, controllerStateId: foreign,
+      }),
+    });
+    const arrivedBefore = snapshot(arrived.world);
     const replay = deliverDueTradeShipments(arrived.world, {
       ...request(20), priorTransactions: arrived.transactions,
     });
     expect(replay.world).toBe(arrived.world);
     expect(replay.newTransactions).toEqual([]);
     expect(replay.transactions).toEqual(arrived.transactions);
+    expect(arrived.world).toEqual(arrivedBefore);
     expect(snapshot(changed)).toEqual(changedBefore);
     expect(snapshot(queued)).toEqual(queuedBefore);
     expect(snapshot(paid.world)).toEqual(paidBefore);
