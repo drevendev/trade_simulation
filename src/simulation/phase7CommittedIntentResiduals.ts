@@ -12,6 +12,10 @@
  */
 import type { NumericConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId } from "../domain/id";
+import {
+  EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  projectExactToNumber, type ExactStockAmount,
+} from "../domain/exactStockAmount";
 import { stableOrderBy } from "../domain/ordering";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
 
@@ -66,43 +70,94 @@ function subtractExactObservable(
 }
 
 /**
- * Accumulate authenticated debits by intent with Neumaier compensation:
- * many individually admissible binary64 decrements may otherwise disguise
- * a material cumulative loss at a large initial balance.
+ * Keep cumulative receipt evidence in exact dyads until comparison. Rounding
+ * both opening-minus-closing and the compensated receipt sum to Number can
+ * hide a small but material tail error after a very large earlier shipment.
+ * This is a diagnostic only: planning envelopes remain binary64 Numbers.
  */
-interface CommittedTotal {
-  readonly sum: number;
-  readonly correction: number;
-}
-
 function addCommitted(
-  totals: Map<MarketIntentId, CommittedTotal>,
+  totals: Map<MarketIntentId, ExactStockAmount>,
   id: MarketIntentId,
   debit: number,
 ): void {
-  const previous = totals.get(id) ?? { sum: 0, correction: 0 };
-  const sum = previous.sum + debit;
-  const rounding = Math.abs(previous.sum) >= Math.abs(debit)
-    ? (previous.sum - sum) + debit
-    : (debit - sum) + previous.sum;
-  const correction = previous.correction + rounding;
-  if (!Number.isFinite(sum) || !Number.isFinite(correction)) {
-    throw new Error("Phase-7 committed residual cumulative receipt debit is nonfinite");
+  totals.set(id, exactAdd(totals.get(id) ?? EXACT_ZERO, exactFromNumber(debit)));
+}
+
+/**
+ * FX pre-dispatch sizing: the prepared lot is only a maximum, and a rounded
+ * residual cannot authorize more quantity than the original intent. Use the
+ * actual authenticated prior receipts, not speculative prepared quantities.
+ * Only rounding-sized overshoot may be resized here; material mismatch fails.
+ * This is a conservative Number planning ceiling, not a persistent stock.
+ */
+export function capPhase7IntentDispatchQuantity(
+  planned: number,
+  opening: number,
+  committed: ExactStockAmount,
+  quantityEpsilon: number,
+): number {
+  if (![planned, opening, quantityEpsilon].every(Number.isFinite) ||
+      planned < 0 || opening < 0 || quantityEpsilon < 0 ||
+      exactCompare(committed, EXACT_ZERO) < 0) {
+    throw new Error("Phase-7 invalid exact dispatch quantity envelope");
   }
-  totals.set(id, { sum, correction });
+  const remaining = exactSubtract(exactFromNumber(opening), committed);
+  if (exactCompare(remaining, EXACT_ZERO) < 0) {
+    throw new Error("Phase-7 prior dispatch exceeds exact intent quantity");
+  }
+  const requested = exactFromNumber(planned);
+  if (exactCompare(requested, remaining) <= 0) return planned;
+  if (exactCompare(exactSubtract(requested, remaining),
+      exactFromNumber(quantityEpsilon)) > 0) {
+    throw new Error("Phase-7 prepared lot materially exceeds exact remaining intent quantity");
+  }
+  // Nearest projection may round UP. Step down one representable value only
+  // if necessary, producing the greatest binary64 at or below the exact cap.
+  let cap = projectExactToNumber(remaining);
+  if (exactCompare(exactFromNumber(cap), remaining) > 0) {
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0, cap);
+    bits.setBigUint64(0, bits.getBigUint64(0) - 1n);
+    cap = bits.getFloat64(0);
+  }
+  return cap;
 }
 
 function assertCumulativeDebit(
   initial: number,
   final: number,
-  committed: CommittedTotal,
+  committed: ExactStockAmount,
   epsilon: number,
   label: string,
+  intentId: MarketIntentId,
+  orderedLots: readonly CommittedPhase7ShipmentLot[],
 ): void {
-  const observed = initial - final;
-  const expected = committed.sum + committed.correction;
-  if (!Number.isFinite(observed) || !Number.isFinite(expected) ||
-      Math.abs(observed - expected) > epsilon) {
+  const opening = exactFromNumber(initial);
+  // Reconciliation tolerance is not additional quantity or spending authority.
+  if (exactCompare(committed, opening) > 0) {
+    // Include the actual authenticated receipt sequence only on refusal. A
+    // rounded decimal total alone cannot identify the offending live intent.
+    const dyad = (amount: ExactStockAmount) => ({
+      coefficient: amount.coefficient.toString(), exponent: amount.exponent,
+    });
+    const receipts = orderedLots.filter(lot => label === "seller quantity"
+      ? lot.sellerIntentId === intentId : lot.buyerIntentId === intentId);
+    const evidence = {
+      intentId, opening: initial, roundedResidual: final,
+      exactOpening: dyad(opening), exactCommitted: dyad(committed),
+      exactExcess: dyad(exactSubtract(committed, opening)),
+      receipts: receipts.map(lot => ({
+        shipmentId: lot.shipmentId, dispatchedQuantity: lot.dispatchedQuantity,
+        buyerTotalDebitDest: lot.buyerTotalDebitDest,
+      })),
+    };
+    throw new Error(`Phase-7 committed residual ${label} exceeds exact opening intent budget: ${JSON.stringify(evidence)}`);
+  }
+  const observed = exactSubtract(opening, exactFromNumber(final));
+  const error = exactSubtract(observed, committed);
+  const tolerance = exactFromNumber(epsilon);
+  if (exactCompare(error, tolerance) > 0 ||
+      exactCompare(error, exactNegate(tolerance)) < 0) {
     throw new Error(`Phase-7 committed residual ${label} cumulative binary64 debit precision`);
   }
 }
@@ -138,10 +193,11 @@ export function projectPhase8CommittedTradeResiduals(
   // Preserve the post-Phase-4 starting intents: final residuals must agree
   // with the complete set of committed receipts, not just each individual lot.
   const initial = new Map(remaining);
-  const committedQuantities = new Map<MarketIntentId, CommittedTotal>();
-  const committedBuyerSpend = new Map<MarketIntentId, CommittedTotal>();
+  const committedQuantities = new Map<MarketIntentId, ExactStockAmount>();
+  const committedBuyerSpend = new Map<MarketIntentId, ExactStockAmount>();
   const seenShipmentIds = new Set<string>();
-  for (const lot of stableOrderBy(committedLots, (item) => item.shipmentId)) {
+  const orderedLots = stableOrderBy(committedLots, (item) => item.shipmentId);
+  for (const lot of orderedLots) {
     if (typeof lot.shipmentId !== "string" || !lot.shipmentId.startsWith("sh:") ||
         seenShipmentIds.has(lot.shipmentId)) {
       throw new Error("Phase-7 committed residual requires unique persistent shipment IDs");
@@ -194,6 +250,7 @@ export function projectPhase8CommittedTradeResiduals(
     assertCumulativeDebit(
       first.desiredQuantity, last.desiredQuantity, total,
       numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
+      id, orderedLots,
     );
   }
   for (const [id, total] of committedBuyerSpend) {
@@ -204,7 +261,7 @@ export function projectPhase8CommittedTradeResiduals(
     }
     assertCumulativeDebit(
       first.maxSpend, last.maxSpend, total, numeric.moneyEpsilon,
-      "buyer destination-currency spend",
+      "buyer destination-currency spend", id, orderedLots,
     );
   }
 

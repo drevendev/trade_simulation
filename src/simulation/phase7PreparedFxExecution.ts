@@ -11,8 +11,10 @@
  */
 import type { RegionId, ShipmentId, StateId, TransportLinkId } from "../domain/id";
 import { actorRefKey } from "../domain/genesisLedger";
-import type { MarketIntent } from "./marketIntent";
+import { EXACT_ZERO, exactAdd, exactFromNumber, type ExactStockAmount } from "../domain/exactStockAmount";
+import type { MarketIntent, MarketIntentId } from "./marketIntent";
 import {
+  capPhase7IntentDispatchQuantity,
   projectPhase8CommittedTradeResiduals,
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
@@ -267,6 +269,14 @@ function executePreparedCurrencyTradePlan(
   let transactions: readonly EconomicTransaction[] = input.priorTransactions;
   let capacity: ReadonlyMap<TransportLinkId, number> = input.remainingCargoWeightByLink;
   const committed: CommittedPhase7ShipmentLot[] = [];
+  const committedQuantity = new Map<MarketIntentId, ExactStockAmount>();
+  const recordCommitted = (receipt: CommittedPhase7ShipmentLot): void => {
+    committed.push(receipt);
+    const quantity = exactFromNumber(receipt.dispatchedQuantity);
+    for (const id of [receipt.sellerIntentId, receipt.buyerIntentId]) {
+      committedQuantity.set(id, exactAdd(committedQuantity.get(id) ?? EXACT_ZERO, quantity));
+    }
+  };
   const unfilled: number[] = [];
 
   for (const [ordinal, lot] of prepared.actorMatches.lots.entries()) {
@@ -377,7 +387,7 @@ function executePreparedCurrencyTradePlan(
       if (!nearly(charged, gross, moneyEpsilon)) {
         refuse("actual domestic buyer debit contradicts gross quote");
       }
-      committed.push({
+      recordCommitted({
         shipmentId, sellerIntentId: lot.sellerIntentId,
         buyerIntentId: lot.buyerIntentId,
         originRegionId: candidate.originRegionId,
@@ -427,6 +437,18 @@ function executePreparedCurrencyTradePlan(
     const settlementId = createFxSettlementId(
       `fxs:m5fx:${input.tick}:${candidate.tradePlanId}:${ordinal}`,
     );
+    // The prepared quantity is a maximum, not authority to exceed an
+    // opening intent. Earlier authenticated receipts can leave an exact
+    // remainder just below its rounded Number planning residual.
+    const cappedSeller = capPhase7IntentDispatchQuantity(
+      lot.quantity, mains.get(lot.sellerIntentId)!.desiredQuantity,
+      committedQuantity.get(lot.sellerIntentId) ?? EXACT_ZERO, quantityEpsilon,
+    );
+    const cappedBuyer = capPhase7IntentDispatchQuantity(
+      lot.quantity, mains.get(lot.buyerIntentId)!.desiredQuantity,
+      committedQuantity.get(lot.buyerIntentId) ?? EXACT_ZERO, quantityEpsilon,
+    );
+    const dispatchQuantity = Math.min(cappedSeller, cappedBuyer);
     const settled = settleCrossCurrencyTradeDispatch(world, {
       tick: input.tick, bundleId, settlementId,
       shipmentId: shipmentId as import("../domain/id").ShipmentId,
@@ -436,7 +458,7 @@ function executePreparedCurrencyTradePlan(
       seller: lot.seller, buyer: lot.buyer,
       sellerInventoryBucket: lot.sellerInventoryBucket,
       destinationInventoryBucket: lot.buyerInventoryBucket,
-      plannedQuantity: lot.quantity,
+      plannedQuantity: dispatchQuantity,
       sourceSellerNetUnitPrice: terms.sourceSellerNetUnitPrice,
       cargoWeightPerUnit: opportunity.cargoWeightPerUnit,
       transportFeePerUnitDest: terms.transportFeePerUnitDest,
@@ -457,7 +479,7 @@ function executePreparedCurrencyTradePlan(
     const realized = settled.sizing.quantity;
     if (sale.length !== 1 || inputLeg.length !== 1 ||
         outputLeg.length !== 1 || dispatch.length !== 1 || !persisted ||
-        realized <= 0 || realized > lot.quantity ||
+        realized <= 0 || realized > dispatchQuantity ||
         sale[0]!.quantity !== realized ||
         sale[0]!.goodId !== candidate.goodId ||
         actorRefKey(sale[0]!.source!) !== actorRefKey(lot.buyer) ||
@@ -484,7 +506,7 @@ function executePreparedCurrencyTradePlan(
           !nearly(charged, lotQuote.buyerDebitDest, moneyEpsilon))) {
       refuse("actual destination buyer cash debit contradicts FX receipt");
     }
-    committed.push({
+    recordCommitted({
       shipmentId: settled.shipment.id,
       sellerIntentId: lot.sellerIntentId, buyerIntentId: lot.buyerIntentId,
       originRegionId: candidate.originRegionId,
