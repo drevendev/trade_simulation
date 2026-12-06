@@ -89,11 +89,29 @@ function assertCumulativeDebit(
   committed: ExactStockAmount,
   epsilon: number,
   label: string,
+  intentId: MarketIntentId,
+  orderedLots: readonly CommittedPhase7ShipmentLot[],
 ): void {
   const opening = exactFromNumber(initial);
   // Reconciliation tolerance is not additional quantity or spending authority.
   if (exactCompare(committed, opening) > 0) {
-    throw new Error(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+    // Include the actual authenticated receipt sequence only on refusal. A
+    // rounded decimal total alone cannot identify the offending live intent.
+    const dyad = (amount: ExactStockAmount) => ({
+      coefficient: amount.coefficient.toString(), exponent: amount.exponent,
+    });
+    const receipts = orderedLots.filter(lot => label === "seller quantity"
+      ? lot.sellerIntentId === intentId : lot.buyerIntentId === intentId);
+    const evidence = {
+      intentId, opening: initial, roundedResidual: final,
+      exactOpening: dyad(opening), exactCommitted: dyad(committed),
+      exactExcess: dyad(exactSubtract(committed, opening)),
+      receipts: receipts.map(lot => ({
+        shipmentId: lot.shipmentId, dispatchedQuantity: lot.dispatchedQuantity,
+        buyerTotalDebitDest: lot.buyerTotalDebitDest,
+      })),
+    };
+    throw new Error(`Phase-7 committed residual ${label} exceeds exact opening intent budget: ${JSON.stringify(evidence)}`);
   }
   const observed = exactSubtract(opening, exactFromNumber(final));
   const error = exactSubtract(observed, committed);
@@ -138,7 +156,8 @@ export function projectPhase8CommittedTradeResiduals(
   const committedQuantities = new Map<MarketIntentId, ExactStockAmount>();
   const committedBuyerSpend = new Map<MarketIntentId, ExactStockAmount>();
   const seenShipmentIds = new Set<string>();
-  for (const lot of stableOrderBy(committedLots, (item) => item.shipmentId)) {
+  const orderedLots = stableOrderBy(committedLots, (item) => item.shipmentId);
+  for (const lot of orderedLots) {
     if (typeof lot.shipmentId !== "string" || !lot.shipmentId.startsWith("sh:") ||
         seenShipmentIds.has(lot.shipmentId)) {
       throw new Error("Phase-7 committed residual requires unique persistent shipment IDs");
@@ -191,6 +210,7 @@ export function projectPhase8CommittedTradeResiduals(
     assertCumulativeDebit(
       first.desiredQuantity, last.desiredQuantity, total,
       numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
+      id, orderedLots,
     );
   }
   for (const [id, total] of committedBuyerSpend) {
@@ -201,7 +221,7 @@ export function projectPhase8CommittedTradeResiduals(
     }
     assertCumulativeDebit(
       first.maxSpend, last.maxSpend, total, numeric.moneyEpsilon,
-      "buyer destination-currency spend",
+      "buyer destination-currency spend", id, orderedLots,
     );
   }
 
