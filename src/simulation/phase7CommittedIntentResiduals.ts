@@ -90,7 +90,12 @@ function assertCumulativeDebit(
   epsilon: number,
   label: string,
 ): void {
-  const observed = exactSubtract(exactFromNumber(initial), exactFromNumber(final));
+  const opening = exactFromNumber(initial);
+  // Reconciliation tolerance is not additional quantity or spending authority.
+  if (exactCompare(committed, opening) > 0) {
+    throw new Error(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+  }
+  const observed = exactSubtract(opening, exactFromNumber(final));
   const error = exactSubtract(observed, committed);
   const tolerance = exactFromNumber(epsilon);
   if (exactCompare(error, tolerance) > 0 ||
