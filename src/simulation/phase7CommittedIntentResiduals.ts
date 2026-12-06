@@ -12,6 +12,10 @@
  */
 import type { NumericConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId } from "../domain/id";
+import {
+  EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount,
+} from "../domain/exactStockAmount";
 import { stableOrderBy } from "../domain/ordering";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
 
@@ -66,43 +70,36 @@ function subtractExactObservable(
 }
 
 /**
- * Accumulate authenticated debits by intent with Neumaier compensation:
- * many individually admissible binary64 decrements may otherwise disguise
- * a material cumulative loss at a large initial balance.
+ * Keep cumulative receipt evidence in exact dyads until comparison. Rounding
+ * both opening-minus-closing and the compensated receipt sum to Number can
+ * hide a small but material tail error after a very large earlier shipment.
+ * This is a diagnostic only: planning envelopes remain binary64 Numbers.
  */
-interface CommittedTotal {
-  readonly sum: number;
-  readonly correction: number;
-}
-
 function addCommitted(
-  totals: Map<MarketIntentId, CommittedTotal>,
+  totals: Map<MarketIntentId, ExactStockAmount>,
   id: MarketIntentId,
   debit: number,
 ): void {
-  const previous = totals.get(id) ?? { sum: 0, correction: 0 };
-  const sum = previous.sum + debit;
-  const rounding = Math.abs(previous.sum) >= Math.abs(debit)
-    ? (previous.sum - sum) + debit
-    : (debit - sum) + previous.sum;
-  const correction = previous.correction + rounding;
-  if (!Number.isFinite(sum) || !Number.isFinite(correction)) {
-    throw new Error("Phase-7 committed residual cumulative receipt debit is nonfinite");
-  }
-  totals.set(id, { sum, correction });
+  totals.set(id, exactAdd(totals.get(id) ?? EXACT_ZERO, exactFromNumber(debit)));
 }
 
 function assertCumulativeDebit(
   initial: number,
   final: number,
-  committed: CommittedTotal,
+  committed: ExactStockAmount,
   epsilon: number,
   label: string,
 ): void {
-  const observed = initial - final;
-  const expected = committed.sum + committed.correction;
-  if (!Number.isFinite(observed) || !Number.isFinite(expected) ||
-      Math.abs(observed - expected) > epsilon) {
+  const opening = exactFromNumber(initial);
+  // Reconciliation tolerance is not additional quantity or spending authority.
+  if (exactCompare(committed, opening) > 0) {
+    throw new Error(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+  }
+  const observed = exactSubtract(opening, exactFromNumber(final));
+  const error = exactSubtract(observed, committed);
+  const tolerance = exactFromNumber(epsilon);
+  if (exactCompare(error, tolerance) > 0 ||
+      exactCompare(error, exactNegate(tolerance)) < 0) {
     throw new Error(`Phase-7 committed residual ${label} cumulative binary64 debit precision`);
   }
 }
@@ -138,8 +135,8 @@ export function projectPhase8CommittedTradeResiduals(
   // Preserve the post-Phase-4 starting intents: final residuals must agree
   // with the complete set of committed receipts, not just each individual lot.
   const initial = new Map(remaining);
-  const committedQuantities = new Map<MarketIntentId, CommittedTotal>();
-  const committedBuyerSpend = new Map<MarketIntentId, CommittedTotal>();
+  const committedQuantities = new Map<MarketIntentId, ExactStockAmount>();
+  const committedBuyerSpend = new Map<MarketIntentId, ExactStockAmount>();
   const seenShipmentIds = new Set<string>();
   for (const lot of stableOrderBy(committedLots, (item) => item.shipmentId)) {
     if (typeof lot.shipmentId !== "string" || !lot.shipmentId.startsWith("sh:") ||

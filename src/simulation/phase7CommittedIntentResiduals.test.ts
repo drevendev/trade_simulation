@@ -223,6 +223,129 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     expect(cashRichBuyer.maxSpend).toBe(10_000_000);
   });
 
+  function largeFirstFixture(
+    owner: "seller" | "buyer" | "cash", tail: number,
+  ) {
+    const opening = 1e16;
+    const large = opening - 10_000_000;
+    const quantities = owner === "cash" ? [1, 1, 1] : [large, tail, tail];
+    const debits = owner === "cash" ? [large, tail, tail] : [1, 1, 1];
+    const targetSeller = { ...seller, desiredQuantity: opening };
+    const targetBuyer = { ...buyer,
+      desiredQuantity: owner === "cash" ? 3 : opening,
+      maxSpend: owner === "cash" ? opening : 3,
+    };
+    const sellers = owner === "seller" ? [targetSeller] : quantities.map((q, i) => ({
+      ...seller, id: createMarketIntentId(`mi:counter-seller-${i}`), desiredQuantity: q,
+    }));
+    const buyers = owner !== "seller" ? [targetBuyer] : quantities.map((q, i) => ({
+      ...buyer, id: createMarketIntentId(`mi:counter-buyer-${i}`),
+      desiredQuantity: q, maxSpend: debits[i]!,
+    }));
+    const lots = quantities.map((q, i) => ({
+      ...committed(`sh:large-first-${i}`, q, debits[i]!),
+      sellerIntentId: sellers[owner === "seller" ? 0 : i]!.id,
+      buyerIntentId: buyers[owner === "seller" ? i : 0]!.id,
+    }));
+    return { intents: [...sellers, ...buyers], lots, opening, large };
+  }
+
+  it.each([
+    ["seller", "seller quantity"],
+    ["buyer", "buyer quantity"],
+    ["cash", "buyer destination-currency spend"],
+  ] as const)("detects masked cumulative tail drift in %s after a large first receipt", (owner, label) => {
+    const f = largeFirstFixture(owner, 0.3);
+    const before = structuredClone(f);
+    const residual = ((f.opening - f.large) - 0.3) - 0.3;
+    expect(Math.abs((10_000_000 - (10_000_000 - 0.3)) - 0.3))
+      .toBeLessThan(1e-9);
+    expect(Math.abs((10_000_000 - residual) - 0.6)).toBeGreaterThan(1e-9);
+    // Both old rounded cumulative operands erase the material tail error.
+    expect(f.opening - residual).toBe(f.large + 0.6);
+    expect(() => projectPhase8CommittedTradeResiduals(f.intents, f.lots))
+      .toThrow(`Phase-7 committed residual ${label} cumulative binary64 debit precision`);
+    expect(f).toEqual(before);
+  });
+
+  it.each(["seller", "buyer", "cash"] as const)(
+    "allows an exact large-first fractional tail for %s with deterministic replay", (owner) => {
+      const f = largeFirstFixture(owner, 0.25);
+      const before = structuredClone(f);
+      const result = projectPhase8CommittedTradeResiduals(f.intents, f.lots);
+      const replay = projectPhase8CommittedTradeResiduals(
+        [...f.intents].reverse(), [...f.lots].reverse(),
+      );
+      const target = byId(result, owner === "seller" ? seller.id : buyer.id);
+      expect(owner === "cash" ? target.maxSpend : target.desiredQuantity).toBe(9_999_999.5);
+      expect(replay).toEqual(result);
+      expect(f).toEqual(before);
+    },
+  );
+
+  function openingBoundFixture(owner: "seller" | "buyer" | "cash", amounts: readonly number[]) {
+    const quantities = owner === "cash" ? amounts.map(() => 1) : amounts;
+    const debits = owner === "cash" ? amounts : amounts.map(() => 1);
+    const targetSeller = { ...seller, desiredQuantity: 1, minimumReserveQuantity: 0 };
+    const targetBuyer = {
+      ...buyer, desiredQuantity: owner === "cash" ? amounts.length : 1,
+      maxSpend: owner === "cash" ? 1 : amounts.length,
+    };
+    const sellers = owner === "seller" ? [targetSeller] : quantities.map((q, i) => ({
+      ...seller, id: createMarketIntentId(`mi:bound-seller-${i}`),
+      desiredQuantity: q, minimumReserveQuantity: 0,
+    }));
+    const buyers = owner !== "seller" ? [targetBuyer] : quantities.map((q, i) => ({
+      ...buyer, id: createMarketIntentId(`mi:bound-buyer-${i}`),
+      desiredQuantity: q, maxSpend: 1,
+    }));
+    const lots = quantities.map((q, i) => ({
+      ...committed(`sh:bound-${i}`, q, debits[i]!),
+      sellerIntentId: sellers[owner === "seller" ? 0 : i]!.id,
+      buyerIntentId: buyers[owner === "seller" ? i : 0]!.id,
+    }));
+    return { intents: [...sellers, ...buyers], lots };
+  }
+
+  describe.each([
+    ["seller", "seller quantity"],
+    ["buyer", "buyer quantity"],
+    ["cash", "buyer destination-currency spend"],
+  ] as const)("exact opening bound for %s", (owner, label) => {
+    it.each([
+      ["two lots", [0.1, 0.9]],
+      ["five lots", [0.125, 0.125, 0.1, 0.4, 0.25]],
+    ] as const)("rejects rounded saturation with exact overrun: %s", (_name, amounts) => {
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      expect(amounts.reduce((remaining: number, debit) => remaining - debit, 1)).toBe(0);
+      for (const reverse of [false, true]) {
+        const intents = reverse ? [...f.intents].reverse() : f.intents;
+        const lots = reverse ? [...f.lots].reverse() : f.lots;
+        expect(() => projectPhase8CommittedTradeResiduals(intents, lots))
+          .toThrow(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+      }
+      expect(f).toEqual(before);
+    });
+
+    it.each([
+      ["exact saturation", [0.125, 0.875], 0],
+      ["exact underfill", [0.125, 0.25], 0.625],
+      ["ordinary decimal underfill", [0.1, 0.2], 0.7],
+    ] as const)("accepts %s and preserves deterministic inputs", (_name, amounts, expected) => {
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      const result = projectPhase8CommittedTradeResiduals(f.intents, f.lots);
+      const replay = projectPhase8CommittedTradeResiduals(
+        [...f.intents].reverse(), [...f.lots].reverse(),
+      );
+      const target = byId(result, owner === "seller" ? seller.id : buyer.id);
+      expect(owner === "cash" ? target.maxSpend : target.desiredQuantity).toBeCloseTo(expected, 12);
+      expect(replay).toEqual(result);
+      expect(f).toEqual(before);
+    });
+  });
+
   it("retains legitimate repeated decimal receipts, canonical order and unchanged inputs", () => {
     const regularSeller = { ...seller, desiredQuantity: 2 };
     const regularBuyer = { ...buyer, desiredQuantity: 2, maxSpend: 2 };
