@@ -188,6 +188,12 @@ describe("M5 autonomous paid FX cargo across due destination jurisdiction activa
       expect(departed.context.transactions.filter(tx => tx.phase === 7 && tx.type === type))
         .toHaveLength(1);
     }
+    // A leg's presence alone does not establish a paid currency conversion.
+    for (const type of ["FX_INPUT", "FX_OUTPUT"]) {
+      const leg = departed.context.transactions.find(tx => tx.phase === 7 && tx.type === type)!;
+      expect(Number.isFinite(leg.moneyAmount)).toBe(true);
+      expect(leg.moneyAmount).toBeGreaterThan(0);
+    }
     const frozen = structuredClone(shipment);
     const paidJournal = structuredClone(departed.context.transactions);
     const departedSnapshot = structuredClone(departed.world);
@@ -270,7 +276,22 @@ describe("M5 autonomous paid FX cargo across due destination jurisdiction activa
     assertNoNewTrade(arrived);
     assertNoNewTrade(controlArrival);
     const arrivedSnapshot = structuredClone(arrived.world);
-    const replay = run(arrived.world, 10, closed);
+    const replayOpeningStock = arrivedSnapshot.productionUnits.get(buyer.productionUnitId)!
+      .inputInventory;
+    let replayObserved = false;
+    const replay = run(arrived.world, 10, closed, (phase, _before, after, context) => {
+      if (phase === 1) {
+        replayObserved = true;
+        // The next tick may consume goods later; isolate the arrival boundary.
+        expect(after.productionUnits.get(buyer.productionUnitId)!.inputInventory)
+          .toEqual(replayOpeningStock);
+        expect(after.regions.get(f.destination.regionId)!.controllerStateId).toBe(next);
+        expect(after.shipments?.has(shipment.id)).toBe(false);
+        expect(context.transactions.filter(tx => tx.type === "SHIPMENT_DELIVERY"))
+          .toHaveLength(0);
+      }
+    });
+    expect(replayObserved).toBe(true);
     expect(receipts(replay)).toHaveLength(0);
     expect(replay.world.shipments?.has(shipment.id)).toBe(false);
     assertNoNewTrade(replay);
