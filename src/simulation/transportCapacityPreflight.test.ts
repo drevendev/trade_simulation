@@ -307,6 +307,55 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     expect(preflight([...exactLots].reverse(), [link])).toEqual(result);
   });
 
+  it("isolates promoted cargo totals across interleaved directed links (#1302)", () => {
+    const a = linkWithCapacity(forward, 1, 1);
+    const b = linkWithCapacity(reverse, 1, 1);
+    const forwardAmounts = [0.125, 0.125, 0.1, 0.4, 0.25];
+    const forwardLots = forwardAmounts.map((amount, i) =>
+      candidate(`forward-${i}`, a, wood, 10 - 2 * i, amount, 1));
+    const reverseLots = [0.25, 0.5, 0.25].map((amount, i) =>
+      candidate(`reverse-${i}`, b, iron, 9 - 2 * i, amount * 2, 0.5));
+
+    const exactUnits = (amounts: readonly number[]) =>
+      amounts.reduce((sum, amount) => sum + BigInt(amount * 2 ** 55), 0n);
+    const capacityUnits = 2n ** 55n;
+    expect(exactUnits(forwardAmounts)).toBe(capacityUnits + 1n);
+    expect(forwardAmounts.reduce((sum, amount) => sum + amount, 0)).toBe(1);
+
+    // Keep the promoted prefix, but remove precisely the excess from the
+    // last lot. Unlike an all-dyadic control, this must pass after promotion.
+    const last = forwardLots[4]!;
+    const legalForward = [...forwardLots.slice(0, 4),
+      { ...last, requestedQuantity: 0.25 - 2 ** -55 }];
+    expect(exactUnits(legalForward.map(lot => lot.requestedQuantity))).toBe(capacityUnits);
+
+    const illegal = [...forwardLots, ...reverseLots];
+    const legal = [...legalForward, ...reverseLots];
+    const opening = structuredClone({ a, b, illegal, legal });
+    let accepted: ReturnType<typeof preflight> | undefined;
+    for (const reversed of [false, true]) {
+      const links = reversed ? [b, a] : [a, b];
+      expect(() => preflight(reversed ? [...illegal].reverse() : illegal, links))
+        .toThrow(/exact cargo use exceeds physical capacity/);
+
+      const result = preflight(reversed ? [...legal].reverse() : legal, links);
+      expect(result.reservations.map(r => r.planId)).toEqual([
+        "forward-0", "reverse-0", "forward-1", "reverse-1",
+        "forward-2", "reverse-2", "forward-3", "forward-4",
+      ]);
+      expect(result.reservations.every(r => r.refusal === null)).toBe(true);
+      for (const link of [a, b]) {
+        const actualLots = result.reservations.filter(r => r.linkId === link.linkId);
+        expect(exactUnits(actualLots.map(r => r.capacityUsed))).toBe(capacityUnits);
+        expect(result.usedByLink.get(link.linkId)).toBe(1);
+        expect(result.remainingByLink.get(link.linkId)).toBe(0);
+      }
+      if (accepted !== undefined) expect(result).toEqual(accepted);
+      accepted = result;
+      expect({ a, b, illegal, legal }).toEqual(opening);
+    }
+  });
+
   it("rejects invalid ID/score/quantity/cargo arithmetic and cannot expose a partial plan", () => {
     const good = candidate("ok", forward, wood, 1, 2, 1);
     const bad: TransportCapacityRequest[] = [
