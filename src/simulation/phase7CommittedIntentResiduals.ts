@@ -14,7 +14,7 @@ import type { NumericConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId } from "../domain/id";
 import {
   EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
-  type ExactStockAmount,
+  projectExactToNumber, type ExactStockAmount,
 } from "../domain/exactStockAmount";
 import { stableOrderBy } from "../domain/ordering";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
@@ -81,6 +81,46 @@ function addCommitted(
   debit: number,
 ): void {
   totals.set(id, exactAdd(totals.get(id) ?? EXACT_ZERO, exactFromNumber(debit)));
+}
+
+/**
+ * FX pre-dispatch sizing: the prepared lot is only a maximum, and a rounded
+ * residual cannot authorize more quantity than the original intent. Use the
+ * actual authenticated prior receipts, not speculative prepared quantities.
+ * Only rounding-sized overshoot may be resized here; material mismatch fails.
+ * This is a conservative Number planning ceiling, not a persistent stock.
+ */
+export function capPhase7IntentDispatchQuantity(
+  planned: number,
+  opening: number,
+  committed: ExactStockAmount,
+  quantityEpsilon: number,
+): number {
+  if (![planned, opening, quantityEpsilon].every(Number.isFinite) ||
+      planned < 0 || opening < 0 || quantityEpsilon < 0 ||
+      exactCompare(committed, EXACT_ZERO) < 0) {
+    throw new Error("Phase-7 invalid exact dispatch quantity envelope");
+  }
+  const remaining = exactSubtract(exactFromNumber(opening), committed);
+  if (exactCompare(remaining, EXACT_ZERO) < 0) {
+    throw new Error("Phase-7 prior dispatch exceeds exact intent quantity");
+  }
+  const requested = exactFromNumber(planned);
+  if (exactCompare(requested, remaining) <= 0) return planned;
+  if (exactCompare(exactSubtract(requested, remaining),
+      exactFromNumber(quantityEpsilon)) > 0) {
+    throw new Error("Phase-7 prepared lot materially exceeds exact remaining intent quantity");
+  }
+  // Nearest projection may round UP. Step down one representable value only
+  // if necessary, producing the greatest binary64 at or below the exact cap.
+  let cap = projectExactToNumber(remaining);
+  if (exactCompare(exactFromNumber(cap), remaining) > 0) {
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0, cap);
+    bits.setBigUint64(0, bits.getBigUint64(0) - 1n);
+    cap = bits.getFloat64(0);
+  }
+  return cap;
 }
 
 function assertCumulativeDebit(
