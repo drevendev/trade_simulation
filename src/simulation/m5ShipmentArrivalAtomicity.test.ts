@@ -80,6 +80,7 @@ function prepareRun(phase: 1 | 7, world: WorldState,
   const handlers: number[] = [];
   const observed: number[] = [];
   const observedDeliveries: string[] = [];
+  const observations: { phase: number; world: WorldState; deliveries: EconomicTransaction[] }[] = [];
   const handler: PhaseHandler = (_world, context) => {
     handlers.push(context.phase);
     return context.phase === 0 ? { ...context, transactions: prior } : context;
@@ -87,8 +88,10 @@ function prepareRun(phase: 1 | 7, world: WorldState,
   const execute = () => executeM5ShipmentDeliveryTick(
     opening, TICK, handler,
     (p, current) => p === 7 && phase === 7 ? staged : current,
-    (p, _before, _after, context) => {
+    (p, _before, after, context) => {
       observed.push(p);
+      observations.push({ phase: p, world: structuredClone(after),
+        deliveries: structuredClone(context.transactions.filter(tx => tx.type === "SHIPMENT_DELIVERY")) });
       observedDeliveries.push(...context.transactions
         .filter(tx => tx.type === "SHIPMENT_DELIVERY").map(tx => tx.transactionId));
     },
@@ -98,7 +101,7 @@ function prepareRun(phase: 1 | 7, world: WorldState,
     expect(staged).toEqual(snapshots.staged);
     expect(prior).toEqual(snapshots.prior);
   };
-  return { execute, handlers, observed, observedDeliveries, assertInputsUntouched, prior };
+  return { execute, handlers, observed, observedDeliveries, observations, assertInputsUntouched, prior };
 }
 
 describe("M5 #1312 multi-owner arrival publication boundary", () => {
@@ -141,6 +144,16 @@ describe("M5 #1312 multi-owner arrival publication boundary", () => {
           ["tx:delivery:sh:atomicity:a", phase, 3],
           ["tx:delivery:sh:atomicity:b", phase, 2],
         ]);
+      // A successful observer must see physical stocks and their receipts together,
+      // at the actual arrival boundary, not a phase early or late.
+      expect(full.observations.map(item => item.phase)).toEqual(result.phaseTrace);
+      for (const item of full.observations) {
+        const delivered = item.phase >= phase;
+        expect(stock(item.world, good.a)).toBe(delivered ? 3 : 0);
+        expect(stock(item.world, good.b)).toBe(delivered ? 2 : 0);
+        expect(item.deliveries).toEqual(delivered ? result.context.transactions.slice(1) : []);
+        expect(item.world.shipments?.size ?? 0).toBe(delivered || phase === 7 ? 0 : 2);
+      }
       full.assertInputsUntouched();
     });
   }
