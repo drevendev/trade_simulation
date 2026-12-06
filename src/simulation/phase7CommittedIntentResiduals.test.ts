@@ -322,8 +322,30 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
       for (const reverse of [false, true]) {
         const intents = reverse ? [...f.intents].reverse() : f.intents;
         const lots = reverse ? [...f.lots].reverse() : f.lots;
-        expect(() => projectPhase8CommittedTradeResiduals(intents, lots))
-          .toThrow(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+        const prefix = `Phase-7 committed residual ${label} exceeds exact opening intent budget: `;
+        let message: string | undefined;
+        try {
+          projectPhase8CommittedTradeResiduals(intents, lots);
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          message = error.message;
+        }
+        expect(message).toBeDefined();
+        expect(message!.startsWith(prefix)).toBe(true);
+        // Both negative sequences sum to exactly 1 + 2^-55, despite
+        // their rounded residual being zero. The refusal must identify the
+        // specific owner and ordered real receipt evidence, not just 1.
+        expect(JSON.parse(message!.slice(prefix.length))).toEqual({
+          intentId: owner === "seller" ? seller.id : buyer.id,
+          opening: 1, roundedResidual: 0,
+          exactOpening: { coefficient: "1", exponent: 0 },
+          exactCommitted: { coefficient: "36028797018963969", exponent: -55 },
+          exactExcess: { coefficient: "1", exponent: -55 },
+          receipts: f.lots.map(lot => ({
+            shipmentId: lot.shipmentId, dispatchedQuantity: lot.dispatchedQuantity,
+            buyerTotalDebitDest: lot.buyerTotalDebitDest,
+          })),
+        });
       }
       expect(f).toEqual(before);
     });
