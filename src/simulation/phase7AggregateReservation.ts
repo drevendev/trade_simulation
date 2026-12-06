@@ -153,13 +153,18 @@ function validateCumulativeDebits(
   const epsilon = exactFromNumber(tolerance);
   const negativeEpsilon = exactNegate(epsilon);
   for (const [key, committed] of totals) {
+    const opening = exactFromNumber(requiredBudget(original, key, label));
     const observed = exactSubtract(
-      exactFromNumber(requiredBudget(original, key, label)),
+      opening,
       exactFromNumber(requiredBudget(remaining, key, label)),
     );
     const error = exactSubtract(observed, committed);
     if (exactCompare(error, epsilon) > 0 || exactCompare(error, negativeEpsilon) < 0) {
       throw new Error(label + " cumulative reservation lost numeric precision");
+    }
+    // A tolerated reconciliation error never increases the finite budget.
+    if (exactCompare(committed, opening) > 0) {
+      throw new Error(label + " exact reservation exceeds opening budget");
     }
   }
 }
