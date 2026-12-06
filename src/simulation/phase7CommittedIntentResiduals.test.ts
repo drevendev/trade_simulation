@@ -283,6 +283,69 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     },
   );
 
+  function openingBoundFixture(owner: "seller" | "buyer" | "cash", amounts: readonly number[]) {
+    const quantities = owner === "cash" ? amounts.map(() => 1) : amounts;
+    const debits = owner === "cash" ? amounts : amounts.map(() => 1);
+    const targetSeller = { ...seller, desiredQuantity: 1, minimumReserveQuantity: 0 };
+    const targetBuyer = {
+      ...buyer, desiredQuantity: owner === "cash" ? amounts.length : 1,
+      maxSpend: owner === "cash" ? 1 : amounts.length,
+    };
+    const sellers = owner === "seller" ? [targetSeller] : quantities.map((q, i) => ({
+      ...seller, id: createMarketIntentId(`mi:bound-seller-${i}`),
+      desiredQuantity: q, minimumReserveQuantity: 0,
+    }));
+    const buyers = owner !== "seller" ? [targetBuyer] : quantities.map((q, i) => ({
+      ...buyer, id: createMarketIntentId(`mi:bound-buyer-${i}`),
+      desiredQuantity: q, maxSpend: 1,
+    }));
+    const lots = quantities.map((q, i) => ({
+      ...committed(`sh:bound-${i}`, q, debits[i]!),
+      sellerIntentId: sellers[owner === "seller" ? 0 : i]!.id,
+      buyerIntentId: buyers[owner === "seller" ? i : 0]!.id,
+    }));
+    return { intents: [...sellers, ...buyers], lots };
+  }
+
+  describe.each([
+    ["seller", "seller quantity"],
+    ["buyer", "buyer quantity"],
+    ["cash", "buyer destination-currency spend"],
+  ] as const)("exact opening bound for %s", (owner, label) => {
+    it.each([
+      ["two lots", [0.1, 0.9]],
+      ["five lots", [0.125, 0.125, 0.1, 0.4, 0.25]],
+    ] as const)("rejects rounded saturation with exact overrun: %s", (_name, amounts) => {
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      expect(amounts.reduce((remaining: number, debit) => remaining - debit, 1)).toBe(0);
+      for (const reverse of [false, true]) {
+        const intents = reverse ? [...f.intents].reverse() : f.intents;
+        const lots = reverse ? [...f.lots].reverse() : f.lots;
+        expect(() => projectPhase8CommittedTradeResiduals(intents, lots))
+          .toThrow(`Phase-7 committed residual ${label} exceeds exact opening intent budget`);
+      }
+      expect(f).toEqual(before);
+    });
+
+    it.each([
+      ["exact saturation", [0.125, 0.875], 0],
+      ["exact underfill", [0.125, 0.25], 0.625],
+      ["ordinary decimal underfill", [0.1, 0.2], 0.7],
+    ] as const)("accepts %s and preserves deterministic inputs", (_name, amounts, expected) => {
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      const result = projectPhase8CommittedTradeResiduals(f.intents, f.lots);
+      const replay = projectPhase8CommittedTradeResiduals(
+        [...f.intents].reverse(), [...f.lots].reverse(),
+      );
+      const target = byId(result, owner === "seller" ? seller.id : buyer.id);
+      expect(owner === "cash" ? target.maxSpend : target.desiredQuantity).toBeCloseTo(expected, 12);
+      expect(replay).toEqual(result);
+      expect(f).toEqual(before);
+    });
+  });
+
   it("retains legitimate repeated decimal receipts, canonical order and unchanged inputs", () => {
     const regularSeller = { ...seller, desiredQuantity: 2 };
     const regularBuyer = { ...buyer, desiredQuantity: 2, maxSpend: 2 };
