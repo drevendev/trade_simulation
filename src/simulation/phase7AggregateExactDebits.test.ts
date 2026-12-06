@@ -4,6 +4,7 @@ import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPac
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId, TransportLinkId } from "../domain/id";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber } from "../domain/exactStockAmount";
 import {
   phase7FxOutputKey, phase7RegionCashKey, phase7RegionGoodKey,
   reservePhase7AggregateTrades, type Phase7AggregateReservationRequest,
@@ -17,7 +18,7 @@ type Target = typeof targets[number];
 const opening = 1e16;
 const firstDebit = opening - 10_000_000;
 
-function fixture(target: Target, tail: number) {
+function fixture(target: Target, tail: number, initial = opening, debits = [firstDebit, tail, tail]) {
   const foreign = target === "FX pool output";
   const base = [...baseline.transportLinks.values()].find(link =>
     (baseline.regions.get(link.fromRegionId)!.settlementCurrencyId !==
@@ -36,7 +37,7 @@ function fixture(target: Target, tail: number) {
   // Different counterparties isolate stock from demand. Different goods isolate
   // cash/cargo/FX from regional quantity budgets. Only the selected key has a
   // large opening balance followed by two small debits.
-  for (const [i, debit] of [firstDebit, tail, tail].entries()) {
+  for (const [i, debit] of debits.entries()) {
     const quantity = quantityTarget ? debit : 1;
     const originId = (target === "export stock" || target === "cargo weight"
       ? "region:aggregate-test-source" : "region:aggregate-test-source-" + i) as RegionId;
@@ -49,7 +50,7 @@ function fixture(target: Target, tail: number) {
     const linkId = ("link:aggregate-test-" + (target === "cargo weight" ? 0 : i)) as TransportLinkId;
     links.set(linkId, {
       ...base, linkId, fromRegionId: originId, toRegionId: destinationId,
-      seed: { ...base.seed, condition: 1, baseCapacity: target === "cargo weight" ? opening : quantity },
+      seed: { ...base.seed, condition: 1, baseCapacity: target === "cargo weight" ? initial : quantity },
     });
 
     // This is a pure, pre-priced planning seam, not a dispatch scenario.
@@ -60,11 +61,11 @@ function fixture(target: Target, tail: number) {
     const stockKey = phase7RegionGoodKey(originId, goodId);
     const demandKey = phase7RegionGoodKey(destinationId, goodId);
     const cashKey = phase7RegionCashKey(destinationId, destination.settlementCurrencyId);
-    supply.set(stockKey, target === "export stock" ? opening : quantity);
-    demand.set(demandKey, target === "import demand" ? opening : quantity);
-    cash.set(cashKey, target === "buyer cash" ? opening : (cash.get(cashKey) ?? 0) + quantity * unitCost);
+    supply.set(stockKey, target === "export stock" ? initial : quantity);
+    demand.set(demandKey, target === "import demand" ? initial : quantity);
+    cash.set(cashKey, target === "buyer cash" ? initial : (cash.get(cashKey) ?? 0) + quantity * unitCost);
     const pair = "fx:aggregate-test";
-    if (foreign) fx.set(phase7FxOutputKey(pair, source.settlementCurrencyId), opening);
+    if (foreign) fx.set(phase7FxOutputKey(pair, source.settlementCurrencyId), initial);
 
     requests.push({
       candidate: {
@@ -75,7 +76,7 @@ function fixture(target: Target, tail: number) {
         sourceSellerNetUnitPrice: invoice, destinationReferenceNetUnitPrice: 1,
         estimatedTransportUnitCostDest: 0, estimatedTariffRate: 0,
         estimatedFxInputPerSourceCurrency: 1, shortageRateDestination: 0,
-        score: 3 - i, maximumOwnQuantity: quantity,
+        score: debits.length - i, maximumOwnQuantity: quantity,
       },
       cargoWeightPerUnit: weight, landedGrossUnitCostDest: unitCost,
       ...(foreign ? { fxPoolPairId: pair } : {}),
@@ -100,7 +101,46 @@ function fixture(target: Target, tail: number) {
   return { run, input, before };
 }
 
+function exactSum(values: readonly number[]) {
+  return values.reduce((total, value) => exactAdd(total, exactFromNumber(value)), EXACT_ZERO);
+}
+
 describe("M5 #1296 exact cumulative regional reservations", () => {
+  it.each(targets)("rejects sub-epsilon exact overbooking of %s", target => {
+    const lots = [0.125, 0.125, 0.1, 0.4, 0.25];
+    expect(lots.reduce((remaining, lot) => remaining - lot, 1)).toBe(0);
+    expect(exactCompare(exactSum(lots), exactFromNumber(1))).toBeGreaterThan(0);
+    const { run, input, before } = fixture(target, 0, 1, lots);
+    for (const reverse of [false, true]) {
+      expect(() => run(reverse)).toThrow(target + " exact reservation exceeds opening budget");
+      expect(input).toEqual(before);
+    }
+  });
+
+  for (const { name, lots, accepted, comparison } of [
+    { name: "exact saturation", lots: [0.125, 0.125, 0.125, 0.375, 0.25],
+      accepted: [0.125, 0.125, 0.125, 0.375, 0.25], comparison: 0 },
+    { name: "under capacity", lots: [0.125, 0.125, 0.25, 0.25],
+      accepted: [0.125, 0.125, 0.25, 0.25], comparison: -1 },
+    { name: "clipped last lot", lots: [0.125, 0.125, 0.25, 0.75],
+      accepted: [0.125, 0.125, 0.25, 0.5], comparison: 0 },
+    { name: "sub-epsilon below opening", lots: [0.1, 0.2, 0.7],
+      accepted: [0.1, 0.2, 0.7], comparison: -1 },
+  ]) {
+    it.each(targets)("accepts " + name + " for %s", target => {
+      const { run, input, before } = fixture(target, 0, 1, lots);
+      const result = run();
+      expect(result.reservations.map(r => r.refusal)).toEqual(lots.map(() => null));
+      const actual = result.reservations.map(r => target === "buyer cash" ? r.buyerCashReservedDest
+        : target === "FX pool output" ? r.fxPoolOutputReservedSource
+        : target === "cargo weight" ? r.cargoWeightReserved : r.allocatedQuantity);
+      expect(actual).toEqual(accepted);
+      expect(Math.sign(exactCompare(exactSum(actual), exactFromNumber(1)))).toBe(comparison);
+      expect(run(true)).toEqual(result);
+      expect(input).toEqual(before);
+    });
+  }
+
   it.each(targets)("rejects masked cumulative precision drift in %s", target => {
     const { run, input, before } = fixture(target, 0.3);
     const smallOpening = opening - firstDebit;
