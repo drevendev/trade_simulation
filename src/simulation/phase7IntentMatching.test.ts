@@ -7,6 +7,7 @@ import type { Phase7EligibleTradeCandidate } from "./tradeCandidateSelection";
 import type { Phase7AggregateReservation } from "./phase7AggregateReservation";
 import {
   matchPhase7ActorIntents, phase7BuyerActorCashKey, phase7SellerEndpointKey,
+  Phase7ConcreteIntentBudgetError,
   type Phase7ActorMatchRequest, type Phase7ActorResidualIntent, type Phase7ActorMatchBudgets,
 } from "./phase7IntentMatching";
 
@@ -89,13 +90,43 @@ describe("M5 #1300 concrete lot intent authorization", () => {
         const input = request("a", 1, reverse ? [...sellers].reverse() : sellers,
           reverse ? [...buyers].reverse() : buyers);
         const before = structuredClone({ input, balances });
-        expect(() => match([input], balances))
-          .toThrow("Phase-7 concrete " + kind + " exceeds exact opening budget");
+        let failure: unknown;
+        try { match([input], balances); } catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+        expect(failure).toMatchObject({
+          tradePlanId: "a", budgetKind: kind,
+          message: "Phase-7 concrete " + kind + " exceeds exact opening budget",
+        });
         expect({ input, balances }).toEqual(before);
       }
     });
   }
 
+
+  it("identifies the failing ranked plan after an independent successful prefix", () => {
+    const prefixSeller = seller("prefix-s", 0.25);
+    const prefixBuyer = buyer("prefix-b", 0.25);
+    const sellers = [0.03, 0.09, 0.88].map((q, i) => seller("s" + i, q));
+    const buyers = [0.03, 0.74, 0.23].map((q, i) => buyer("b" + i, q));
+    const balances = budgets([prefixSeller, ...sellers], [prefixBuyer, ...buyers], 100, 100);
+    const prefix = request("a", 0.25, [prefixSeller], [prefixBuyer]);
+    const saturated = request("b", 1, sellers, buyers);
+    expect(match([prefix], balances).lots.map(lot => lot.quantity)).toEqual([0.25]);
+    for (const input of [[prefix, saturated], [saturated, prefix]]) {
+      const before = structuredClone({ input, balances });
+      let failure: unknown;
+      try { match(input, balances); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+      expect(failure).toMatchObject({
+        tradePlanId: "b", intentId: "mi:b1", budgetKind: "buyer intent",
+      });
+      expect({ input, balances }).toEqual(before);
+    }
+    let invalid: unknown;
+    try { match([prefix, prefix], balances); } catch (error) { invalid = error; }
+    expect(invalid).toBeInstanceOf(Error);
+    expect(invalid).not.toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+  });
 
   // An upstream owner can reduce the ceiling BEFORE reservation. Keep the
   // strict saturated refusals above: this is not permission to clip them.
