@@ -112,7 +112,7 @@ function observableDebits(
 /**
  * A per-intent Phase-8 residual is a separate accounting identity from the
  * shared physical owner. Opposite rounding errors can cancel at the owner,
- * so reconcile each original intent balance against ALL accepted fills.
+ * so reconcile each original intent balance against ALL emitted lot debits.
  */
 function reconcileIntentDebits(
   initial: ReadonlyMap<MarketIntentId, number>,
@@ -123,15 +123,19 @@ function reconcileIntentDebits(
 ): void {
   const tolerance = exactFromNumber(epsilon);
   const lower = exactNegate(tolerance);
-  for (const [id, requested] of allocated) {
+  for (const id of new Set([...remaining.keys(), ...allocated.keys()])) {
+    const requested = allocated.get(id) ?? EXACT_ZERO;
     const before = initial.get(id);
     const after = remaining.get(id);
     if (before === undefined || after === undefined || !Number.isFinite(before) ||
         !Number.isFinite(after)) {
       throw new Error("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
     }
-    // Do not round either the accumulated fills or opening-minus-closing.
-    // A large earlier fill can hide later individually tolerated drift.
+    // A reconciliation tolerance does not grant extra intent authorization.
+    if (exactCompare(requested, exactFromNumber(before)) > 0) {
+      throw new Error("Phase-7 concrete " + label + " exceeds exact opening budget");
+    }
+    // Compare emitted lot debits, not provisional proportional fills.
     const observed = exactSubtract(exactFromNumber(before), exactFromNumber(after));
     const error = exactSubtract(observed, requested);
     if (exactCompare(error, tolerance) > 0 || exactCompare(error, lower) < 0) {
@@ -539,6 +543,13 @@ function matchActorIntents(
         seller: se.actor, buyer: be.actor,
         sellerInventoryBucket: bucket(se), buyerInventoryBucket: bucket(be), quantity: amount,
       });
+      const payment = amount * quote;
+      if (!Number.isFinite(payment) || (quote > 0 && payment === 0)) {
+        throw new Error("Phase-7 concrete buyer payment lost numeric precision");
+      }
+      allocatedSeller.set(se.id, exactAdd(allocatedSeller.get(se.id) ?? EXACT_ZERO, exactFromNumber(amount)));
+      allocatedBuyer.set(be.id, exactAdd(allocatedBuyer.get(be.id) ?? EXACT_ZERO, exactFromNumber(amount)));
+      allocatedSpend.set(be.id, exactAdd(allocatedSpend.get(be.id) ?? EXACT_ZERO, exactFromNumber(payment)));
       sLeft -= amount; bLeft -= amount;
     }
     const totalLots = planned.reduce((acc, lot) => acc + lot.quantity, 0);
@@ -546,15 +557,6 @@ function matchActorIntents(
       throw new Error("Phase-7 concrete lots cannot reconcile accepted reservation");
     }
     lots.push(...planned);
-    for (const s of sellerFills) {
-      const id = s.evidence.intent.id;
-      allocatedSeller.set(id, exactAdd(allocatedSeller.get(id) ?? EXACT_ZERO, exactFromNumber(s.fill)));
-    }
-    for (const b of buyerFills) {
-      const id = b.evidence.intent.id;
-      allocatedBuyer.set(id, exactAdd(allocatedBuyer.get(id) ?? EXACT_ZERO, exactFromNumber(b.fill)));
-      allocatedSpend.set(id, exactAdd(allocatedSpend.get(id) ?? EXACT_ZERO, exactFromNumber(b.fill * quote)));
-    }
     for (const [k, v] of nextSeller) sellerRemain.set(k, v);
     for (const [k, v] of nextBuyer) buyerRemain.set(k, v);
     for (const [k, v] of nextSpend) buyerSpend.set(k, v);
