@@ -156,6 +156,14 @@ export class Phase7UnobservableQuotedDebitError extends Error {
   }
 }
 
+/** A resized FX candidate cannot survive its own strict dispatch bounds. */
+export class Phase7QuotedFxReplayError extends Error {
+  constructor(readonly tradePlanId: string, reason: string) {
+    super("Phase-7 resized FX quote cannot replay: " + reason);
+    this.name = "Phase7QuotedFxReplayError";
+  }
+}
+
 /** Immediately smaller positive binary64; no relative haircut or assumed monotonic feasibility. */
 function previousQuantity(quantity: number): number {
   const bits = new DataView(new ArrayBuffer(8));
@@ -176,7 +184,8 @@ export function preparePhase7TradePlanForQuotation<T>(
   world: Pick<WorldState, "regions" | "transportLinks">,
   config: Pick<SimulationConfig, "numeric" | "trade">,
   input: Phase7PreparedTradePlanInput,
-  preflight: (preparedPlan: Phase7PreparedTradePlan) => T,
+  preflight: (preparedPlan: Phase7PreparedTradePlan,
+    concreteQuantityCeilings: ReadonlyMap<string, number>) => T,
 ): { preparedPlan: Phase7PreparedTradePlan; preflightResult: T;
   concreteQuantityCeilings: ReadonlyMap<string, number> } {
   if (input.concreteQuantityCeilings !== undefined) {
@@ -190,17 +199,19 @@ export function preparePhase7TradePlanForQuotation<T>(
       preparedPlan = preparePhase7TradePlan(world, config, {
         ...input, concreteQuantityCeilings: ceilings,
       });
-      const preflightResult = preflight(preparedPlan);
+      const preflightResult = preflight(preparedPlan, ceilings);
       return { preparedPlan, preflightResult, concreteQuantityCeilings: new Map(ceilings) };
     } catch (error) {
-      // Only a typed exact intent overcommit, or a real unobservable debit
-      // encountered while resizing that same plan, permits another attempt.
+      // Only a typed exact intent overcommit, or a concrete unobservable
+      // debit/strict FX replay refusal on that same resized plan, permits
+      // another attempt.
       let id: string;
       let quantity: number | undefined;
       if (error instanceof Phase7PlanSizingRefusal) {
         id = error.tradePlanId;
         quantity = error.attemptedQuantity;
-      } else if (error instanceof Phase7UnobservableQuotedDebitError &&
+      } else if ((error instanceof Phase7UnobservableQuotedDebitError ||
+                  error instanceof Phase7QuotedFxReplayError) &&
                  ceilings.has(error.tradePlanId)) {
         id = error.tradePlanId;
         quantity = preparedPlan?.aggregate.reservations.find(r => r.tradePlanId === id)
