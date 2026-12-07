@@ -1377,6 +1377,80 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
     phase8MainIntents: f.input.residualIntents.map(entry => entry.intent),
   });
 
+  it("quotes and settles two ranked routes against one partially consumed buyer intent with real fees and tax", () => {
+    const f = fixture();
+    const good = f.world.definitionRegistry.goods[GOOD]!;
+    const world: WorldState = {
+      ...f.world,
+      definitionRegistry: {
+        ...f.world.definitionRegistry,
+        goods: { ...f.world.definitionRegistry.goods, [GOOD]: { ...good, cargoWeightPerUnit: 1 } },
+      },
+      transportLinks: new Map([...f.world.transportLinks].map(([id, link]) => [
+        id, f.links.some(l => l.linkId === id)
+          ? { ...link, seed: { ...link.seed, condition: 1, baseCapacity: 100, baseTransportCost: 0.25 } }
+          : link,
+      ] as const)),
+    };
+    const context = {
+      ...f.context,
+      phase1ConsumptionTaxes: {
+        ...f.context.phase1ConsumptionTaxes,
+        ratesByDestinationStateGood: new Map(f.context.phase1ConsumptionTaxes.ratesByDestinationStateGood)
+          .set(phase7ConsumptionTaxKey(f.destination.controllerStateId!, GOOD), 0.125),
+      },
+    };
+    const shared = { ...f.b1, desiredQuantity: 9, maxSpend: 16 };
+    const input: Phase7LiveWorldPlanInput = {
+      ...f.input,
+      residualIntents: [
+        { intent: f.first, residualQuantity: 4 },
+        { intent: f.second, residualQuantity: 5 },
+        { intent: shared, residualQuantity: 9, remainingBuyerSpend: 16 },
+      ],
+    };
+    const before = structuredClone(world);
+    const inputBefore = structuredClone(input);
+    const quoted = quotePhase7ActualMatchedLots(world, context, input);
+    expect(quoted.quotes).toHaveLength(2);
+    expect(quoted.quotes.map(q => q.lot.tradePlanId)).toEqual(
+      quoted.preparedPlan.rankedCandidates.map(c => c.tradePlanId),
+    );
+    expect(quoted.quotes.map(q => q.lot.quantity).sort((a, b) => a - b)).toEqual([4, 5]);
+    for (const q of quoted.quotes) {
+      expect(q.lot.buyerIntentId).toBe(shared.id);
+      expect(q.sellerInvoiceSource).toBe(q.lot.quantity);
+      expect(q.transportFeeDest).toBe(q.lot.quantity * 0.25);
+      expect(q.consumptionTaxDest).toBe(q.lot.quantity * 0.125);
+      expect(q.buyerDebitDest).toBe(q.lot.quantity * 1.375);
+      expect(q.fxPairId).toBeNull();
+    }
+    const reversed: Phase7LiveWorldPlanInput = {
+      ...input,
+      residualIntents: [...input.residualIntents].reverse(),
+      opportunityQuotes: [...input.opportunityQuotes].reverse(),
+    };
+    expect(quotePhase7ActualMatchedLots(world, context, reversed)).toEqual(quoted);
+    const state = {
+      ...executionState(f),
+      phase8MainIntents: input.residualIntents.map(entry => entry.intent),
+    };
+    const settled = executePhase7LiveQuotedMixedTradePlan(world, context, input, state);
+    expect(settled.committedLots).toHaveLength(2);
+    expect(settled.unfilledLotOrdinals).toEqual([]);
+    expect(settled.world.shipments?.size).toBe(2);
+    expect(settled.world.cohorts.get(f.buyer.cohortId)!.wallet.get(f.destination.settlementCurrencyId))
+      .toBe(30 - 12.375);
+    expect(settled.world.states.get(f.state.stateId)!.publicInventory.get(GOOD)).toBe(0);
+    expect(settled.transactions.filter(tx => tx.type === "TRADE_GOODS_SALE")).toHaveLength(2);
+    expect(settled.transactions.filter(tx => tx.type === "CONSUMPTION_TAX")).toHaveLength(2);
+    const replay = executePhase7LiveQuotedMixedTradePlan(world, context, reversed, state);
+    expect(replay.transactions).toEqual(settled.transactions);
+    expect(replay.world.shipments).toEqual(settled.world.shipments);
+    expect(world).toEqual(before);
+    expect(input).toEqual(inputBefore);
+  });
+
   it("commits live source invoices, actual transport fees and physical shipments without caller price terms", () => {
     const f = fixture();
     const expected = quotePhase7ActualMatchedLots(f.world, f.context, f.input);
