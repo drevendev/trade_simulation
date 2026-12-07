@@ -71,6 +71,53 @@ function budgets(
 const match = (requests: readonly Phase7ActorMatchRequest[], b: Phase7ActorMatchBudgets) =>
   matchPhase7ActorIntents(requests, b, 1e-9, 1e-9, 1e-9);
 
+describe("M5 #1300 concrete lot intent authorization", () => {
+  for (const kind of ["seller intent", "buyer intent", "buyer intent spend"] as const) {
+    it("refuses exact " + kind + " overcommit even with ample physical owner balances", () => {
+      const first = [0.03, 0.09, 0.88];
+      const second = [0.03, 0.74, 0.23];
+      const sellers = (kind === "seller intent" ? second : first).map((q, i) => seller("s" + i, q));
+      const buyers = (kind === "seller intent" ? first : second).map((q, i) => {
+        const b = buyer("b" + i, kind === "buyer intent spend" ? 1 : q);
+        return kind === "buyer intent spend"
+          ? { ...b, intent: { ...b.intent, maxSpend: q }, remainingBuyerSpend: q }
+          : b;
+      });
+      const balances = budgets(sellers, buyers, 100, 100);
+      for (const reverse of [false, true]) {
+        const input = request("a", 1, reverse ? [...sellers].reverse() : sellers,
+          reverse ? [...buyers].reverse() : buyers);
+        const before = structuredClone({ input, balances });
+        expect(() => match([input], balances))
+          .toThrow("Phase-7 concrete " + kind + " exceeds exact opening budget");
+        expect({ input, balances }).toEqual(before);
+      }
+    });
+  }
+
+  it("accepts exact split lots and reconciles each quantity and spend residual", () => {
+    const sellers = [seller("s0", 0.25), seller("s1", 0.75)];
+    const buyers = [0.5, 0.5].map((q, i) => {
+      const b = buyer("b" + i, q);
+      return { ...b, intent: { ...b.intent, maxSpend: q }, remainingBuyerSpend: q };
+    });
+    const balances = budgets(sellers, buyers, 100, 100);
+    const input = request("a", 1, sellers, buyers);
+    const before = structuredClone({ input, balances });
+    const result = match([input], balances);
+    expect(result.lots.map(lot => [lot.sellerIntentId, lot.buyerIntentId, lot.quantity])).toEqual([
+      ["mi:s0", "mi:b0", 0.25], ["mi:s1", "mi:b0", 0.25], ["mi:s1", "mi:b1", 0.5],
+    ]);
+    for (const residual of [result.remainingSellerByIntent, result.remainingBuyerByIntent,
+      result.remainingBuyerSpendByIntent]) {
+      expect([...residual.values()]).toEqual([0, 0]);
+    }
+    expect(match([request("a", 1, [...sellers].reverse(), [...buyers].reverse())], balances))
+      .toEqual(result);
+    expect({ input, balances }).toEqual(before);
+  });
+});
+
 describe("M5 #1300 exact cumulative per-intent commitments", () => {
   const opening = 110_000_000;
   const prefix = 100_000_000;
