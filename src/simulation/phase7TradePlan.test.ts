@@ -15,7 +15,7 @@ import {
   type Phase7ActorResidualIntent,
 } from "./phase7IntentMatching";
 import {
-  preparePhase7TradePlan,
+  preparePhase7TradePlan, preparePhase7TradePlanForQuotation,
   type Phase7PreparedTradePlanInput,
 } from "./phase7TradePlan";
 import type { Phase7CandidateEvidence } from "./tradeCandidateSelection";
@@ -144,6 +144,53 @@ describe("M5 Phase-7 prepared deterministic trade plan (#673)", () => {
     expect(a.rankedCandidates).toEqual(b.rankedCandidates);
     expect(a.aggregate.reservations).toEqual(b.aggregate.reservations);
     expect(a.actorMatches.lots).toEqual(b.actorMatches.lots);
+  });
+
+  it("replays the adjacent smaller concrete ceiling before quotation, without changing rank or strict matching", () => {
+    const original = fixture();
+    const opportunity = { ...original.opportunities[0]!, exportableQuantity: 1,
+      residualImportDemandQuantity: 1 };
+    const sellers = [0.03, 0.09, 0.88].map((q, i) => ({
+      ...seller("fractional-" + i, wood), residualQuantity: q,
+    }));
+    const buyers = [0.03, 0.74, 0.23].map((q, i) => ({
+      ...buyer("fractional-" + i, wood), residualQuantity: q, remainingBuyerSpend: q * 2,
+    }));
+    const input: Phase7PreparedTradePlanInput = {
+      ...original, opportunities: [opportunity],
+      actorsByTradePlanId: new Map([[opportunity.planId, { sellers, buyers }]]),
+      actorBudgets: {
+        sellerExportableByEndpoint: new Map(sellers.map(s => [phase7SellerEndpointKey(s.intent), 100])),
+        buyerCashByActorCurrency: new Map(buyers.map(b => [phase7BuyerActorCashKey(b.intent.actor, currency), 100])),
+      },
+    };
+    const before = structuredClone(input);
+    expect(() => preparePhase7TradePlan(world, config, input)).toThrow("exceeds exact opening budget");
+    const result = preparePhase7TradePlanForQuotation(world, config, input,
+      prepared => prepared.actorMatches.lots.map(lot => lot.quantity));
+    expect(result.concreteQuantityCeilings.get(opportunity.planId)).toBe(0.9999999999999999);
+    expect(result.preparedPlan.rankedCandidates[0]!.maximumOwnQuantity).toBe(1);
+    expect(result.preparedPlan.aggregate.reservations[0]!.allocatedQuantity).toBe(0.9999999999999999);
+    expect(result.preflightResult).toEqual([
+      0.029999999999999995, 0.08999999999999998, 0.6499999999999999, 0.22999999999999998,
+    ]);
+    expect(preparePhase7TradePlan(world, config, {
+      ...input, concreteQuantityCeilings: result.concreteQuantityCeilings,
+    })).toEqual(result.preparedPlan);
+    const reverse = { ...input, actorsByTradePlanId: new Map([[opportunity.planId,
+      { sellers: [...sellers].reverse(), buyers: [...buyers].reverse() }]]) };
+    expect(preparePhase7TradePlanForQuotation(world, config, reverse,
+      prepared => prepared.actorMatches.lots.map(lot => lot.quantity))).toEqual(result);
+    expect(input).toEqual(before);
+
+    // An ordinary validation error cannot become a numerical retry.
+    expect(() => preparePhase7TradePlanForQuotation(world, config, {
+      ...input, actorBudgets: { ...input.actorBudgets, buyerCashByActorCurrency: new Map() },
+    }, () => { throw new Error("unexpected quotation"); })).toThrow("missing explicit buyer actor cash");
+    // A positive authorized minimum must not disappear as a side effect of retry.
+    expect(() => preparePhase7TradePlanForQuotation(world, {
+      ...config, trade: { ...config.trade, shipmentMinimumQuantity: 1 },
+    }, input, () => { throw new Error("unexpected quotation"); })).toThrow("exceeds exact opening budget");
   });
 
   it("fails closed if a regional reservation has no real actor cash or seller stock", () => {
