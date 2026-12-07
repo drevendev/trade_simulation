@@ -1664,7 +1664,7 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
       ...context, phase1ConsumptionTaxes: {
         ...context.phase1ConsumptionTaxes, ratesByDestinationStateGood: new Map(),
       },
-    }, input)).toThrow("missing destination tax-policy evidence");
+    }, input)).toThrow("Phase-7 gross reference missing destination State tax-policy evidence");
     expect(world).toEqual(before);
     expect(input).toEqual(inputBefore);
   });
