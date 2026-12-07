@@ -252,7 +252,7 @@ function quotePreparedPhase7Lots(
         if (quantity <= quantityEpsilon || quantity < minimumShipment) {
           throw new Phase7QuotedFxReplayError(lot.tradePlanId, "matched quantity below dispatch minimum");
         }
-        const strictFx = quoteFx(world, pair, destinationCurrency, originCurrencyId,
+        const strictFx = quoteFx(world, pair, destinationCurrencyId, originCurrencyId,
           sellerInvoiceSource, {
             reservedOutputAmount: already, maxInputAmount: goodsPaymentDest,
           });
