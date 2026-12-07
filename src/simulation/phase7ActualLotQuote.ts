@@ -16,6 +16,7 @@ import { phase7ConsumptionTaxKey, buildPhase7LiveWorldPlanInput,
   type Phase7LivePricingContext, type Phase7LiveWorldPlanInput } from "./phase7LiveWorldPlan";
 import { phase7FxOutputKey } from "./phase7AggregateReservation";
 import { preparePhase7TradePlanForQuotation, Phase7UnobservableQuotedDebitError,
+  Phase7QuotedFxReplayError,
   type Phase7PreparedTradePlan, type Phase7PreparedTradePlanInput } from "./phase7TradePlan";
 import { quoteTransportFee } from "./transportFeeQuote";
 import { quoteFx, resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
@@ -149,7 +150,7 @@ export function quotePhase7ActualMatchedLots(
   const built = buildPhase7LiveWorldPlanInput(world, context, input);
   const { preparedPlan, preflightResult, concreteQuantityCeilings } =
     preparePhase7TradePlanForQuotation(world, world.simulationConfig, built,
-      candidate => quotePreparedPhase7Lots(world, context, input, built, candidate));
+      (candidate, ceilings) => quotePreparedPhase7Lots(world, context, input, built, candidate, ceilings));
   return { preparedPlan, quotes: preflightResult, concreteQuantityCeilings };
 }
 
@@ -159,6 +160,7 @@ function quotePreparedPhase7Lots(
   input: Phase7LiveWorldPlanInput,
   built: Phase7PreparedTradePlanInput,
   preparedPlan: Phase7PreparedTradePlan,
+  concreteQuantityCeilings: ReadonlyMap<string, number>,
 ): readonly Phase7ActualLotQuote[] {
   const byPlan = new Map(built.opportunities.map(q => [q.planId, q]));
   const walletRemaining = new Map(built.actorBudgets.buyerCashByActorCurrency);
@@ -241,6 +243,25 @@ function quotePreparedPhase7Lots(
       goodsPaymentDest = positive(
         fx.requiredInputAmountAtDesiredOutput, "FX input",
       );
+      // A numerically resized plan must survive the existing strict dispatch
+      // bounds, not only an uncapped price quote. Dividing a rounded invoice
+      // input back by its rate can yield a smaller output. Keep the existing
+      // conservative FX cap; retry the owning plan from opening evidence.
+      if (concreteQuantityCeilings.has(lot.tradePlanId)) {
+        const minimumShipment = world.simulationConfig.trade.shipmentMinimumQuantity ?? 0;
+        if (quantity <= quantityEpsilon || quantity < minimumShipment) {
+          throw new Phase7QuotedFxReplayError(lot.tradePlanId, "matched quantity below dispatch minimum");
+        }
+        const strictFx = quoteFx(world, pair, destinationCurrency, originCurrencyId,
+          sellerInvoiceSource, {
+            reservedOutputAmount: already, maxInputAmount: goodsPaymentDest,
+          });
+        if (strictFx.feasibleOutputAmount < sellerInvoiceSource ||
+            strictFx.requiredInputForFeasibleOutput !== goodsPaymentDest ||
+            sellerInvoiceSource / quote.sourceSellerNetUnitPrice < quantity) {
+          throw new Phase7QuotedFxReplayError(lot.tradePlanId, "invoice does not survive strict FX caps");
+        }
+      }
       const pool = resolveCanonicalFxPool(world, pair).pool;
       invoiceMidDest = pool.baseCurrencyId === originCurrencyId
         ? sellerInvoiceSource * pool.spotRateQuotePerBase
