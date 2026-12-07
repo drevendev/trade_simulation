@@ -155,7 +155,9 @@ function reconcileConcreteOwnerDebits(
   epsilon: number,
   label: string,
 ): void {
-  for (const [key, debit] of committed) {
+  // Also inspect owners with a staged debit but no emitted lot.
+  for (const key of new Set([...closing.keys(), ...committed.keys()])) {
+    const debit = committed.get(key) ?? EXACT_ZERO;
     const before = exactFromNumber(mustHave(opening, key, label));
     const after = exactFromNumber(mustHave(closing, key, label));
     if (exactCompare(debit, before) > 0) {
