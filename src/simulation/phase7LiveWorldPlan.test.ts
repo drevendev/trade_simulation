@@ -9,6 +9,8 @@ import { phase7FxOutputKey, phase7RegionCashKey, phase7RegionGoodKey } from "./p
 import { marketPriceKey } from "./phase6MarketPriceFormation";
 import { quoteFx, resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
 import { quoteTransportFee } from "./transportFeeQuote";
+import { actorRefKey } from "../domain/genesisLedger";
+import { fxPayerCurrencyKey, reserveFxForPool } from "./fxQuoteReservation";
 
 import {
   buildPhase7LiveWorldPlanInput, preparePhase7LiveWorldTradePlan,
@@ -1481,6 +1483,185 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
     expect(replay.world.shipments).toEqual(settled.world.shipments);
     expect(replay.committedLots).toEqual(settled.committedLots);
     expect(replay.phase8MainIntents).toEqual(settled.phase8MainIntents);
+    expect(world).toEqual(before);
+    expect(input).toEqual(inputBefore);
+  });
+
+  it("settles competing FX routes against one finite pool and shared intent", () => {
+    const f = fixture();
+    const pairIds = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.keys()]);
+    const candidate = [...f.world.transportLinks.values()].flatMap(link => {
+      const origin = f.world.regions.get(link.fromRegionId);
+      const destination = f.world.regions.get(link.toRegionId);
+      if (!origin || !destination || !origin.controllerStateId || !destination.controllerStateId ||
+          origin.controllerStateId === destination.controllerStateId ||
+          origin.settlementCurrencyId === destination.settlementCurrencyId) return [];
+      const pairId = pairIds.find(pair => {
+        const pool = resolveCanonicalFxPool(f.world, pair).pool;
+        return (pool.baseCurrencyId === origin.settlementCurrencyId &&
+          pool.quoteCurrencyId === destination.settlementCurrencyId) ||
+          (pool.quoteCurrencyId === origin.settlementCurrencyId &&
+            pool.baseCurrencyId === destination.settlementCurrencyId);
+      });
+      return pairId ? [{ link, origin, destination, pairId }] : [];
+    })[0];
+    if (!candidate) throw new Error("baseline requires a controlled FX route");
+    const { link, origin, destination, pairId } = candidate;
+    const originStateId = origin.controllerStateId!;
+    const destinationStateId = destination.controllerStateId!;
+    const sellerState = f.world.states.get(originStateId)!;
+    const buyer = [...f.world.cohorts.values()].find(c => c.seed.regionKey === destination.seed.key)!;
+    const originMarket = [...f.world.markets.values()].find(m => m.seed.regionKey === origin.seed.key)!;
+    const destMarket = [...f.world.markets.values()].find(m => m.seed.regionKey === destination.seed.key)!;
+    if (!buyer || !originMarket || !destMarket) throw new Error("missing controlled FX actors/markets");
+    const { owningAuthorityId, pool } = resolveCanonicalFxPool(f.world, pairId);
+    const authority = f.world.monetaryAuthorities.get(owningAuthorityId)!;
+    const sourceCurrency = origin.settlementCurrencyId;
+    const destCurrency = destination.settlementCurrencyId;
+    const finitePool = {
+      ...pool, spotRateQuotePerBase: 1, transactionSpread: 0,
+      minOperationalReserveBase: 2, minOperationalReserveQuote: 2,
+      cash: new Map([[sourceCurrency, 8], [destCurrency, 20]]),
+    };
+    // Two explicit parallel directed edges with the same physical owners and FX pool.
+    const parallelId = "tl:999999" as TransportLinkId;
+    expect(f.world.transportLinks.has(parallelId)).toBe(false);
+    const firstLink = {
+      ...link, feeReceiver: { type: "STATE" as const, stateId: originStateId },
+      seed: { ...link.seed, condition: 1, baseCapacity: 4, baseTransportCost: 0.25 },
+    };
+    const secondLink = { ...firstLink, linkId: parallelId };
+    const good = f.world.definitionRegistry.goods[GOOD]!;
+    const world: WorldState = {
+      ...f.world,
+      definitionRegistry: {
+        ...f.world.definitionRegistry,
+        goods: { ...f.world.definitionRegistry.goods, [GOOD]: { ...good, cargoWeightPerUnit: 1 } },
+      },
+      states: new Map(f.world.states).set(originStateId, {
+        ...sellerState, publicInventory: new Map(sellerState.publicInventory).set(GOOD, 8),
+      }),
+      cohorts: new Map(f.world.cohorts).set(buyer.cohortId, {
+        ...buyer, wallet: new Map(buyer.wallet).set(destCurrency, 30),
+      }),
+      monetaryAuthorities: new Map(f.world.monetaryAuthorities).set(owningAuthorityId, {
+        ...authority, fxPools: new Map(authority.fxPools).set(pairId, finitePool),
+      }),
+      transportLinks: new Map(f.world.transportLinks)
+        .set(link.linkId, firstLink).set(parallelId, secondLink),
+    };
+    const seller: MarketIntent = {
+      ...f.first, actor: { type: "STATE", stateId: originStateId },
+      regionId: origin.regionId, desiredQuantity: 8,
+    };
+    const purchase: MarketIntent = {
+      ...f.b1, actor: { type: "COHORT", cohortId: buyer.cohortId },
+      regionId: destination.regionId, desiredQuantity: 8, maxSpend: 16,
+    };
+    const routes = [firstLink, secondLink].map((edge, i) => ({
+      ...f.input.opportunityQuotes[0]!, planId: "plan:phase7:shared-fx:" + i,
+      linkId: edge.linkId, originRegionId: origin.regionId,
+      destinationRegionId: destination.regionId, shortageRateDestination: 1,
+    }));
+    const pairKey = phase7FxOutputKey(pairId, sourceCurrency);
+    const input: Phase7LiveWorldPlanInput = {
+      ...f.input,
+      residualIntents: [
+        { intent: seller, residualQuantity: 8 },
+        { intent: purchase, residualQuantity: 8, remainingBuyerSpend: 16 },
+      ],
+      opportunityQuotes: routes,
+      infrastructureFactors: new Map(routes.map(r => [r.linkId, 1])),
+      eligibleDirectedLinkIdsAtPhase1: new Set(routes.map(r => r.linkId)),
+      fxPairIdByTradePlanId: new Map(routes.map(r => [r.planId, pairId])),
+      // Deliberately overstate caller availability; the pool floor owns the cap.
+      fxOutputByPairCurrency: new Map([[pairKey, 100]]),
+    };
+    const context = {
+      ...f.context,
+      marketPrices: new Map([
+        [marketPriceKey(originMarket.marketId, GOOD), 1],
+        [marketPriceKey(destMarket.marketId, GOOD), 100],
+      ]),
+      phase1ImportTariffs: {
+        tick: f.context.tick,
+        ratesByDestinationStateGood: new Map([
+          [phase7ImportTariffKey(destinationStateId, GOOD), 0.25],
+        ]),
+      },
+      phase1ConsumptionTaxes: {
+        tick: f.context.tick,
+        ratesByDestinationStateGood: new Map([
+          [phase7ConsumptionTaxKey(destinationStateId, GOOD), 0.25],
+        ]),
+        collectionEfficiencyByState: new Map([[destinationStateId, 0.5]]),
+      },
+    };
+    const before = structuredClone(world);
+    const inputBefore = structuredClone(input);
+    const desired = previewPhase7LivePreFxCurrencyDemand(world, context, input);
+    expect(desired.reduce((n, lot) => n + lot.desiredOutputAmount, 0)).toBe(8);
+    const quoted = quotePhase7ActualMatchedLots(world, context, input);
+    expect(quoted.quotes.map(q => q.lot.quantity)).toEqual([4, 2]);
+    for (const q of quoted.quotes) {
+      expect(q.fxPairId).toBe(pairId);
+      expect(q.lot.sellerIntentId).toBe(seller.id);
+      expect(q.lot.buyerIntentId).toBe(purchase.id);
+      expect(q.goodsPaymentDest).toBe(q.lot.quantity);
+      expect(q.transportFeeDest).toBe(q.lot.quantity * 0.25);
+      expect(q.importTariffDest).toBe(q.lot.quantity * 0.15625);
+      expect(q.consumptionTaxDest).toBe(q.lot.quantity * 0.125);
+      expect(q.buyerDebitDest).toBe(q.lot.quantity * 1.53125);
+    }
+    const payerKey = actorRefKey(purchase.actor);
+    const promises = reserveFxForPool(finitePool, quoted.quotes.map((q, i) => ({
+      requestId: "shared-fx:" + i, payerKey, priority: 2 - i,
+      fromCurrencyId: destCurrency, toCurrencyId: sourceCurrency,
+      desiredOutputAmount: q.sellerInvoiceSource, maxInputAmount: q.goodsPaymentDest,
+    })), new Map([[fxPayerCurrencyKey(payerKey, destCurrency), 30]]), context.tick);
+    expect(promises.reservedOutputByCurrency.get(sourceCurrency)).toBe(6);
+    const state = {
+      fxReservationByLotOrdinal: new Map(promises.reservations.map((p, i) => [i, p])),
+      effectiveJurisdictionByRegion: context.effectiveJurisdictionByRegion,
+      remainingCargoWeightByLink: new Map(routes.map(r => [r.linkId, 4])),
+      priorTransactions: [],
+      phase8MainIntents: [seller, purchase],
+    };
+    const settled = executePhase7LiveQuotedMixedTradePlan(world, context, input, state);
+    expect(settled.committedLots.map(lot => lot.dispatchedQuantity)).toEqual([4, 2]);
+    expect(settled.unfilledLotOrdinals).toEqual([]);
+    expect(settled.world.shipments?.size).toBe(2);
+    expect(settled.world.states.get(originStateId)!.publicInventory.get(GOOD)).toBe(2);
+    expect(settled.world.cohorts.get(buyer.cohortId)!.wallet.get(destCurrency)).toBe(20.8125);
+    const closingPool = resolveCanonicalFxPool(settled.world, pairId).pool;
+    expect(closingPool.cash.get(sourceCurrency)).toBe(2);
+    expect(closingPool.cash.get(destCurrency)).toBe(26);
+    for (const [type, currency, total] of [
+      ["FX_INPUT", destCurrency, 6], ["FX_OUTPUT", sourceCurrency, 6],
+      ["TRANSPORT_FEE", destCurrency, 1.5], ["IMPORT_TARIFF", destCurrency, 0.9375],
+      ["CONSUMPTION_TAX", destCurrency, 0.75],
+    ] as const) {
+      const legs = settled.transactions.filter(tx => tx.type === type);
+      expect(legs).toHaveLength(2);
+      expect(legs.every(tx => tx.currencyId === currency)).toBe(true);
+      expect(legs.reduce((n, tx) => n + tx.moneyAmount!, 0)).toBe(total);
+      if (type === "FX_OUTPUT" || type === "TRANSPORT_FEE") {
+        expect(legs.every(tx => actorRefKey(tx.destination!) === actorRefKey(seller.actor))).toBe(true);
+      } else if (type !== "FX_INPUT") {
+        expect(legs.every(tx => actorRefKey(tx.destination!) ===
+          actorRefKey({ type: "STATE", stateId: destinationStateId }))).toBe(true);
+      }
+    }
+    const residuals = new Map(settled.phase8MainIntents.map(intent => [intent.id, intent]));
+    expect(residuals.get(seller.id)).toEqual({ ...seller, desiredQuantity: 2 });
+    expect(residuals.get(purchase.id)).toEqual({ ...purchase, desiredQuantity: 2, maxSpend: 6.8125 });
+    const reverse = executePhase7LiveQuotedMixedTradePlan(world, context, {
+      ...input, residualIntents: [...input.residualIntents].reverse(),
+      opportunityQuotes: [...routes].reverse(),
+    }, state);
+    expect(reverse.transactions).toEqual(settled.transactions);
+    expect(reverse.committedLots).toEqual(settled.committedLots);
+    expect(reverse.phase8MainIntents).toEqual(settled.phase8MainIntents);
     expect(world).toEqual(before);
     expect(input).toEqual(inputBefore);
   });
