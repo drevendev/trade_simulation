@@ -109,6 +109,47 @@ function observableDebits(
   if (!Number.isFinite(total)) throw new Error(label + " observed debit total not finite");
   return total;
 }
+export type Phase7ConcreteIntentBudgetKind = "seller intent" | "buyer intent" | "buyer intent spend";
+
+/**
+ * A concrete emitted lot crossed an exact opening intent envelope. The
+ * owning planner may use the offending ranked plan to recompute its ceiling
+ * before reservation; this error is never authorization to clip a strict lot.
+ * Malformed input and unrelated numeric failures remain ordinary errors.
+ */
+export class Phase7ConcreteIntentBudgetError extends Error {
+  readonly tradePlanId: string;
+  readonly intentId: MarketIntentId;
+  readonly budgetKind: Phase7ConcreteIntentBudgetKind;
+
+  constructor(tradePlanId: string, intentId: MarketIntentId, budgetKind: Phase7ConcreteIntentBudgetKind) {
+    super("Phase-7 concrete " + budgetKind + " exceeds exact opening budget");
+    this.name = "Phase7ConcreteIntentBudgetError";
+    this.tradePlanId = tradePlanId;
+    this.intentId = intentId;
+    this.budgetKind = budgetKind;
+  }
+}
+
+function recordConcreteIntentDebit(
+  opening: ReadonlyMap<MarketIntentId, number>,
+  allocated: Map<MarketIntentId, ExactStockAmount>,
+  tradePlanId: string,
+  intentId: MarketIntentId,
+  amount: number,
+  budgetKind: Phase7ConcreteIntentBudgetKind,
+): void {
+  const authorized = opening.get(intentId);
+  if (authorized === undefined || !Number.isFinite(authorized) || authorized < 0) {
+    throw new Error("Phase-7 concrete " + budgetKind + " missing opening authority");
+  }
+  const total = exactAdd(allocated.get(intentId) ?? EXACT_ZERO, exactFromNumber(amount));
+  if (exactCompare(total, exactFromNumber(authorized)) > 0) {
+    throw new Phase7ConcreteIntentBudgetError(tradePlanId, intentId, budgetKind);
+  }
+  allocated.set(intentId, total);
+}
+
 /**
  * A per-intent Phase-8 residual is a separate accounting identity from the
  * shared physical owner. Opposite rounding errors can cancel at the owner,
@@ -547,9 +588,9 @@ function matchActorIntents(
       if (!Number.isFinite(payment) || (quote > 0 && payment === 0)) {
         throw new Error("Phase-7 concrete buyer payment lost numeric precision");
       }
-      allocatedSeller.set(se.id, exactAdd(allocatedSeller.get(se.id) ?? EXACT_ZERO, exactFromNumber(amount)));
-      allocatedBuyer.set(be.id, exactAdd(allocatedBuyer.get(be.id) ?? EXACT_ZERO, exactFromNumber(amount)));
-      allocatedSpend.set(be.id, exactAdd(allocatedSpend.get(be.id) ?? EXACT_ZERO, exactFromNumber(payment)));
+      recordConcreteIntentDebit(originalSeller, allocatedSeller, c.tradePlanId, se.id, amount, "seller intent");
+      recordConcreteIntentDebit(originalBuyer, allocatedBuyer, c.tradePlanId, be.id, amount, "buyer intent");
+      recordConcreteIntentDebit(originalSpend, allocatedSpend, c.tradePlanId, be.id, payment, "buyer intent spend");
       sLeft -= amount; bLeft -= amount;
     }
     const totalLots = planned.reduce((acc, lot) => acc + lot.quantity, 0);
