@@ -193,6 +193,76 @@ describe("M5 Phase-7 prepared deterministic trade plan (#673)", () => {
     }, input, () => { throw new Error("unexpected quotation"); })).toThrow("exceeds exact opening budget");
   });
 
+  it("replays a consumed shared-intent prefix exactly once when a later route needs sizing", () => {
+    const original = fixture();
+    const prefix = { ...opportunity("plan:prefix", wood, 40),
+      exportableQuantity: 1, residualImportDemandQuantity: 1 };
+    const secondLink = { ...link, linkId: "tl:999999" as TransportLinkId };
+    const later = { ...opportunity("plan:later", wood, 20), linkId: secondLink.linkId,
+      exportableQuantity: 1, residualImportDemandQuantity: 1 };
+    const sharedSeller = { ...seller("zz-shared", wood), residualQuantity: 1 };
+    const sharedBuyer = { ...buyer("zz-shared", wood),
+      residualQuantity: 1, remainingBuyerSpend: 2 };
+    const sellers = [0.03, 0.09, 0.88].map((q, i) => ({
+      ...seller("fractional-" + i, wood), residualQuantity: q,
+    }));
+    const buyers = [0.03, 0.74, 0.23].map((q, i) => ({
+      ...buyer("fractional-" + i, wood), residualQuantity: q, remainingBuyerSpend: q * 2,
+    }));
+    const twoRoutes = { regions: base.regions,
+      transportLinks: new Map([[link.linkId, link], [secondLink.linkId, secondLink]]) };
+    const input: Phase7PreparedTradePlanInput = {
+      ...original, opportunities: [later, prefix],
+      infrastructureFactors: new Map([[link.linkId, 1], [secondLink.linkId, 1]]),
+      eligibleDirectedLinkIdsAtPhase1: new Set([link.linkId, secondLink.linkId]),
+      actorsByTradePlanId: new Map([
+        [prefix.planId, { sellers: [sharedSeller], buyers: [sharedBuyer] }],
+        [later.planId, { sellers: [...sellers, sharedSeller], buyers: [...buyers, sharedBuyer] }],
+      ]),
+      actorBudgets: {
+        sellerExportableByEndpoint: new Map([...sellers, sharedSeller]
+          .map(s => [phase7SellerEndpointKey(s.intent), 100])),
+        buyerCashByActorCurrency: new Map([...buyers, sharedBuyer]
+          .map(b => [phase7BuyerActorCashKey(b.intent.actor, currency), 100])),
+      },
+    };
+    const before = structuredClone(input);
+    const beforeWorld = structuredClone(twoRoutes);
+    expect(() => preparePhase7TradePlan(twoRoutes, config, input))
+      .toThrow("exceeds exact opening budget");
+    const inspected: number[][] = [];
+    const result = preparePhase7TradePlanForQuotation(twoRoutes, config, input, prepared => {
+      const quantities = prepared.actorMatches.lots.map(lot => lot.quantity);
+      inspected.push(quantities);
+      return quantities;
+    });
+    expect([...result.concreteQuantityCeilings]).toEqual([[later.planId, 0.9999999999999999]]);
+    expect(result.preparedPlan.rankedCandidates.map(c => c.tradePlanId))
+      .toEqual([prefix.planId, later.planId]);
+    expect(result.preparedPlan.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([[prefix.planId, 1], [later.planId, 0.9999999999999999]]);
+    const lots = result.preparedPlan.actorMatches.lots;
+    expect(lots.filter(l => l.tradePlanId === prefix.planId)
+      .map(l => [l.sellerIntentId, l.buyerIntentId, l.quantity]))
+      .toEqual([[sharedSeller.intent.id, sharedBuyer.intent.id, 1]]);
+    expect(lots.filter(l => l.tradePlanId === later.planId).map(l => l.quantity))
+      .toEqual([0.029999999999999995, 0.08999999999999998, 0.6499999999999999, 0.22999999999999998]);
+    expect(lots.filter(l => l.sellerIntentId === sharedSeller.intent.id)).toHaveLength(1);
+    expect(lots.filter(l => l.buyerIntentId === sharedBuyer.intent.id)).toHaveLength(1);
+    expect(inspected).toEqual([result.preflightResult]);
+    expect(preparePhase7TradePlan(twoRoutes, config, {
+      ...input, concreteQuantityCeilings: result.concreteQuantityCeilings,
+    })).toEqual(result.preparedPlan);
+    const reversed = { ...input, opportunities: [...input.opportunities].reverse(),
+      actorsByTradePlanId: new Map([...input.actorsByTradePlanId].reverse().map(([id, actors]) =>
+        [id, { sellers: [...actors.sellers].reverse(), buyers: [...actors.buyers].reverse() }] as const)),
+    };
+    expect(preparePhase7TradePlanForQuotation(twoRoutes, config, reversed,
+      prepared => prepared.actorMatches.lots.map(lot => lot.quantity))).toEqual(result);
+    expect(input).toEqual(before);
+    expect(twoRoutes).toEqual(beforeWorld);
+  });
+
   it("fails closed if a regional reservation has no real actor cash or seller stock", () => {
     const input = fixture();
     const first = input.actorsByTradePlanId.get("plan:high")!;
