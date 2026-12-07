@@ -1442,11 +1442,45 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
     expect(settled.world.cohorts.get(f.buyer.cohortId)!.wallet.get(f.destination.settlementCurrencyId))
       .toBe(30 - 12.375);
     expect(settled.world.states.get(f.state.stateId)!.publicInventory.get(GOOD)).toBe(0);
-    expect(settled.transactions.filter(tx => tx.type === "TRADE_GOODS_SALE")).toHaveLength(2);
-    expect(settled.transactions.filter(tx => tx.type === "CONSUMPTION_TAX")).toHaveLength(2);
+    // Reconcile the actual paid receipts, not only the number of shipments.
+    const currency = f.destination.settlementCurrencyId;
+    const treasury = { type: "STATE", stateId: f.state.stateId };
+    const payer = { type: "COHORT", cohortId: f.buyer.cohortId };
+    expect(new Set(settled.committedLots.map(lot => lot.shipmentId)))
+      .toEqual(new Set(settled.world.shipments!.keys()));
+    expect(settled.committedLots.map(lot => ({
+      seller: lot.sellerIntentId, buyer: lot.buyerIntentId,
+      quantity: lot.dispatchedQuantity, debit: lot.buyerTotalDebitDest,
+    })).sort((a, b) => a.quantity - b.quantity)).toEqual([
+      { seller: f.first.id, buyer: shared.id, quantity: 4, debit: 5.5 },
+      { seller: f.second.id, buyer: shared.id, quantity: 5, debit: 6.875 },
+    ]);
+    for (const [type, amounts] of [
+      ["TRADE_GOODS_SALE", [4, 5]],
+      ["TRANSPORT_FEE", [1, 1.25]],
+      ["CONSUMPTION_TAX", [0.5, 0.625]],
+    ] as const) {
+      const legs = settled.transactions.filter(tx => tx.type === type);
+      expect(legs.map(tx => tx.moneyAmount).sort((a, b) => a! - b!)).toEqual(amounts);
+      for (const tx of legs) {
+        expect(tx.source).toEqual(payer);
+        expect(tx.destination).toEqual(treasury);
+        expect(tx.currencyId).toBe(currency);
+        expect(tx.amount).toBe(tx.moneyAmount);
+      }
+    }
+    expect(settled.world.states.get(f.state.stateId)!.treasury.get(currency))
+      .toBe((world.states.get(f.state.stateId)!.treasury.get(currency) ?? 0) + 12.375);
+    const residuals = new Map(settled.phase8MainIntents.map(intent => [intent.id, intent]));
+    expect(residuals.size).toBe(3);
+    expect(residuals.get(f.first.id)).toEqual({ ...f.first, desiredQuantity: 0 });
+    expect(residuals.get(f.second.id)).toEqual({ ...f.second, desiredQuantity: 0 });
+    expect(residuals.get(shared.id)).toEqual({ ...shared, desiredQuantity: 0, maxSpend: 3.625 });
     const replay = executePhase7LiveQuotedMixedTradePlan(world, context, reversed, state);
     expect(replay.transactions).toEqual(settled.transactions);
     expect(replay.world.shipments).toEqual(settled.world.shipments);
+    expect(replay.committedLots).toEqual(settled.committedLots);
+    expect(replay.phase8MainIntents).toEqual(settled.phase8MainIntents);
     expect(world).toEqual(before);
     expect(input).toEqual(inputBefore);
   });
