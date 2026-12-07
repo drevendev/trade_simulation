@@ -954,3 +954,74 @@ describe("M5 #673 multicycle world-level trade conservation golden", () => {
     expect(unstable.shipments?.size).toBe(2);
   });
 });
+
+
+describe("#1294 committed FX spend refusal atomicity", () => {
+  it.each(["FX-only", "mixed"] as const)(
+    "preserves opening owners on late MAIN spend refusal in %s execution",
+    (mode) => {
+      // The FX-only fixture has two distinct buyer intents and two real
+      // one-unit FX lots. The mixed fixture has one FX and one domestic lot.
+      const f = mode === "FX-only" ? sharedBuyerAndRouteFixture() : fixture();
+      const execute = mode === "FX-only"
+        ? executePreparedCrossCurrencyTradePlan
+        : executePreparedMixedCurrencyTradePlan;
+      const liveStocks = () => ({
+        regions: f.world.regions, states: f.world.states,
+        monetaryAuthorities: f.world.monetaryAuthorities, clans: f.world.clans,
+        cohorts: f.world.cohorts, productionUnits: f.world.productionUnits,
+        markets: f.world.markets, transportLinks: f.world.transportLinks,
+        shipments: f.world.shipments, pendingTransitions: f.world.pendingTransitions,
+      });
+      const opening = structuredClone(liveStocks());
+      const legalInput = structuredClone(f.input);
+      const legal = execute(f.world, f.input);
+      expect(legal.committedLots).toHaveLength(2);
+      expect(legal.unfilledLotOrdinals).toEqual([]);
+      expect(legal.world.shipments?.size).toBe(2);
+      expect(legal.transactions.filter(tx => tx.type === "SHIPMENT_DISPATCH"))
+        .toHaveLength(2);
+      const fxLegCount = mode === "FX-only" ? 2 : 1;
+      expect(legal.transactions.filter(tx => tx.type === "FX_INPUT"))
+        .toHaveLength(fxLegCount);
+      expect(legal.transactions.filter(tx => tx.type === "FX_OUTPUT"))
+        .toHaveLength(fxLegCount);
+      // Select a real FX receipt (the second in the FX-only fixture).
+      const fxReceipts = legal.committedLots.filter(
+        lot => lot.shipmentId.startsWith("sh:m5fx:"),
+      );
+      expect(fxReceipts).toHaveLength(fxLegCount);
+      const receipt = fxReceipts[fxReceipts.length - 1]!;
+      const debit = receipt.buyerTotalDebitDest;
+      expect(Number.isFinite(debit)).toBe(true);
+      expect(debit).toBeGreaterThan(0);
+      const authorized = f.input.phase8MainIntents.find(
+        intent => intent.id === receipt.buyerIntentId,
+      )!;
+      expect(authorized.side).toBe("BUY");
+      expect(authorized.maxSpend!).toBeGreaterThan(debit);
+      expect(legal.phase8MainIntents.find(i => i.id === authorized.id)?.maxSpend)
+        .toBeCloseTo(authorized.maxSpend! - debit, 8);
+      expect(liveStocks()).toEqual(opening);
+      expect(f.input).toEqual(legalInput);
+
+      for (const reverse of [false, true]) {
+        // Keep the prepared plan, quotes, reservations, and physical wallet
+        // legal; only narrow the distinct Phase-8 MAIN spend authorization.
+        const intents = f.input.phase8MainIntents.map(intent =>
+          intent.id === authorized.id ? { ...intent, maxSpend: debit / 2 } : intent,
+        );
+        if (reverse) intents.reverse();
+        const refusedInput = { ...f.input, phase8MainIntents: intents };
+        const before = structuredClone(refusedInput);
+        expect(() => execute(f.world, refusedInput)).toThrow(
+          /Phase-7 committed residual buyer destination-currency spend exceeds remaining intent budget/,
+        );
+        expect(liveStocks()).toEqual(opening);
+        expect(refusedInput).toEqual(before);
+        expect(f.input).toEqual(legalInput);
+        expect(execute(f.world, f.input)).toEqual(legal);
+      }
+    },
+  );
+});
