@@ -9,6 +9,8 @@
  * only after atomic Phase-7 dispatch commits the same lots.
  */
 import type { CurrencyId } from "../domain/id";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount } from "../domain/exactStockAmount";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
 import type { Phase7AggregateReservation } from "./phase7AggregateReservation";
@@ -107,23 +109,77 @@ function observableDebits(
   if (!Number.isFinite(total)) throw new Error(label + " observed debit total not finite");
   return total;
 }
+export type Phase7ConcreteIntentBudgetKind = "seller intent" | "buyer intent" | "buyer intent spend";
+
+/**
+ * A concrete emitted lot crossed an exact opening intent envelope. The
+ * owning planner may use the offending ranked plan to recompute its ceiling
+ * before reservation; this error is never authorization to clip a strict lot.
+ * Malformed input and unrelated numeric failures remain ordinary errors.
+ */
+export class Phase7ConcreteIntentBudgetError extends Error {
+  readonly tradePlanId: string;
+  readonly intentId: MarketIntentId;
+  readonly budgetKind: Phase7ConcreteIntentBudgetKind;
+
+  constructor(tradePlanId: string, intentId: MarketIntentId, budgetKind: Phase7ConcreteIntentBudgetKind) {
+    super("Phase-7 concrete " + budgetKind + " exceeds exact opening budget");
+    this.name = "Phase7ConcreteIntentBudgetError";
+    this.tradePlanId = tradePlanId;
+    this.intentId = intentId;
+    this.budgetKind = budgetKind;
+  }
+}
+
+function recordConcreteIntentDebit(
+  opening: ReadonlyMap<MarketIntentId, number>,
+  allocated: Map<MarketIntentId, ExactStockAmount>,
+  tradePlanId: string,
+  intentId: MarketIntentId,
+  amount: number,
+  budgetKind: Phase7ConcreteIntentBudgetKind,
+): void {
+  const authorized = opening.get(intentId);
+  if (authorized === undefined || !Number.isFinite(authorized) || authorized < 0) {
+    throw new Error("Phase-7 concrete " + budgetKind + " missing opening authority");
+  }
+  const total = exactAdd(allocated.get(intentId) ?? EXACT_ZERO, exactFromNumber(amount));
+  if (exactCompare(total, exactFromNumber(authorized)) > 0) {
+    throw new Phase7ConcreteIntentBudgetError(tradePlanId, intentId, budgetKind);
+  }
+  allocated.set(intentId, total);
+}
+
 /**
  * A per-intent Phase-8 residual is a separate accounting identity from the
  * shared physical owner. Opposite rounding errors can cancel at the owner,
- * so reconcile each original intent balance against ALL accepted fills.
+ * so reconcile each original intent balance against ALL emitted lot debits.
  */
 function reconcileIntentDebits(
   initial: ReadonlyMap<MarketIntentId, number>,
   remaining: ReadonlyMap<MarketIntentId, number>,
-  allocated: ReadonlyMap<MarketIntentId, number>,
+  allocated: ReadonlyMap<MarketIntentId, ExactStockAmount>,
   epsilon: number,
   label: string,
 ): void {
-  for (const [id, requested] of allocated) {
+  const tolerance = exactFromNumber(epsilon);
+  const lower = exactNegate(tolerance);
+  for (const id of new Set([...remaining.keys(), ...allocated.keys()])) {
+    const requested = allocated.get(id) ?? EXACT_ZERO;
     const before = initial.get(id);
     const after = remaining.get(id);
-    if (before === undefined || after === undefined || !Number.isFinite(requested) ||
-        !Number.isFinite(before - after) || Math.abs((before - after) - requested) > epsilon) {
+    if (before === undefined || after === undefined || !Number.isFinite(before) ||
+        !Number.isFinite(after)) {
+      throw new Error("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
+    }
+    // A reconciliation tolerance does not grant extra intent authorization.
+    if (exactCompare(requested, exactFromNumber(before)) > 0) {
+      throw new Error("Phase-7 concrete " + label + " exceeds exact opening budget");
+    }
+    // Compare emitted lot debits, not provisional proportional fills.
+    const observed = exactSubtract(exactFromNumber(before), exactFromNumber(after));
+    const error = exactSubtract(observed, requested);
+    if (exactCompare(error, tolerance) > 0 || exactCompare(error, lower) < 0) {
       throw new Error("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
     }
   }
@@ -164,6 +220,52 @@ interface Cap {
 }
 interface Fill extends Cap {
   fill: number;
+}
+
+/** Build the same deterministic concrete lots for diagnostic and strict paths. */
+function concreteLots(
+  tradePlanId: string, sellerFills: readonly Fill[], buyerFills: readonly Fill[],
+): Phase7ActorMatchLot[] {
+  const planned: Phase7ActorMatchLot[] = [];
+  let s = 0, b = 0;
+  let sLeft = sellerFills[0]?.fill ?? 0, bLeft = buyerFills[0]?.fill ?? 0;
+  while (s < sellerFills.length && b < buyerFills.length) {
+    if (sLeft === 0) { s++; sLeft = sellerFills[s]?.fill ?? 0; continue; }
+    if (bLeft === 0) { b++; bLeft = buyerFills[b]?.fill ?? 0; continue; }
+    const amount = Math.min(sLeft, bLeft);
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Phase-7 invalid matched lot");
+    const se = sellerFills[s]!.evidence.intent, be = buyerFills[b]!.evidence.intent;
+    planned.push({
+      tradePlanId: tradePlanId, sellerIntentId: se.id, buyerIntentId: be.id,
+      seller: se.actor, buyer: be.actor,
+      sellerInventoryBucket: bucket(se), buyerInventoryBucket: bucket(be), quantity: amount,
+    });
+    sLeft -= amount; bLeft -= amount;
+  }
+  return planned;
+}
+
+function recordConcreteLots(
+  planned: readonly Phase7ActorMatchLot[], quote: number,
+  originalSeller: ReadonlyMap<MarketIntentId, number>,
+  originalBuyer: ReadonlyMap<MarketIntentId, number>,
+  originalSpend: ReadonlyMap<MarketIntentId, number>,
+  allocatedSeller: Map<MarketIntentId, ExactStockAmount>,
+  allocatedBuyer: Map<MarketIntentId, ExactStockAmount>,
+  allocatedSpend: Map<MarketIntentId, ExactStockAmount>,
+): void {
+  for (const lot of planned) {
+    const payment = lot.quantity * quote;
+    if (!Number.isFinite(payment) || (quote > 0 && payment === 0)) {
+      throw new Error("Phase-7 concrete buyer payment lost numeric precision");
+    }
+    recordConcreteIntentDebit(originalSeller, allocatedSeller, lot.tradePlanId,
+      lot.sellerIntentId, lot.quantity, "seller intent");
+    recordConcreteIntentDebit(originalBuyer, allocatedBuyer, lot.tradePlanId,
+      lot.buyerIntentId, lot.quantity, "buyer intent");
+    recordConcreteIntentDebit(originalSpend, allocatedSpend, lot.tradePlanId,
+      lot.buyerIntentId, payment, "buyer intent spend");
+  }
 }
 
 /** Proportional, capacity bounded, stable-key residual correction. */
@@ -347,9 +449,9 @@ function matchActorIntents(
   const originalSeller = new Map(sellerRemain);
   const originalBuyer = new Map(buyerRemain);
   const originalSpend = new Map(buyerSpend);
-  const allocatedSeller = new Map<MarketIntentId, number>();
-  const allocatedBuyer = new Map<MarketIntentId, number>();
-  const allocatedSpend = new Map<MarketIntentId, number>();
+  const allocatedSeller = new Map<MarketIntentId, ExactStockAmount>();
+  const allocatedBuyer = new Map<MarketIntentId, ExactStockAmount>();
+  const allocatedSpend = new Map<MarketIntentId, ExactStockAmount>();
   const lots: Phase7ActorMatchLot[] = [];
   const ranked = rankWithEpsilonTies(requests.map((r) => r.candidate), scoreEpsilon);
   let totalReservedQuantity = 0;
@@ -454,6 +556,23 @@ function matchActorIntents(
           paidByWallet.set(key, total);
         }
         if (fits) {
+          // The provisional proportional fills can fit while their concrete
+          // bilateral decomposition exceeds an exact opening intent budget.
+          // Trial only the current candidate on detached cumulative maps;
+          // earlier ranked allocations and the regional cursor are unchanged.
+          // Retry only this typed refusal, before recording any regional debit.
+          try {
+            recordConcreteLots(concreteLots(c.tradePlanId, proposedSellers, fills),
+              quote, originalSeller, originalBuyer, originalSpend,
+              new Map(allocatedSeller), new Map(allocatedBuyer), new Map(allocatedSpend));
+          } catch (error) {
+            if (!(error instanceof Phase7ConcreteIntentBudgetError)) throw error;
+            quantity *= 1 - Number.EPSILON;
+            // Do not turn an exact authorization failure into a silent no-fill.
+            if (quantity <= quantityEpsilon || quantity < minimumPreviewShipment ||
+                attempt === 7) throw error;
+            continue;
+          }
           sellerFills = proposedSellers;
           buyerFills = fills;
           break;
@@ -514,36 +633,14 @@ function matchActorIntents(
       throw new Error("Phase-7 observable actor debits cannot reconcile aggregate reservation");
     }
 
-    const planned: Phase7ActorMatchLot[] = [];
-    let s = 0, b = 0;
-    let sLeft = sellerFills[0]?.fill ?? 0, bLeft = buyerFills[0]?.fill ?? 0;
-    while (s < sellerFills.length && b < buyerFills.length) {
-      if (sLeft === 0) { s++; sLeft = sellerFills[s]?.fill ?? 0; continue; }
-      if (bLeft === 0) { b++; bLeft = buyerFills[b]?.fill ?? 0; continue; }
-      const amount = Math.min(sLeft, bLeft);
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error("Phase-7 invalid matched lot");
-      const se = sellerFills[s]!.evidence.intent, be = buyerFills[b]!.evidence.intent;
-      planned.push({
-        tradePlanId: c.tradePlanId, sellerIntentId: se.id, buyerIntentId: be.id,
-        seller: se.actor, buyer: be.actor,
-        sellerInventoryBucket: bucket(se), buyerInventoryBucket: bucket(be), quantity: amount,
-      });
-      sLeft -= amount; bLeft -= amount;
-    }
+    const planned = concreteLots(c.tradePlanId, sellerFills, buyerFills);
+    recordConcreteLots(planned, quote, originalSeller, originalBuyer, originalSpend,
+      allocatedSeller, allocatedBuyer, allocatedSpend);
     const totalLots = planned.reduce((acc, lot) => acc + lot.quantity, 0);
     if (!Number.isFinite(totalLots) || Math.abs(totalLots - quantity) > quantityEpsilon) {
       throw new Error("Phase-7 concrete lots cannot reconcile accepted reservation");
     }
     lots.push(...planned);
-    for (const s of sellerFills) {
-      const id = s.evidence.intent.id;
-      allocatedSeller.set(id, (allocatedSeller.get(id) ?? 0) + s.fill);
-    }
-    for (const b of buyerFills) {
-      const id = b.evidence.intent.id;
-      allocatedBuyer.set(id, (allocatedBuyer.get(id) ?? 0) + b.fill);
-      allocatedSpend.set(id, (allocatedSpend.get(id) ?? 0) + b.fill * quote);
-    }
     for (const [k, v] of nextSeller) sellerRemain.set(k, v);
     for (const [k, v] of nextBuyer) buyerRemain.set(k, v);
     for (const [k, v] of nextSpend) buyerSpend.set(k, v);
