@@ -72,6 +72,53 @@ const match = (requests: readonly Phase7ActorMatchRequest[], b: Phase7ActorMatch
   matchPhase7ActorIntents(requests, b, 1e-9, 1e-9, 1e-9);
 
 describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
+
+  for (const side of ["stock", "wallet"] as const) {
+    it("refuses exact physical " + side + " overcommit in concrete lots despite balanced shares", () => {
+      const first = [0.03, 0.09, 0.88];
+      const second = [0.03, 0.74, 0.23];
+      const sellers = (side === "stock" ? second : first).map((q, i) => seller("s" + i, q));
+      const buyers = (side === "stock" ? first : second).map((q, i) => buyer("b" + i, q));
+      const physical = budgets(sellers, buyers);
+      const cash = new Map(buyers.map(b =>
+        [phase7BuyerActorCashKey(b.intent.actor, currency), b.residualQuantity] as const));
+      const expected = side === "stock" ? "seller endpoint" : "buyer wallet";
+      for (const reverse of [false, true]) {
+        const input = request("a", 1,
+          reverse ? [...sellers].reverse() : sellers,
+          reverse ? [...buyers].reverse() : buyers);
+        const b: Phase7ActorMatchBudgets = {
+          sellerExportableByEndpoint: new Map(reverse
+            ? [...physical.sellerExportableByEndpoint].reverse() : physical.sellerExportableByEndpoint),
+          buyerCashByActorCurrency: new Map(reverse ? [...cash].reverse() : cash),
+        };
+        const before = structuredClone({ input, b });
+        expect(() => match([input], b)).toThrow("Phase-7 concrete " + expected + " exceeds exact opening budget");
+        expect({ input, b }).toEqual(before);
+      }
+    });
+  }
+
+  it("accepts exactly representable concrete lots with independent physical owners", () => {
+    const sellers = [seller("s0", 0.25), seller("s1", 0.75)];
+    const buyers = [buyer("b0", 0.5), buyer("b1", 0.5)];
+    const b = {
+      sellerExportableByEndpoint: budgets(sellers, buyers).sellerExportableByEndpoint,
+      buyerCashByActorCurrency: new Map(buyers.map(x =>
+        [phase7BuyerActorCashKey(x.intent.actor, currency), x.residualQuantity] as const)),
+    };
+    const before = structuredClone(b);
+    const out = match([request("a", 1, sellers, buyers)], b);
+    expect(out.lots.map(lot => [lot.sellerIntentId, lot.buyerIntentId, lot.quantity])).toEqual([
+      ["mi:s0", "mi:b0", 0.25], ["mi:s1", "mi:b0", 0.25], ["mi:s1", "mi:b1", 0.5],
+    ]);
+    for (const remaining of [out.remainingSellerByEndpoint, out.remainingBuyerCashByActorCurrency]) {
+      expect([...remaining.values()]).toEqual([0, 0]);
+    }
+    expect(match([request("a", 1, [...sellers].reverse(), [...buyers].reverse())], b)).toEqual(out);
+    expect(b).toEqual(before);
+  });
+
   it("proportionally splits both sides, emits O(S+B) stable matched lots and preserves ownership/buckets", () => {
     const sa = seller("sa", 6), sb = seller("sb", 4);
     const ba = buyer("ba", 2.5), bb = buyer("bb", 7.5);
