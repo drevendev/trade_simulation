@@ -140,6 +140,33 @@ function outsideDebitTolerance(
   return exactCompare(error, epsilon) > 0 || exactCompare(error, exactNegate(epsilon)) < 0;
 }
 
+/** Accumulate concrete lot debits, rather than provisional proportional fills. */
+function recordConcreteOwnerDebit(
+  totals: Map<string, ExactStockAmount>, key: string, value: number,
+): void {
+  totals.set(key, exactAdd(totals.get(key) ?? EXACT_ZERO, exactFromNumber(value)));
+}
+
+/** A reconciliation tolerance never authorizes borrowing from another owner. */
+function reconcileConcreteOwnerDebits(
+  opening: ReadonlyMap<string, number>,
+  closing: ReadonlyMap<string, number>,
+  committed: ReadonlyMap<string, ExactStockAmount>,
+  epsilon: number,
+  label: string,
+): void {
+  for (const [key, debit] of committed) {
+    const before = exactFromNumber(mustHave(opening, key, label));
+    const after = exactFromNumber(mustHave(closing, key, label));
+    if (exactCompare(debit, before) > 0) {
+      throw new Error("Phase-7 concrete " + label + " exceeds exact opening budget");
+    }
+    if (outsideDebitTolerance(exactSubtract(before, after), debit, epsilon)) {
+      throw new Error("Phase-7 concrete " + label + " cannot reconcile owner residual");
+    }
+  }
+}
+
 /**
  * A per-intent Phase-8 residual is a separate accounting identity from the
  * shared physical owner. Opposite rounding errors can cancel at the owner,
@@ -383,6 +410,8 @@ function matchActorIntents(
   const allocatedSeller = new Map<MarketIntentId, number>();
   const allocatedBuyer = new Map<MarketIntentId, number>();
   const allocatedSpend = new Map<MarketIntentId, number>();
+  const concreteEndpointDebits = new Map<string, ExactStockAmount>();
+  const concreteWalletDebits = new Map<string, ExactStockAmount>();
   const lots: Phase7ActorMatchLot[] = [];
   const ranked = rankWithEpsilonTies(requests.map((r) => r.candidate), scoreEpsilon);
   let totalReservedQuantity = 0;
@@ -563,6 +592,13 @@ function matchActorIntents(
         seller: se.actor, buyer: be.actor,
         sellerInventoryBucket: bucket(se), buyerInventoryBucket: bucket(be), quantity: amount,
       });
+      const lotPayment = amount * quote;
+      if (!Number.isFinite(lotPayment) || (quote > 0 && lotPayment === 0)) {
+        throw new Error("Phase-7 concrete buyer payment lost numeric precision");
+      }
+      recordConcreteOwnerDebit(concreteEndpointDebits, phase7SellerEndpointKey(se), amount);
+      recordConcreteOwnerDebit(concreteWalletDebits,
+        phase7BuyerActorCashKey(be.actor, c.destinationCurrencyId), lotPayment);
       sLeft -= amount; bLeft -= amount;
     }
     const totalLots = planned.reduce((acc, lot) => acc + lot.quantity, 0);
@@ -605,6 +641,10 @@ function matchActorIntents(
   reconcileIntentDebits(originalSeller, sellerRemain, allocatedSeller, quantityEpsilon, "seller intent");
   reconcileIntentDebits(originalBuyer, buyerRemain, allocatedBuyer, quantityEpsilon, "buyer intent");
   reconcileIntentDebits(originalSpend, buyerSpend, allocatedSpend, moneyEpsilon, "buyer intent spend");
+  reconcileConcreteOwnerDebits(budgets.sellerExportableByEndpoint, endpoint,
+    concreteEndpointDebits, quantityEpsilon, "seller endpoint");
+  reconcileConcreteOwnerDebits(budgets.buyerCashByActorCurrency, actorCash,
+    concreteWalletDebits, moneyEpsilon, "buyer wallet");
   return {
     lots,
     remainingSellerByIntent: sellerRemain,
