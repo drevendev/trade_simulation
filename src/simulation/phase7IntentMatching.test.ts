@@ -1,5 +1,6 @@
 /** M5 #670: pure actor-level Phase-7 intent matching and residual ledgers. */
 import { describe, expect, it } from "vitest";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract } from "../domain/exactStockAmount";
 import type { CohortId, CurrencyId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
 import type { Phase7EligibleTradeCandidate } from "./tradeCandidateSelection";
@@ -93,6 +94,97 @@ describe("M5 #1300 concrete lot intent authorization", () => {
         expect({ input, balances }).toEqual(before);
       }
     });
+  }
+
+
+  // An upstream owner can reduce the ceiling BEFORE reservation. Keep the
+  // strict saturated refusals above: this is not permission to clip them.
+  // The chosen ceiling is four adjacent binary64 steps below 1. Its four
+  // lots have no unobservable dust payment at these three quote prices.
+  for (const quote of [0.089, 0.3, 1]) {
+    for (const swap of [false, true]) {
+      it(`accepts an externally sized fractional reservation at quote ${quote}, swapped=${swap}`, () => {
+        const first = [0.03, 0.09, 0.88];
+        const second = [0.03, 0.74, 0.23];
+        const sellers = (swap ? second : first).map((q, i) => seller("s" + i, q));
+        const buyers = (swap ? first : second).map((q, i) => {
+          const b = buyer("b" + i, q);
+          return { ...b, intent: { ...b.intent, maxSpend: q * quote },
+            remainingBuyerSpend: q * quote };
+        });
+        const balances = budgets(sellers, buyers, 100, 100);
+        const sized = (quantity: number) => {
+          const base = request("a", quantity, sellers, buyers);
+          return { ...base, landedGrossUnitCostDest: quote,
+            reservation: { ...base.reservation, buyerCashReservedDest: quantity * quote } };
+        };
+        const saturated = sized(1);
+        expect(() => match([saturated], balances))
+          .toThrow(/exceeds exact opening budget/);
+
+        const quantity = 0.9999999999999996;
+        const input = sized(quantity);
+        const before = structuredClone({ input, balances });
+        const out = match([input], balances);
+        expect(out.lots.map(lot => lot.quantity)).toEqual([
+          0.029999999999999985, 0.08999999999999996,
+          0.6499999999999997, 0.22999999999999987,
+        ]);
+        expect(match([{ ...input, sellers: [...sellers].reverse(),
+          buyers: [...buyers].reverse() }], balances)).toEqual(out);
+
+        const exactSum = (values: readonly number[]) =>
+          values.reduce((total, value) => exactAdd(total, exactFromNumber(value)), EXACT_ZERO);
+        const tolerance = exactFromNumber(1e-9);
+        // Verify the emitted lots, not the provisional proportional shares.
+        // Also check each positive debit progresses both the receipt-order
+        // remaining Number balance and cumulative Number accumulator.
+        const assertDebits = (opening: number, debits: readonly number[], closing: number) => {
+          expect(debits.length).toBeGreaterThan(0);
+          const total = exactSum(debits);
+          expect(exactCompare(total, exactFromNumber(opening))).toBeLessThanOrEqual(0);
+          let remaining = opening;
+          let accumulated = 0;
+          for (const debit of debits) {
+            expect(debit).toBeGreaterThan(0);
+            expect(debit).toBeLessThanOrEqual(remaining);
+            const next = remaining - debit;
+            const sum = accumulated + debit;
+            expect(next).toBeLessThan(remaining);
+            expect(sum).toBeGreaterThan(accumulated);
+            expect(Math.abs((remaining - next) - debit)).toBeLessThanOrEqual(1e-9);
+            expect(Math.abs((sum - accumulated) - debit)).toBeLessThanOrEqual(1e-9);
+            expect(Math.abs((opening - next) - sum)).toBeLessThanOrEqual(1e-9);
+            remaining = next;
+            accumulated = sum;
+          }
+          const error = exactSubtract(
+            exactSubtract(exactFromNumber(opening), exactFromNumber(closing)), total,
+          );
+          expect(exactCompare(error, tolerance)).toBeLessThanOrEqual(0);
+          expect(exactCompare(error, exactNegate(tolerance))).toBeGreaterThanOrEqual(0);
+        };
+        assertDebits(quantity, out.lots.map(lot => lot.quantity), 0);
+        assertDebits(quantity * quote, out.lots.map(lot => lot.quantity * quote), 0);
+        for (const s of sellers) {
+          const amounts = out.lots.filter(lot => lot.sellerIntentId === s.intent.id)
+            .map(lot => lot.quantity);
+          assertDebits(s.residualQuantity, amounts, out.remainingSellerByIntent.get(s.intent.id)!);
+          const key = phase7SellerEndpointKey(s.intent);
+          assertDebits(100, amounts, out.remainingSellerByEndpoint.get(key)!);
+        }
+        for (const b of buyers) {
+          const amounts = out.lots.filter(lot => lot.buyerIntentId === b.intent.id)
+            .map(lot => lot.quantity);
+          const payments = amounts.map(q => q * quote);
+          assertDebits(b.residualQuantity, amounts, out.remainingBuyerByIntent.get(b.intent.id)!);
+          assertDebits(b.remainingBuyerSpend, payments, out.remainingBuyerSpendByIntent.get(b.intent.id)!);
+          const key = phase7BuyerActorCashKey(b.intent.actor, currency);
+          assertDebits(100, payments, out.remainingBuyerCashByActorCurrency.get(key)!);
+        }
+        expect({ input, balances }).toEqual(before);
+      });
+    }
   }
 
   it("accepts exact split lots and reconciles each quantity and spend residual", () => {
