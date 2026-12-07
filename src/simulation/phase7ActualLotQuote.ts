@@ -13,7 +13,8 @@ import { phase7BuyerActorCashKey, type Phase7ActorMatchLot } from "./phase7Inten
 import { phase7ConsumptionTaxKey, buildPhase7LiveWorldPlanInput,
   type Phase7LivePricingContext, type Phase7LiveWorldPlanInput } from "./phase7LiveWorldPlan";
 import { phase7FxOutputKey } from "./phase7AggregateReservation";
-import { preparePhase7TradePlan, type Phase7PreparedTradePlan } from "./phase7TradePlan";
+import { preparePhase7TradePlanForQuotation, Phase7UnobservableQuotedDebitError,
+  type Phase7PreparedTradePlan, type Phase7PreparedTradePlanInput } from "./phase7TradePlan";
 import { quoteTransportFee } from "./transportFeeQuote";
 import { quoteFx, resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
 import type { WorldState } from "./worldState";
@@ -41,6 +42,7 @@ export interface Phase7ActualLotQuote {
 export interface Phase7ActualLotQuoteResult {
   readonly preparedPlan: Phase7PreparedTradePlan;
   readonly quotes: readonly Phase7ActualLotQuote[];
+  readonly concreteQuantityCeilings: ReadonlyMap<string, number>;
 }
 
 function finiteNonnegative(value: number, name: string): number {
@@ -57,13 +59,15 @@ function positive(value: number, name: string): number {
 }
 
 /** Preserve the fixed absolute money tolerance when staging multiple lots. */
-function consume(balance: number, debit: number, tolerance: number, label: string): number {
+function consume(balance: number, debit: number, tolerance: number, label: string,
+  tradePlanId: string): number {
   finiteNonnegative(balance, label + " balance");
   finiteNonnegative(debit, label + " debit");
   if (debit > balance) throw new Error("Phase-7 actual lot " + label + " budget exceeded");
   if (debit === 0) return balance;
   const next = balance - debit;
-  if (next === balance || next < 0 || !Number.isFinite(next) ||
+  if (next === balance) throw new Phase7UnobservableQuotedDebitError(tradePlanId, label);
+  if (next < 0 || !Number.isFinite(next) ||
       Math.abs((balance - next) - debit) > tolerance) {
     throw new Error("Phase-7 actual lot " + label + " lost numeric precision");
   }
@@ -79,6 +83,7 @@ function consumeCumulatively<K extends string>(
   debit: number,
   tolerance: number,
   label: string,
+  tradePlanId: string,
 ): void {
   const start = opening.get(key);
   const before = remaining.get(key);
@@ -86,7 +91,7 @@ function consumeCumulatively<K extends string>(
     throw new Error("Phase-7 actual lot missing " + label + " authority");
   }
   finiteNonnegative(start, label + " opening balance");
-  const after = consume(before, debit, tolerance, label);
+  const after = consume(before, debit, tolerance, label, tradePlanId);
   const previous = quotedDebits.get(key) ?? 0;
   const total = previous + debit;
   if (!Number.isFinite(total) || (debit > 0 && total === previous) ||
@@ -115,7 +120,19 @@ export function quotePhase7ActualMatchedLots(
   input: Phase7LiveWorldPlanInput,
 ): Phase7ActualLotQuoteResult {
   const built = buildPhase7LiveWorldPlanInput(world, context, input);
-  const preparedPlan = preparePhase7TradePlan(world, world.simulationConfig, built);
+  const { preparedPlan, preflightResult, concreteQuantityCeilings } =
+    preparePhase7TradePlanForQuotation(world, world.simulationConfig, built,
+      candidate => quotePreparedPhase7Lots(world, context, input, built, candidate));
+  return { preparedPlan, quotes: preflightResult, concreteQuantityCeilings };
+}
+
+function quotePreparedPhase7Lots(
+  world: WorldState,
+  context: Phase7LivePricingContext,
+  input: Phase7LiveWorldPlanInput,
+  built: Phase7PreparedTradePlanInput,
+  preparedPlan: Phase7PreparedTradePlan,
+): readonly Phase7ActualLotQuote[] {
   const byPlan = new Map(built.opportunities.map(q => [q.planId, q]));
   const walletRemaining = new Map(built.actorBudgets.buyerCashByActorCurrency);
   const spendRemaining = new Map(input.residualIntents
@@ -204,7 +221,7 @@ export function quotePhase7ActualMatchedLots(
       positive(invoiceMidDest, "MID invoice");
       consumeCumulatively(
         outputOpening, outputRemaining, outputReserved,
-        key, sellerInvoiceSource, moneyEpsilon, "FX output",
+        key, sellerInvoiceSource, moneyEpsilon, "FX output", lot.tradePlanId,
       );
       fxPairId = pair;
     }
@@ -254,11 +271,11 @@ export function quotePhase7ActualMatchedLots(
     }
     consumeCumulatively(
       walletOpening, walletRemaining, walletDebits,
-      cashKey, buyerDebitDest, moneyEpsilon, "buyer wallet",
+      cashKey, buyerDebitDest, moneyEpsilon, "buyer wallet", lot.tradePlanId,
     );
     consumeCumulatively(
       spendOpening, spendRemaining, spendDebits,
-      lot.buyerIntentId, buyerDebitDest, moneyEpsilon, "buyer intent spend",
+      lot.buyerIntentId, buyerDebitDest, moneyEpsilon, "buyer intent spend", lot.tradePlanId,
     );
     const prior = perPlan.get(lot.tradePlanId) ?? { quantity: 0, buyerDebit: 0 };
     perPlan.set(lot.tradePlanId, {
@@ -282,5 +299,5 @@ export function quotePhase7ActualMatchedLots(
       throw new Error("Phase-7 actual lot bundle cannot reconcile aggregate reservation");
     }
   }
-  return { preparedPlan, quotes };
+  return quotes;
 }
