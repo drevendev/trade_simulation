@@ -21,6 +21,8 @@ import {
   type Phase7LiveWorldPlanInput,
 } from "./phase7LiveWorldPlan";
 import { quotePhase7ActualMatchedLots } from "./phase7ActualLotQuote";
+import { preparePhase7TradePlan } from "./phase7TradePlan";
+import { reservePhase7QuotedFxLots } from "./phase7AutoFxReservations";
 import { previewPhase7LivePreFxCurrencyDemand } from "./phase7LivePreFxCurrencyDemand";
 import { executePhase7LiveQuotedMixedTradePlan } from "./phase7LiveQuotedExecution";
 import { buildInitialWorld, type WorldState } from "./worldState";
@@ -1483,6 +1485,186 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
     expect(replay.world.shipments).toEqual(settled.world.shipments);
     expect(replay.committedLots).toEqual(settled.committedLots);
     expect(replay.phase8MainIntents).toEqual(settled.phase8MainIntents);
+    expect(world).toEqual(before);
+    expect(input).toEqual(inputBefore);
+  });
+
+  it("replays a fractional intent ceiling through live spread FX and strict reservations", () => {
+    const f = fixture();
+    const pairIds = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.keys()]);
+    const candidate = [...f.world.transportLinks.values()].flatMap(link => {
+      const origin = f.world.regions.get(link.fromRegionId);
+      const destination = f.world.regions.get(link.toRegionId);
+      if (!origin || !destination || !origin.controllerStateId || !destination.controllerStateId ||
+          origin.controllerStateId === destination.controllerStateId ||
+          origin.settlementCurrencyId === destination.settlementCurrencyId) return [];
+      const pairId = pairIds.find(pair => {
+        const pool = resolveCanonicalFxPool(f.world, pair).pool;
+        return (pool.baseCurrencyId === origin.settlementCurrencyId &&
+          pool.quoteCurrencyId === destination.settlementCurrencyId) ||
+          (pool.quoteCurrencyId === origin.settlementCurrencyId &&
+            pool.baseCurrencyId === destination.settlementCurrencyId);
+      });
+      return pairId ? [{ link, origin, destination, pairId }] : [];
+    })[0];
+    if (!candidate) throw new Error("baseline requires a controlled FX route");
+    const { link, origin, destination, pairId } = candidate;
+    const originStateId = origin.controllerStateId!;
+    const destinationStateId = destination.controllerStateId!;
+    const sellerState = f.world.states.get(originStateId)!;
+    const buyer = [...f.world.cohorts.values()].find(c => c.seed.regionKey === destination.seed.key)!;
+    const originMarket = [...f.world.markets.values()].find(m => m.seed.regionKey === origin.seed.key)!;
+    const destMarket = [...f.world.markets.values()].find(m => m.seed.regionKey === destination.seed.key)!;
+    if (!buyer || !originMarket || !destMarket) throw new Error("missing controlled FX actors/markets");
+    const { owningAuthorityId, pool } = resolveCanonicalFxPool(f.world, pairId);
+    const authority = f.world.monetaryAuthorities.get(owningAuthorityId)!;
+    const sourceCurrency = origin.settlementCurrencyId;
+    const destCurrency = destination.settlementCurrencyId;
+    const finitePool = {
+      ...pool, spotRateQuotePerBase: pool.baseCurrencyId === sourceCurrency ? 2 : 0.5,
+      transactionSpread: pool.baseCurrencyId === sourceCurrency ? 0.25 : 0.2,
+      minOperationalReserveBase: 2, minOperationalReserveQuote: 2,
+      cash: new Map([[sourceCurrency, 8], [destCurrency, 20]]),
+    };
+    // Two explicit parallel directed edges with the same physical owners and FX pool.
+    const parallelId = "tl:999999" as TransportLinkId;
+    expect(f.world.transportLinks.has(parallelId)).toBe(false);
+    const firstLink = {
+      ...link, feeReceiver: { type: "STATE" as const, stateId: originStateId },
+      seed: { ...link.seed, condition: 1, baseCapacity: 4, baseTransportCost: 0.25 },
+    };
+    const secondLink = { ...firstLink, linkId: parallelId };
+    const good = f.world.definitionRegistry.goods[GOOD]!;
+    const world: WorldState = {
+      ...f.world,
+      definitionRegistry: {
+        ...f.world.definitionRegistry,
+        goods: { ...f.world.definitionRegistry.goods, [GOOD]: { ...good, cargoWeightPerUnit: 1 } },
+      },
+      states: new Map(f.world.states).set(originStateId, {
+        ...sellerState, publicInventory: new Map(sellerState.publicInventory).set(GOOD, 8),
+      }),
+      cohorts: new Map(f.world.cohorts).set(buyer.cohortId, {
+        ...buyer, wallet: new Map(buyer.wallet).set(destCurrency, 30),
+      }),
+      monetaryAuthorities: new Map(f.world.monetaryAuthorities).set(owningAuthorityId, {
+        ...authority, fxPools: new Map(authority.fxPools).set(pairId, finitePool),
+      }),
+      transportLinks: new Map(f.world.transportLinks)
+        .set(link.linkId, firstLink).set(parallelId, secondLink),
+    };
+    // The full-size fractional matcher witness from phase7TradePlan.test.ts,
+    // now using actual State stock, cohort cash and an authoritative FX quote.
+    const sellers = [0.03, 0.09, 0.88].map((quantity, i): MarketIntent => ({
+      ...f.first, id: createMarketIntentId("mi:phase7:fx-resize:seller:" + i),
+      actor: { type: "STATE", stateId: originStateId },
+      regionId: origin.regionId, desiredQuantity: quantity,
+    }));
+    const buyers = [0.03, 0.74, 0.23].map((quantity, i): MarketIntent => ({
+      ...f.b1, id: createMarketIntentId("mi:phase7:fx-resize:buyer:" + i),
+      actor: { type: "COHORT", cohortId: buyer.cohortId },
+      regionId: destination.regionId, desiredQuantity: quantity, maxSpend: quantity * 2,
+    }));
+    const route = {
+      ...f.input.opportunityQuotes[0]!, planId: "plan:phase7:fx-resize",
+      linkId: firstLink.linkId, originRegionId: origin.regionId,
+      destinationRegionId: destination.regionId, shortageRateDestination: 1,
+    };
+    const input: Phase7LiveWorldPlanInput = {
+      ...f.input,
+      residualIntents: [
+        ...sellers.map(intent => ({ intent, residualQuantity: intent.desiredQuantity })),
+        ...buyers.map(intent => ({ intent, residualQuantity: intent.desiredQuantity,
+          remainingBuyerSpend: intent.maxSpend! })),
+      ],
+      opportunityQuotes: [route],
+      infrastructureFactors: new Map([[route.linkId, 1]]),
+      eligibleDirectedLinkIdsAtPhase1: new Set([route.linkId]),
+      fxPairIdByTradePlanId: new Map([[route.planId, pairId]]),
+      fxOutputByPairCurrency: new Map([[phase7FxOutputKey(pairId, sourceCurrency), 100]]),
+    };
+    // Both directions have MID=1, actual FX input=1.25, fee=.25,
+    // tariff=.3125 and consumption tax=.1875 per unit: landed cost=2.
+    const context = {
+      ...f.context,
+      marketPrices: new Map([
+        [marketPriceKey(originMarket.marketId, GOOD), 0.5],
+        [marketPriceKey(destMarket.marketId, GOOD), 100],
+      ]),
+      phase1ImportTariffs: {
+        tick: f.context.tick,
+        ratesByDestinationStateGood: new Map([
+          [phase7ImportTariffKey(destinationStateId, GOOD), 0.25],
+        ]),
+      },
+      phase1ConsumptionTaxes: {
+        tick: f.context.tick,
+        ratesByDestinationStateGood: new Map([
+          [phase7ConsumptionTaxKey(destinationStateId, GOOD), 0.1875],
+        ]),
+        collectionEfficiencyByState: new Map([[destinationStateId, 1]]),
+      },
+    };
+    const before = structuredClone(world);
+    const inputBefore = structuredClone(input);
+    const built = buildPhase7LiveWorldPlanInput(world, context, input);
+    expect(built.opportunities[0]!.landedGrossUnitCostDest).toBe(2);
+    // Negative control: the full-size represented allocation is unsafe.
+    expect(() => preparePhase7LiveWorldTradePlan(world, context, input))
+      .toThrow("exceeds exact opening budget");
+    const quoted = quotePhase7ActualMatchedLots(world, context, input);
+    expect([...quoted.concreteQuantityCeilings.keys()]).toEqual([route.planId]);
+    const ceiling = quoted.concreteQuantityCeilings.get(route.planId)!;
+    expect(ceiling).toBeGreaterThan(0.99);
+    expect(ceiling).toBeLessThan(1);
+    expect(preparePhase7TradePlan(world, world.simulationConfig, {
+      ...built, concreteQuantityCeilings: quoted.concreteQuantityCeilings,
+    })).toEqual(quoted.preparedPlan);
+    const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
+    expect(quoted.quotes.length).toBeGreaterThan(1);
+    expect(sum(quoted.quotes.map(q => q.lot.quantity))).toBeCloseTo(ceiling, 12);
+    for (const q of quoted.quotes) {
+      expect(q.fxPairId).toBe(pairId);
+      expect(q.goodsPaymentDest).toBeCloseTo(q.lot.quantity * 1.25, 12);
+      expect(q.buyerDebitDest).toBeCloseTo(q.lot.quantity * 2, 12);
+    }
+    const desired = previewPhase7LivePreFxCurrencyDemand(world, context, input);
+    expect(sum(desired.map(lot => lot.desiredOutputAmount))).toBeCloseTo(0.5, 12);
+    const promises = reservePhase7QuotedFxLots(world, context.tick, quoted.quotes);
+    expect(promises.size).toBe(quoted.quotes.length);
+    const state = {
+      fxReservationByLotOrdinal: promises,
+      effectiveJurisdictionByRegion: context.effectiveJurisdictionByRegion,
+      remainingCargoWeightByLink: new Map([[route.linkId, 4]]),
+      priorTransactions: [],
+      phase8MainIntents: [...sellers, ...buyers],
+    };
+    const settled = executePhase7LiveQuotedMixedTradePlan(world, context, input, state);
+    expect(settled.unfilledLotOrdinals).toEqual([]);
+    expect(settled.committedLots.map(lot => lot.dispatchedQuantity))
+      .toEqual(quoted.quotes.map(q => q.lot.quantity));
+    expect(settled.world.states.get(originStateId)!.publicInventory.get(GOOD))
+      .toBeCloseTo(8 - ceiling, 12);
+    expect(settled.world.cohorts.get(buyer.cohortId)!.wallet.get(destCurrency))
+      .toBeCloseTo(30 - ceiling * 2, 12);
+    const closing = resolveCanonicalFxPool(settled.world, pairId).pool;
+    expect(closing.cash.get(sourceCurrency)).toBeCloseTo(8 - ceiling * 0.5, 12);
+    expect(closing.cash.get(destCurrency)).toBeCloseTo(20 + ceiling * 1.25, 12);
+    const residualBuyers = settled.phase8MainIntents.filter(intent => intent.side === "BUY");
+    expect(sum(residualBuyers.map(intent => intent.desiredQuantity))).toBeCloseTo(1 - ceiling, 12);
+    expect(sum(residualBuyers.map(intent => intent.maxSpend!))).toBeCloseTo(2 - ceiling * 2, 12);
+    const reversed = { ...input, residualIntents: [...input.residualIntents].reverse() };
+    expect(quotePhase7ActualMatchedLots(world, context, reversed)).toEqual(quoted);
+    const replay = executePhase7LiveQuotedMixedTradePlan(world, context, reversed, state);
+    expect(replay.transactions).toEqual(settled.transactions);
+    expect(replay.committedLots).toEqual(settled.committedLots);
+    expect(replay.phase8MainIntents).toEqual(settled.phase8MainIntents);
+    // An ordinary missing frozen tax fact must still fail closed.
+    expect(() => quotePhase7ActualMatchedLots(world, {
+      ...context, phase1ConsumptionTaxes: {
+        ...context.phase1ConsumptionTaxes, ratesByDestinationStateGood: new Map(),
+      },
+    }, input)).toThrow("missing destination tax-policy evidence");
     expect(world).toEqual(before);
     expect(input).toEqual(inputBefore);
   });
