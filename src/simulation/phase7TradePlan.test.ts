@@ -20,6 +20,9 @@ import {
 } from "./phase7TradePlan";
 import type { Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import { buildInitialWorld } from "./worldState";
+import { consumePhase7QuotedDebit, type Phase7QuotedDebitTotal } from "./phase7ActualLotQuote";
+import { Phase7UnobservableQuotedDebitError } from "./phase7TradePlan";
+
 
 const config = createDefaultSimulationConfig();
 const base = buildInitialWorld(baselineScenario, baselineDefinitionPack, config, 77);
@@ -296,5 +299,85 @@ describe("M5 Phase-7 prepared deterministic trade plan (#673)", () => {
       .toThrow("lacks reservation or actor residual evidence");
     expect(input.aggregateBudgets.buyerCashByDestinationCurrency.get(
       phase7RegionCashKey(link.toRegionId, currency))).toBe(10);
+  });
+});
+
+describe("M5 #1300 actual quotation debit reconciliation", () => {
+  const stage = (balance: number, label: string) => {
+    const opening = new Map([["shared-owner", balance]]);
+    const remaining = new Map(opening);
+    const totals = new Map<string, Phase7QuotedDebitTotal>();
+    const consume = (debit: number, planId: string) => consumePhase7QuotedDebit(
+      opening, remaining, totals, "shared-owner", debit, 1e-9, label, planId,
+    );
+    return { opening, remaining, totals, consume };
+  };
+
+  it.each(["buyer wallet", "buyer intent spend", "FX output"])(
+    "rejects equally rounded running and observable %s totals, without publishing failed debits",
+    label => {
+      const f = stage(20_000_000, label);
+      f.consume(10_000_000, "prefix");
+      f.consume(0.3, "tail-1");
+      const remainingBefore = new Map(f.remaining);
+      const totalsBefore = new Map(f.totals);
+      // The former binary64 cumulative comparison reports zero error,
+      // although two individually tolerated ~7.45e-10 errors exceed 1e-9.
+      const prior = f.totals.get("shared-owner")!.projected;
+      const after = f.remaining.get("shared-owner")! - 0.3;
+      expect((20_000_000 - after) - (prior + 0.3)).toBe(0);
+      expect(Math.abs((f.remaining.get("shared-owner")! - after) - 0.3))
+        .toBeLessThan(1e-9);
+      expect(() => f.consume(0.3, "tail-2"))
+        .toThrow("cumulative observable " + label);
+      expect(f.remaining).toEqual(remainingBefore);
+      expect(f.totals).toEqual(totalsBefore);
+      expect(f.opening.get("shared-owner")).toBe(20_000_000);
+
+      // Exact binary fractional tails remain valid after the same prefix.
+      const control = stage(20_000_000, label);
+      control.consume(10_000_000, "prefix");
+      control.consume(0.25, "tail-1");
+      control.consume(0.25, "tail-2");
+      expect(control.remaining.get("shared-owner")).toBe(9_999_999.5);
+      expect(control.totals.get("shared-owner")!.projected).toBe(10_000_000.5);
+    },
+  );
+
+  it("does not grant extra exact authorization through a rounded total", () => {
+    const f = stage(1, "buyer wallet");
+    f.consume(0.1, "prefix");
+    expect(f.remaining.get("shared-owner")).toBe(0.9);
+    const before = new Map(f.totals);
+    // The binary64 values 0.1 and 0.9 sum exactly to more than 1.
+    expect(0.1 + 0.9).toBe(1);
+    expect(() => f.consume(0.9, "tail")).toThrow("cumulative observable buyer wallet");
+    expect(f.remaining.get("shared-owner")).toBe(0.9);
+    expect(f.totals).toEqual(before);
+    const control = stage(1, "buyer wallet");
+    control.consume(0.25, "prefix");
+    control.consume(0.75, "tail");
+    expect(control.remaining.get("shared-owner")).toBe(0);
+  });
+
+  it("distinguishes lost cumulative progress from a typed unobservable subtraction", () => {
+    const prefix = 2 ** 28;
+    const tail = 2 ** -26;
+    const f = stage(prefix + 2 ** -24, "buyer wallet");
+    f.consume(prefix, "prefix");
+    const before = new Map(f.totals);
+    expect(() => f.consume(tail, "tail")).toThrow("cumulative observable buyer wallet");
+    expect(() => f.consume(tail, "tail")).not.toThrow(Phase7UnobservableQuotedDebitError);
+    expect(f.remaining.get("shared-owner")).toBe(2 ** -24);
+    expect(f.totals).toEqual(before);
+    f.consume(2 ** -24, "representable-tail");
+    expect(f.remaining.get("shared-owner")).toBe(0);
+
+    const other = stage(2 ** 29, "buyer wallet");
+    other.consume(prefix, "prefix");
+    const otherBefore = new Map(other.totals);
+    expect(() => other.consume(tail, "tail")).toThrow(Phase7UnobservableQuotedDebitError);
+    expect(other.remaining.get("shared-owner")).toBe(prefix);
+    expect(other.totals).toEqual(otherBefore);
   });
 });
