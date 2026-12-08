@@ -51,11 +51,18 @@ type ResidualPrecision = Readonly<Required<Pick<NumericConfig, "quantityEpsilon"
 
 function subtractExactObservable(
   before: number, debit: number, label: string, precisionTolerance: number,
+  exactRemaining: ExactStockAmount,
 ): number {
-  if (debit > before) {
+  // The rounded running residual is a projection, not additional authority.
+  // A prior rounding-down can make a fully authorized final receipt appear
+  // larger than that projection (1 - 0.3 - 0.2 < 0.5). Allow only the
+  // exact-authorized crossing; the ordinary absolute reconciliation guards
+  // below and at close still apply. Never alter the authenticated receipt.
+  if (debit > before &&
+      exactCompare(exactFromNumber(debit), exactRemaining) > 0) {
     throw new Error(`Phase-7 committed residual ${label} exceeds remaining intent budget`);
   }
-  const after = before - debit;
+  const after = Math.max(0, before - debit);
   // A changed binary64 value is not enough: 1e16 - 3 changes the stored
   // balance by FOUR, silently consuming one unit that never shipped/settled.
   // Compare the actually representable decrement to the authenticated debit
@@ -221,12 +228,18 @@ export function projectPhase8CommittedTradeResiduals(
 
     const sellerRemaining = subtractExactObservable(
       seller.desiredQuantity, lot.dispatchedQuantity, "seller quantity", numeric.quantityEpsilon,
+      exactSubtract(exactFromNumber(initial.get(seller.id)!.desiredQuantity),
+        committedQuantities.get(seller.id) ?? EXACT_ZERO),
     );
     const buyerRemaining = subtractExactObservable(
       buyer.desiredQuantity, lot.dispatchedQuantity, "buyer quantity", numeric.quantityEpsilon,
+      exactSubtract(exactFromNumber(initial.get(buyer.id)!.desiredQuantity),
+        committedQuantities.get(buyer.id) ?? EXACT_ZERO),
     );
     const buyerCashRemaining = subtractExactObservable(
       buyer.maxSpend, lot.buyerTotalDebitDest, "buyer destination-currency spend", numeric.moneyEpsilon,
+      exactSubtract(exactFromNumber(initial.get(buyer.id)!.maxSpend!),
+        committedBuyerSpend.get(buyer.id) ?? EXACT_ZERO),
     );
     remaining.set(seller.id, { ...seller, desiredQuantity: sellerRemaining });
     remaining.set(buyer.id, {
