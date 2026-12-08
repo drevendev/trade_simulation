@@ -68,3 +68,73 @@ import { exactBinary64QuantityScaled as scaled, exactBinary64QuantityWithinEpsil
  * Accumulate the actual rounded per-lot debit exactly; adding debits as Numbers
  * can hide an excess even when aggregate demand * grossPrice fits.
 >>>>>>> REPLACE
+
+### FILE: src/simulation/phase8MainMarketClearing.ts
+<<<<<<< FIND
+import { marketPriceKey } from "./phase6MarketPriceFormation";
+=======
+import { marketPriceKey } from "./phase6MarketPriceFormation";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
+
+/** Largest nonnegative binary64 budget not greater than exact wallet units.
+ * Wallet units are multiples of 2^-1074 and bounded by a finite opening balance.
+ * Discard only bits that a 53-bit binary64 significand cannot represent.
+ */
+function floorWalletBudget(units: bigint): number {
+  if (units === 0n) return 0;
+  const shift = Math.max(0, units.toString(2).length - 53);
+  return Number(units >> BigInt(shift)) * 2 ** (shift - 1074);
+}
+>>>>>>> REPLACE
+<<<<<<< FIND
+    const moneyEpsilon = world.simulationConfig.numeric.moneyEpsilon ?? 1e-9;
+
+    // One post-Phase-7 balance per actor and settlement currency. Unlike a
+=======
+    // One post-Phase-7 balance per actor and settlement currency. Unlike a
+>>>>>>> REPLACE
+<<<<<<< FIND
+    const availableByWallet = new Map<string, number>();
+=======
+    const availableByWallet = new Map<string, bigint>();
+>>>>>>> REPLACE
+<<<<<<< FIND
+          availableByWallet.set(key, liveBalance);
+=======
+          availableByWallet.set(key, scaled(liveBalance));
+>>>>>>> REPLACE
+<<<<<<< FIND
+      const unreservedWithinGroup = new Map<string, number>();
+=======
+      const unreservedWithinGroup = new Map<string, bigint>();
+>>>>>>> REPLACE
+<<<<<<< FIND
+          const budget = Math.min(available, buyer.maxSpend!, requiredGross);
+          unreservedWithinGroup.set(key, Math.max(0, available - budget));
+=======
+          // Round down only at the Number-valued intent boundary. Retain the exact
+          // unused wallet units so later reservations cannot recreate spent cash.
+          const budget = Math.min(floorWalletBudget(available), buyer.maxSpend!, requiredGross);
+          unreservedWithinGroup.set(key, available - scaled(budget));
+>>>>>>> REPLACE
+<<<<<<< FIND
+        const debitedByWallet = new Map<string, number>();
+=======
+        const debitedByWallet = new Map<string, bigint>();
+>>>>>>> REPLACE
+<<<<<<< FIND
+          debitedByWallet.set(key, (debitedByWallet.get(key) ?? 0) + debit);
+=======
+          debitedByWallet.set(key, (debitedByWallet.get(key) ?? 0n) + scaled(debit));
+>>>>>>> REPLACE
+<<<<<<< FIND
+          if (available === undefined || !Number.isFinite(debit) ||
+              debit < 0 || debit > available + moneyEpsilon) {
+=======
+          if (available === undefined || debit < 0n || debit > available) {
+>>>>>>> REPLACE
+<<<<<<< FIND
+          availableByWallet.set(key, Math.max(0, available - debit));
+=======
+          availableByWallet.set(key, available - debit);
+>>>>>>> REPLACE
