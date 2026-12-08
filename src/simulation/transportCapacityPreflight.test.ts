@@ -212,6 +212,49 @@ describe("M5 shared directed-link cargo reservation (#852)", () => {
     expect(integral.remainingByLink.get(link.linkId)).toBe(99_999_800);
   });
 
+  it("rechecks the minimum lot after conservative cargo resizing (#1302)", () => {
+    const epsilon = config.numeric.quantityEpsilon!;
+    expect(epsilon).toBe(1e-9);
+    const capacity = 9.109292186237873e-8;
+    const weight = 91.09292186237872;
+    const link = linkWithCapacity(forward, capacity, 1);
+    const rounded = capacity / weight;
+    expect(rounded).toBeGreaterThan(epsilon);
+    expect(rounded * weight).toBeGreaterThan(capacity);
+    expect(rounded * (1 - Number.EPSILON)).toBe(epsilon);
+    const edge = candidate("edge", link, wood, 2, 1, weight);
+    const later = candidate("later", link, iron, 1, capacity / 2, 1);
+    const opening = structuredClone({ link, edge, later });
+
+    const refused = preflight([edge], [link]);
+    expect(refused.reservations[0]).toMatchObject({
+      reservedQuantity: 0, capacityUsed: 0, refusal: "QUANTITY_BELOW_EPSILON",
+    });
+    expect(refused.usedByLink.get(link.linkId)).toBe(0);
+    expect(refused.remainingByLink.get(link.linkId)).toBe(capacity);
+
+    const laterOnly = preflight([later], [link]);
+    for (const order of [[edge, later], [later, edge]]) {
+      const result = preflight(order, [link]);
+      expect(result.reservations).toEqual([
+        refused.reservations[0], laterOnly.reservations[0],
+      ]);
+      expect(result.usedByLink).toEqual(laterOnly.usedByLink);
+      expect(result.remainingByLink).toEqual(laterOnly.remainingByLink);
+    }
+    const direct = preflight([{ ...edge, requestedQuantity: epsilon }], [link]);
+    expect(direct.reservations[0]).toMatchObject({
+      reservedQuantity: 0, capacityUsed: 0, refusal: "QUANTITY_BELOW_EPSILON",
+    });
+    const largerLink = linkWithCapacity(forward, 2 * capacity, 1);
+    const positive = preflight([edge], [largerLink]);
+    expect(positive.reservations[0]).toMatchObject({
+      reservedQuantity: 2 * epsilon, refusal: null,
+    });
+    expect(positive.usedByLink.get(link.linkId)).toBeLessThanOrEqual(2 * capacity);
+    expect({ link, edge, later }).toEqual(opening);
+  });
+
   it("rejects combined rounding drift even when both individual errors fit epsilon (#1302)", () => {
     const link = linkWithCapacity(forward, 2 ** 24, 1);
     const prefix = candidate("prefix", link, wood, 3, 2 ** 24 / 3, 1);
