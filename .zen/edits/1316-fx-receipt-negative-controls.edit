@@ -1,0 +1,83 @@
+### FILE: src/simulation/phase7PreparedMixedExecution.test.ts
+<<<<<<< FIND
+import { describe, expect, it } from "vitest";
+=======
+import { describe, expect, it, vi } from "vitest";
+import * as crossCurrencyDispatch from "./phase7CrossCurrencyDispatch";
+>>>>>>> REPLACE
+<<<<<<< FIND
+  it("preserves the FX-only guard and rejects missing or wrongly indexed FX promises", () => {
+=======
+  it.each([false, true])("rejects a corrupt FX receipt (clipped=%s) atomically", clipped => {
+    const f = fixture();
+    const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, f.input.planInput);
+    const lot = prepared.actorMatches.lots[f.fxOrdinal]!;
+    const opportunity = f.input.planInput.opportunities.find(q => q.planId === FX_ID)!;
+    const input: Phase7PreparedMixedExecutionInput = {
+      ...f.input,
+      quotedFxTermsByLotOrdinal: new Map([[f.fxOrdinal, {
+        terms: f.input.termsByTradePlanId.get(FX_ID)!,
+        buyerDebitDest: lot.quantity * opportunity.landedGrossUnitCostDest,
+      }]]),
+      remainingCargoWeightByLink: new Map(f.input.remainingCargoWeightByLink)
+        .set(f.fxRoute.link.linkId, clipped ? lot.quantity / 2 : 50),
+    };
+    const control = executePreparedMixedCurrencyTradePlan(f.world, input);
+    const receipt = control.committedLots.find(r => r.buyerIntentId === f.fx.buying.id)!;
+    expect(receipt.dispatchedQuantity).toBe(clipped ? lot.quantity / 2 : lot.quantity);
+    const before = structuredClone({ world: f.world, input });
+    const realDispatch = crossCurrencyDispatch.settleCrossCurrencyTradeDispatch;
+    const spy = vi.spyOn(crossCurrencyDispatch, "settleCrossCurrencyTradeDispatch")
+      .mockImplementation((world, request) => {
+        const result = realDispatch(world, request);
+        if (!result) return result;
+        // Full fill: corrupt both totals consistently, leaving only the frozen
+        // full quote check to catch the mismatch. Clipped fill: corrupt sizing
+        // alone so the actual journal-to-sizing check must catch the mismatch.
+        const newTransactions = clipped ? result.newTransactions :
+          result.newTransactions.map(tx => tx.type === "FX_INPUT"
+            ? { ...tx, moneyAmount: tx.moneyAmount! + 1 } : tx);
+        return {
+          ...result, newTransactions,
+          transactions: [...request.priorTransactions, ...newTransactions],
+          sizing: {
+            ...result.sizing, buyerGrossDebitDest: result.sizing.buyerGrossDebitDest + 1,
+          },
+        };
+      });
+    try {
+      expect(() => executePreparedMixedCurrencyTradePlan(f.world, input))
+        .toThrow(/actual destination buyer cash debit contradicts FX receipt/);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect({ world: f.world, input }).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rejects a corrupt frozen full FX lot quote before settlement", () => {
+    const f = fixture();
+    const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, f.input.planInput);
+    const lot = prepared.actorMatches.lots[f.fxOrdinal]!;
+    const opportunity = f.input.planInput.opportunities.find(q => q.planId === FX_ID)!;
+    const input: Phase7PreparedMixedExecutionInput = {
+      ...f.input,
+      quotedFxTermsByLotOrdinal: new Map([[f.fxOrdinal, {
+        terms: f.input.termsByTradePlanId.get(FX_ID)!,
+        buyerDebitDest: lot.quantity * opportunity.landedGrossUnitCostDest + 1,
+      }]]),
+    };
+    const before = structuredClone({ world: f.world, input });
+    const spy = vi.spyOn(crossCurrencyDispatch, "settleCrossCurrencyTradeDispatch");
+    try {
+      expect(() => executePreparedMixedCurrencyTradePlan(f.world, input))
+        .toThrow(/lot-specific buyer debits disagree with accepted aggregate reservation/);
+      expect(spy).not.toHaveBeenCalled();
+      expect({ world: f.world, input }).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("preserves the FX-only guard and rejects missing or wrongly indexed FX promises", () => {
+>>>>>>> REPLACE
