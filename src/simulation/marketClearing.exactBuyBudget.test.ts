@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ClanId, CurrencyId, GoodId, MarketId, RegionId, StateId } from "../domain/id";
 import { computeEffectiveDemand, computeLocalClearing, type LocalClearingInput } from "./marketClearing";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
+import { buildInitialWorld, type WorldState } from "./worldState";
+import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
+import { baselineScenario } from "../config/fixtures/baselineScenario";
+import type { SimulationConfig } from "../config/simulationConfig";
+import { initializeTickContext } from "./tickOrchestrator";
+import { applyMarketSettlementTransition, executeAllocation } from "./marketSettlementTransition";
+import { executeMarketSettlement } from "./marketSettlement";
 
 const regionId = "r:buy-cap" as RegionId;
 const marketId = "m:buy-cap" as MarketId;
@@ -78,6 +85,162 @@ describe("REQ-MARKET-003 exact local BUY authorization (#1318)", () => {
         expect(lots.map(lot => lot.quantity)).toEqual([0.25, 0.75]);
         expect(lots.reduce((sum, lot) => sum + units(lot.quantity * lot.buyerGrossUnitPrice), 0n))
           .toBe(units(1));
+      }
+    });
+  }
+});
+
+function createTestConfig(): SimulationConfig {
+  return {
+    configVersion: "1.0.0",
+    numeric: {
+      moneyEpsilon: 1e-9,
+      quantityEpsilon: 1e-9,
+      populationEpsilon: 1e-6,
+      rateEpsilon: 1e-12,
+      reconciliationRelativeTolerance: 1e-9,
+      maxFiniteMagnitude: 1e15,
+    },
+    cadence: {
+      productionLifecycleReviewEveryTicks: 3,
+      investmentReviewEveryTicks: 3,
+      clanDistributionEveryTicks: 3,
+      fiscalPolicyReviewEveryTicks: 3,
+      monetaryPolicyReviewEveryTicks: 1,
+      expansionReviewEveryTicks: 3,
+      stateFormationReviewEveryTicks: 6,
+    },
+    markets: {
+      shortageSignalWeight: 0.5,
+      inventorySignalWeight: 0.5,
+      basePriceAdjustmentSpeed: 0.1,
+      maxAbsoluteLogPriceMovePerTick: 0.1,
+      targetInventoryCoverageTicks: 1.0,
+      expectationAlpha: 0.1,
+    },
+    trade: {},
+    production: {},
+    labor: {},
+    population: {},
+    clans: {},
+    fiscal: {},
+    monetary: {},
+    expansion: {},
+    events: {},
+    performance: {},
+  };
+}
+
+const FOOD = "good:food" as GoodId;
+
+function buildWorld(): WorldState {
+  return buildInitialWorld(baselineScenario, baselineDefinitionPack, createTestConfig(), 42);
+}
+
+describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
+  for (const reverseIds of [false, true]) {
+    it(`bounds actual wallet debit and both receipts, reversed=${reverseIds}`, () => {
+      const original = buildWorld();
+      const unit = [...original.productionUnits.values()].find(
+        u => (u.outputInventory.get(FOOD) ?? 0) > 0,
+      )!;
+      const region = [...original.regions.values()].find(
+        r => r.seed.key === unit.seed.regionKey,
+      )!;
+      const state = original.states.get(region.controllerStateId!)!;
+      const buyer = [...original.cohorts.values()].find(
+        c => c.seed.regionKey === region.seed.key,
+      )!;
+      const cur = region.settlementCurrencyId;
+      const opening: WorldState = {
+        ...original,
+        productionUnits: new Map(original.productionUnits).set(unit.productionUnitId, {
+          ...unit,
+          wallet: new Map(unit.wallet).set(cur, 0),
+          outputInventory: new Map(unit.outputInventory).set(FOOD, witness[0]!),
+        }),
+        states: new Map(original.states).set(state.stateId, {
+          ...state,
+          treasury: new Map(state.treasury).set(cur, 0),
+          publicInventory: new Map(state.publicInventory).set(FOOD, witness[1]!),
+        }),
+        cohorts: new Map(original.cohorts).set(buyer.cohortId, {
+          ...buyer,
+          wallet: new Map(buyer.wallet).set(cur, 1),
+          householdInventory: new Map(buyer.householdInventory).set(FOOD, 0),
+        }),
+      };
+      const buy: MarketIntent = {
+        id: createMarketIntentId("mi:stock-buy"),
+        actor: { type: "COHORT", cohortId: buyer.cohortId },
+        regionId: region.regionId, goodId: FOOD, side: "BUY", purpose: "CONSUMPTION",
+        inventoryBucket: "GENERAL", desiredQuantity: 2, maxSpend: cap,
+        sourcePlanId: "plan:stock-buy",
+      };
+      const sellers: MarketIntent[] = [
+        {
+          id: createMarketIntentId(reverseIds ? "mi:stock-2" : "mi:stock-1"),
+          actor: { type: "PRODUCTION_UNIT", productionUnitId: unit.productionUnitId },
+          regionId: region.regionId, goodId: FOOD, side: "SELL",
+          purpose: "INVENTORY_REBALANCE", inventoryBucket: "OUTPUT",
+          desiredQuantity: witness[0]!, sourcePlanId: "plan:stock-unit",
+        },
+        {
+          id: createMarketIntentId(reverseIds ? "mi:stock-1" : "mi:stock-2"),
+          actor: { type: "STATE", stateId: state.stateId },
+          regionId: region.regionId, goodId: FOOD, side: "SELL",
+          purpose: "INVENTORY_REBALANCE", inventoryBucket: "GENERAL",
+          desiredQuantity: witness[1]!, sourcePlanId: "plan:stock-state",
+        },
+      ];
+      const ctx = { ...initializeTickContext(3, 42), phase: 8 };
+      let projected = opening;
+      const lots = computeLocalClearing({
+        marketId, regionId: region.regionId, goodId: FOOD, pass: "MAIN",
+        marketCurrencyId: cur, buyerIntents: [buy], sellerIntents: sellers,
+        computeEffectiveDemand, computeSellableQuantity: intent => intent.desiredQuantity,
+        computeGrossUnitPrice: (_, price) => price,
+        getTaxationInfo: () => ({
+          destinationStateId: null, assessedTaxRate: 0, collectionEfficiency: 1,
+        }),
+        acceptLiveAllocation: lot => {
+          projected = executeAllocation(projected, ctx, lot);
+          return true;
+        },
+      }, new Map(), 3, 1e-8, { value: 0 });
+      expect(lots).toHaveLength(2);
+      const settled = applyMarketSettlementTransition(opening, {
+        ...ctx, marketAllocations: lots,
+      });
+      const balances = (world: WorldState) => [
+        world.cohorts.get(buyer.cohortId)!.wallet.get(cur)!,
+        world.productionUnits.get(unit.productionUnitId)!.wallet.get(cur)!,
+        world.states.get(state.stateId)!.treasury.get(cur)!,
+        world.cohorts.get(buyer.cohortId)!.householdInventory.get(FOOD)!,
+        world.productionUnits.get(unit.productionUnitId)!.outputInventory.get(FOOD)!,
+        world.states.get(state.stateId)!.publicInventory.get(FOOD)!,
+      ];
+      const [cash, unitCash, stateCash, goods, unitStock, stateStock] = balances(settled);
+      expect(balances(settled)).toEqual(balances(projected));
+      expect(balances(opening)).toEqual([1, 0, 0, 0, ...witness]);
+      expect(units(1) - units(cash!)).toBeLessThanOrEqual(units(cap));
+      const receipts = units(unitCash!) + units(stateCash!);
+      expect(receipts).toBeGreaterThan(0n);
+      expect(receipts).toBeLessThanOrEqual(units(cap));
+
+      // The public ledger constructor must record exactly the same seller receipts,
+      // not the larger original requested lots. No tax applies to this witness.
+      const txCounter = { value: 0 };
+      const journal = lots.map(lot => executeMarketSettlement(lot, 3, 8, txCounter));
+      expect(txCounter.value).toBe(2);
+      expect(new Set(journal.map(bundle => bundle.bundleId)).size).toBe(2);
+      expect(journal.every(bundle => !bundle.consumptionTaxTransaction)).toBe(true);
+      expect(journal.reduce((sum, bundle) =>
+        sum + units(bundle.marketSaleTransaction.moneyAmount!), 0n)).toBe(receipts);
+      expect(goods).toBe(lots.reduce((sum, lot) => sum + lot.quantity, 0));
+      for (const [index, stock] of [unitStock!, stateStock!].entries()) {
+        const lot = lots.find(l => l.sellerIntentId === sellers[index]!.id)!;
+        expect(units(stock) + units(lot.quantity)).toBe(units(witness[index]!));
       }
     });
   }
