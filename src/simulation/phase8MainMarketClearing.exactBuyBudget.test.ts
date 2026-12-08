@@ -71,7 +71,8 @@ describe("REQ-MARKET-003 Phase-8 live shared BUY wallet (#1318)", () => {
             inventoryBucket: "OUTPUT", desiredQuantity: quantity,
             sourcePlanId: "plan:phase8-budget",
           });
-          const intents = [buy("a", FOOD), buy("b", separateGroups ? OTHER : FOOD),
+          const firstBuy = buy("a", FOOD);
+          const intents = [firstBuy, buy("b", separateGroups ? OTHER : FOOD),
             sell("a", FOOD, separateGroups ? 1 : 2)];
           if (separateGroups) intents.push(sell("b", OTHER, 1));
           const context = { ...initializeTickContext(3, 42), phase: 8 };
@@ -94,7 +95,7 @@ describe("REQ-MARKET-003 Phase-8 live shared BUY wallet (#1318)", () => {
             const debit = allocations.filter(lot => lot.buyerIntentId === intent.id)
               .reduce((sum, lot) => sum + lot.quantity * lot.buyerGrossUnitPrice, 0);
             expect(debit).toBeLessThanOrEqual(3);
-            if (distinctBuyers) expect(debit).toBe(intent.id === intents[0].id ? wallet : 3);
+            if (distinctBuyers) expect(debit).toBe(intent.id === firstBuy.id ? wallet : 3);
           }
           expect(new Set(allocations.map(lot => lot.id)).size).toBe(allocations.length);
           const settled = applyMarketSettlementTransition(opening, result);
