@@ -353,6 +353,34 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     });
 
     it.each([
+      ["decimal exact saturation", [0.3, 0.2, 0.5], 0],
+      ["conservative predecessor", [0.3, 0.2, 0.49999999999999994], 0],
+      ["dyadic saturation", [0.25, 0.25, 0.5], 0],
+    ] as const)("reconciles canonical receipt order: %s", (_name, amounts, expected) => {
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      const result = projectPhase8CommittedTradeResiduals(f.intents, f.lots);
+      const target = byId(result, owner === "seller" ? seller.id : buyer.id);
+      expect(owner === "cash" ? target.maxSpend : target.desiredQuantity).toBe(expected);
+      expect(projectPhase8CommittedTradeResiduals(
+        [...f.intents].reverse(), [...f.lots].reverse(),
+      )).toEqual(result);
+      expect(f).toEqual(before);
+    });
+
+    it("refuses the immediate successor of the exactly authorized final receipt", () => {
+      const f = openingBoundFixture(owner, [0.3, 0.2, 0.5000000000000001]);
+      const before = structuredClone(f);
+      for (const reverse of [false, true]) {
+        expect(() => projectPhase8CommittedTradeResiduals(
+          reverse ? [...f.intents].reverse() : f.intents,
+          reverse ? [...f.lots].reverse() : f.lots,
+        )).toThrow(`Phase-7 committed residual ${label} exceeds remaining intent budget`);
+      }
+      expect(f).toEqual(before);
+    });
+
+    it.each([
       ["exact saturation", [0.125, 0.875], 0],
       ["exact underfill", [0.125, 0.25], 0.625],
       ["ordinary decimal underfill", [0.1, 0.2], 0.7],
