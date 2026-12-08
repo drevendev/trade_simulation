@@ -1659,6 +1659,78 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
     expect(replay.transactions).toEqual(settled.transactions);
     expect(replay.committedLots).toEqual(settled.committedLots);
     expect(replay.phase8MainIntents).toEqual(settled.phase8MainIntents);
+    // The accepted quote already reflects the numerical plan ceiling. Now
+    // independently tighten LIVE cargo so that the executor must resize
+    // the first actual FX lot again, without spending its full-size quote.
+    const firstQuote = quoted.quotes[0]!;
+    const cargoCap = firstQuote.lot.quantity / 2;
+    const tightState = {
+      ...state, remainingCargoWeightByLink: new Map([[route.linkId, cargoCap]]),
+    };
+    const tightBefore = structuredClone(tightState);
+    const resized = executePhase7LiveQuotedMixedTradePlan(world, context, input, tightState);
+    expect(resized.prepared.actorMatches.lots).toEqual(quoted.preparedPlan.actorMatches.lots);
+    expect(resized.committedLots).toHaveLength(1);
+    const receipt = resized.committedLots[0]!;
+    const quantity = receipt.dispatchedQuantity;
+    expect(quantity).toBeGreaterThan(0);
+    expect(quantity).toBeLessThan(firstQuote.lot.quantity);
+    expect(quantity).toBeLessThanOrEqual(cargoCap);
+    expect(receipt.buyerIntentId).toBe(firstQuote.lot.buyerIntentId);
+    expect(receipt.sellerIntentId).toBe(firstQuote.lot.sellerIntentId);
+    expect(receipt.buyerTotalDebitDest).toBeLessThan(firstQuote.buyerDebitDest);
+    expect(receipt.buyerTotalDebitDest).toBeCloseTo(quantity * 2, 12);
+    expect(resized.unfilledLotOrdinals).toEqual(
+      quoted.quotes.slice(1).map((_, index) => index + 1),
+    );
+    for (const [type, currency, rate] of [
+      ["FX_INPUT", destCurrency, 1.25],
+      ["FX_OUTPUT", sourceCurrency, 0.5],
+      ["TRANSPORT_FEE", destCurrency, 0.25],
+      ["IMPORT_TARIFF", destCurrency, 0.3125],
+      ["CONSUMPTION_TAX", destCurrency, 0.1875],
+    ] as const) {
+      const legs = resized.transactions.filter(tx => tx.type === type);
+      expect(legs).toHaveLength(1);
+      expect(legs[0]!.currencyId).toBe(currency);
+      expect(legs[0]!.moneyAmount).toBeCloseTo(quantity * rate, 12);
+    }
+    const dispatch = resized.transactions.filter(tx => tx.type === "SHIPMENT_DISPATCH");
+    expect(dispatch).toHaveLength(1);
+    expect(dispatch[0]!.quantity).toBeCloseTo(
+      resized.world.shipments!.get(receipt.shipmentId as import("../domain/id").ShipmentId)!.quantity, 12,
+    );
+    expect(resized.world.states.get(originStateId)!.publicInventory.get(GOOD))
+      .toBeCloseTo(8 - quantity, 12);
+    expect(resized.world.cohorts.get(buyer.cohortId)!.wallet.get(destCurrency))
+      .toBeCloseTo(30 - receipt.buyerTotalDebitDest, 12);
+    const resizedPool = resolveCanonicalFxPool(resized.world, pairId).pool;
+    expect(resizedPool.cash.get(sourceCurrency)).toBeCloseTo(8 - quantity * 0.5, 12);
+    expect(resizedPool.cash.get(destCurrency)).toBeCloseTo(20 + quantity * 1.25, 12);
+    const originalBuyer = buyers.find(intent => intent.id === receipt.buyerIntentId)!;
+    const originalSeller = sellers.find(intent => intent.id === receipt.sellerIntentId)!;
+    expect(resized.phase8MainIntents.find(intent => intent.id === originalBuyer.id)?.maxSpend)
+      .toBeCloseTo(originalBuyer.maxSpend! - receipt.buyerTotalDebitDest, 12);
+    expect(resized.phase8MainIntents.find(intent => intent.id === originalBuyer.id)?.desiredQuantity)
+      .toBeCloseTo(originalBuyer.desiredQuantity - quantity, 12);
+    expect(resized.phase8MainIntents.find(intent => intent.id === originalSeller.id)?.desiredQuantity)
+      .toBeCloseTo(originalSeller.desiredQuantity - quantity, 12);
+    const tightReplay = executePhase7LiveQuotedMixedTradePlan(world, context, reversed, tightState);
+    expect(tightReplay.transactions).toEqual(resized.transactions);
+    expect(tightReplay.committedLots).toEqual(resized.committedLots);
+    expect(tightReplay.phase8MainIntents).toEqual(resized.phase8MainIntents);
+    // Negative control: a valid physical wallet and quote cannot authorize
+    // more than the distinct post-Phase-4 MAIN cash envelope.
+    const forbiddenState = {
+      ...tightState, phase8MainIntents: tightState.phase8MainIntents.map(intent =>
+        intent.id === originalBuyer.id
+          ? { ...intent, maxSpend: receipt.buyerTotalDebitDest / 2 } : intent),
+    };
+    const forbiddenBefore = structuredClone(forbiddenState);
+    expect(() => executePhase7LiveQuotedMixedTradePlan(world, context, input, forbiddenState))
+      .toThrow(/Phase-7 committed residual buyer destination-currency spend exceeds remaining intent budget/);
+    expect(forbiddenState).toEqual(forbiddenBefore);
+    expect(tightState).toEqual(tightBefore);
     // An ordinary missing frozen tax fact must still fail closed.
     expect(() => quotePhase7ActualMatchedLots(world, {
       ...context, phase1ConsumptionTaxes: {
