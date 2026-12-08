@@ -1,0 +1,70 @@
+### FILE: src/simulation/marketClearing.ts
+<<<<<<< FIND
+import { exactBinary64QuantityWithinEpsilon } from "./marketClearing.exactBinary64Quantity";
+=======
+import { exactBinary64QuantityScaled as scaled, exactBinary64QuantityWithinEpsilon } from "./marketClearing.exactBinary64Quantity";
+>>>>>>> REPLACE
+<<<<<<< FIND
+  priorDebit: number,
+  maxSpend: number,
+): number {
+=======
+  remainingDebit: bigint,
+): number {
+>>>>>>> REPLACE
+<<<<<<< FIND
+  if (maxSpend === 0) return 0;
+  const bits
+=======
+  if (remainingDebit === 0n) return 0;
+  const bits
+>>>>>>> REPLACE
+<<<<<<< FIND
+    if (priorDebit + candidate * grossPrice <= maxSpend) low = mid;
+    else high = mid - 1n;
+=======
+    const debit = candidate * grossPrice;
+    if (Number.isFinite(debit) && scaled(debit) <= remainingDebit) low = mid;
+    else high = mid - 1n;
+>>>>>>> REPLACE
+<<<<<<< FIND
+  const buyerDebitByIntent = new Map<MarketIntentId, number>();
+=======
+  const buyerDebitByIntent = new Map<MarketIntentId, bigint>();
+>>>>>>> REPLACE
+<<<<<<< FIND
+    const previouslyCommitted = buyerDebitByIntent.get(match.buyer.id) ?? 0;
+=======
+    const previouslyCommitted = buyerDebitByIntent.get(match.buyer.id) ?? 0n;
+    const budget = scaled(maxSpend);
+    const remainingDebit = budget - previouslyCommitted;
+    if (remainingDebit < 0n) throw new Error("Local clearing BUY budget already exceeded");
+>>>>>>> REPLACE
+<<<<<<< FIND
+      } else if (previouslyCommitted + quantity * grossUnitPrice > maxSpend) {
+        quantity = affordableMatchQuantity(quantity, grossUnitPrice, previouslyCommitted, maxSpend);
+      }
+=======
+      } else {
+        const requestedDebit = quantity * grossUnitPrice;
+        if (!Number.isFinite(requestedDebit) || scaled(requestedDebit) > remainingDebit) {
+          quantity = affordableMatchQuantity(quantity, grossUnitPrice, remainingDebit);
+        }
+      }
+>>>>>>> REPLACE
+<<<<<<< FIND
+    const nextCommitted = previouslyCommitted + buyerDebit;
+    if (nextCommitted > maxSpend) {
+=======
+    const nextCommitted = previouslyCommitted + scaled(buyerDebit);
+    if (nextCommitted > budget) {
+>>>>>>> REPLACE
+<<<<<<< FIND
+ * binary64 debit fits the BUY intent's remaining budget. Testing the actual
+ * running sum matters: independently rounded seller fills can overdraw by
+ * one ULP even when aggregate demand * grossPrice fits exactly.
+=======
+ * binary64 debit fits the exact remaining BUY authorization in units of 2^-1074.
+ * Accumulate the actual rounded per-lot debit exactly; adding debits as Numbers
+ * can hide an excess even when aggregate demand * grossPrice fits.
+>>>>>>> REPLACE
