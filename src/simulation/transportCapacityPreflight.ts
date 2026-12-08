@@ -164,10 +164,7 @@ export function planTransportCapacityPreflight(
 
     if (refusal === null) {
       quantity = Math.min(request.requestedQuantity, available / request.cargoWeightPerUnit);
-      if (quantity <= epsilon) {
-        refusal = "QUANTITY_BELOW_EPSILON";
-        quantity = 0;
-      } else {
+      if (quantity > epsilon) {
         use = cargoCapacityUse(quantity, request.cargoWeightPerUnit);
         // Division/multiplication can round a full-capacity fill upward by
         // one ulp. Shrink conservatively, never book more than available.
@@ -175,6 +172,13 @@ export function planTransportCapacityPreflight(
           quantity *= 1 - Number.EPSILON;
           use = cargoCapacityUse(quantity, request.cargoWeightPerUnit);
         }
+      }
+      // Apply the same minimum to the final, conservatively resized lot.
+      if (quantity <= epsilon) {
+        refusal = "QUANTITY_BELOW_EPSILON";
+        quantity = 0;
+        use = 0;
+      } else {
         if (!Number.isFinite(use) || use <= 0 || use > available) {
           throw new Error("transport cargo reservation exceeds or underflows available capacity");
         }
