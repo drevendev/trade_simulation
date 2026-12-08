@@ -501,8 +501,11 @@ function executePreparedCurrencyTradePlan(
       tx.type === "FX_INPUT" || tx.type === "TRANSPORT_FEE" ||
       tx.type === "IMPORT_TARIFF" || tx.type === "CONSUMPTION_TAX",
     ).reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
+    // A clipped lot is repriced from its actual quantity, even when the
+    // quantity difference is within epsilon. Only an exact full fill owes
+    // the full-lot quote; actual sizing/journal reconciliation always applies.
     if (!nearly(charged, settled.sizing.buyerGrossDebitDest, moneyEpsilon) ||
-        (lotQuote && nearly(realized, lot.quantity, quantityEpsilon) &&
+        (lotQuote && realized === lot.quantity &&
           !nearly(charged, lotQuote.buyerDebitDest, moneyEpsilon))) {
       refuse("actual destination buyer cash debit contradicts FX receipt");
     }
