@@ -1731,6 +1731,91 @@ describe("M5 #673 actual-lot quote-bound mixed execution", () => {
       .toThrow(/Phase-7 committed residual buyer destination-currency spend exceeds remaining intent budget/);
     expect(forbiddenState).toEqual(forbiddenBefore);
     expect(tightState).toEqual(tightBefore);
+    // SLP-1317-01: an exactly representable single lot whose live cargo
+    // reduction is within quantity epsilon but outside money epsilon.
+    // The full-size quote is NOT a full-fill promise for this partial lot.
+    const dyadicQuantity = 0.125;
+    const dyadicSeller = { ...sellers[0]!, desiredQuantity: dyadicQuantity };
+    const dyadicBuyer = { ...buyers[0]!, desiredQuantity: dyadicQuantity,
+      maxSpend: dyadicQuantity * 2 };
+    const dyadicInput = {
+      ...input, residualIntents: [
+        { intent: dyadicSeller, residualQuantity: dyadicQuantity },
+        { intent: dyadicBuyer, residualQuantity: dyadicQuantity,
+          remainingBuyerSpend: dyadicBuyer.maxSpend },
+      ],
+    };
+    const dyadicBefore = structuredClone(dyadicInput);
+    const dyadicQuote = quotePhase7ActualMatchedLots(world, context, dyadicInput);
+    expect(dyadicQuote.quotes).toHaveLength(1);
+    expect(dyadicQuote.quotes[0]!.lot.quantity).toBe(dyadicQuantity);
+    expect(dyadicQuote.quotes[0]!.buyerDebitDest).toBe(0.25);
+    const dyadicState = {
+      ...state,
+      fxReservationByLotOrdinal: reservePhase7QuotedFxLots(
+        world, context.tick, dyadicQuote.quotes,
+      ),
+      phase8MainIntents: [dyadicSeller, dyadicBuyer],
+    };
+    const full = executePhase7LiveQuotedMixedTradePlan(world, context, dyadicInput, dyadicState);
+    expect(full.committedLots).toHaveLength(1);
+    expect(full.committedLots[0]!.dispatchedQuantity).toBe(dyadicQuantity);
+    expect(full.committedLots[0]!.buyerTotalDebitDest).toBe(0.25);
+    const nearFull = dyadicQuantity - 3 * 2 ** -32;
+    expect(dyadicQuantity - nearFull)
+      .toBeLessThan(world.simulationConfig.numeric.quantityEpsilon!);
+    expect(0.25 - nearFull * 2)
+      .toBeGreaterThan(world.simulationConfig.numeric.moneyEpsilon!);
+    const nearState = {
+      ...dyadicState, remainingCargoWeightByLink: new Map([[route.linkId, nearFull]]),
+    };
+    const nearBefore = structuredClone(nearState);
+    const partial = executePhase7LiveQuotedMixedTradePlan(world, context, dyadicInput, nearState);
+    expect(partial.prepared.actorMatches.lots).toEqual(dyadicQuote.preparedPlan.actorMatches.lots);
+    expect(partial.committedLots).toHaveLength(1);
+    const nearReceipt = partial.committedLots[0]!;
+    expect(nearReceipt.dispatchedQuantity).toBe(nearFull);
+    expect(nearReceipt.buyerTotalDebitDest).toBe(nearFull * 2);
+    expect(nearReceipt.buyerIntentId).toBe(dyadicBuyer.id);
+    expect(nearReceipt.sellerIntentId).toBe(dyadicSeller.id);
+    for (const [type, currency, rate] of [
+      ["FX_INPUT", destCurrency, 1.25],
+      ["FX_OUTPUT", sourceCurrency, 0.5],
+      ["TRANSPORT_FEE", destCurrency, 0.25],
+      ["IMPORT_TARIFF", destCurrency, 0.3125],
+      ["CONSUMPTION_TAX", destCurrency, 0.1875],
+    ] as const) {
+      const legs = partial.transactions.filter(tx => tx.type === type);
+      expect(legs).toHaveLength(1);
+      expect(legs[0]!.currencyId).toBe(currency);
+      expect(legs[0]!.moneyAmount).toBe(nearFull * rate);
+    }
+    expect(partial.world.states.get(originStateId)!.publicInventory.get(GOOD))
+      .toBe(8 - nearFull);
+    expect(partial.world.cohorts.get(buyer.cohortId)!.wallet.get(destCurrency))
+      .toBeCloseTo(30 - nearFull * 2, 12);
+    const nearPool = resolveCanonicalFxPool(partial.world, pairId).pool;
+    expect(nearPool.cash.get(sourceCurrency)).toBe(8 - nearFull * 0.5);
+    expect(nearPool.cash.get(destCurrency)).toBe(20 + nearFull * 1.25);
+    expect(partial.remainingCargoWeightByLink.get(route.linkId)).toBe(0);
+    const nearReplay = executePhase7LiveQuotedMixedTradePlan(world, context, {
+      ...dyadicInput, residualIntents: [...dyadicInput.residualIntents].reverse(),
+    }, nearState);
+    expect(nearReplay.transactions).toEqual(partial.transactions);
+    expect(nearReplay.committedLots).toEqual(partial.committedLots);
+    expect(nearReplay.phase8MainIntents).toEqual(partial.phase8MainIntents);
+    const overBudgetState = {
+      ...nearState, phase8MainIntents: [
+        dyadicSeller, { ...dyadicBuyer, maxSpend: nearFull },
+      ],
+    };
+    const overBudgetBefore = structuredClone(overBudgetState);
+    expect(() => executePhase7LiveQuotedMixedTradePlan(
+      world, context, dyadicInput, overBudgetState,
+    )).toThrow(/Phase-7 committed residual buyer destination-currency spend exceeds remaining intent budget/);
+    expect(overBudgetState).toEqual(overBudgetBefore);
+    expect(nearState).toEqual(nearBefore);
+    expect(dyadicInput).toEqual(dyadicBefore);
     // An ordinary missing frozen tax fact must still fail closed.
     expect(() => quotePhase7ActualMatchedLots(world, {
       ...context, phase1ConsumptionTaxes: {
