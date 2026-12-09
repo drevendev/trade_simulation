@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createM5PreviewScenario, M5_PREVIEW_TICK } from "../diagnostics/m5PreviewScenario";
+import { executeM5AutonomousRegionalTradeTick } from "./m5AutonomousRegionalTradeTick";
 import * as crossCurrencyDispatch from "./phase7CrossCurrencyDispatch";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
@@ -535,6 +537,108 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     expect(() => executePreparedMixedCurrencyTradePlan(f.world, illegal))
       .toThrow(/exceeds exact opening intent budget/);
     expect({ world: f.world, legal, illegal }).toEqual(before);
+  });
+
+  it("keeps one autonomous household BUY envelope across paid FX and MAIN journal rows", () => {
+    const { opening: initial, options } = createM5PreviewScenario();
+    const destination = [...initial.regions.values()].find(region =>
+      region.seed.key === "region:b4-chokepoint")!;
+    expect(destination).toBeDefined();
+    const iron = "good:iron" as GoodId;
+    const currency = destination.settlementCurrencyId;
+    const buyer = [...initial.cohorts.values()].find(cohort =>
+      cohort.seed.regionKey === destination.seed.key)!;
+    expect(buyer).toBeDefined();
+    const actor: ActorRef = { type: "COHORT", cohortId: buyer.cohortId };
+    const cap = 10_000;
+    const funded = { ...buyer, wallet: new Map(buyer.wallet).set(currency, 100_000) };
+    // Retain the real local closing seller but remove competing destination
+    // INPUT procurement in this detached fixture. The household cannot buy
+    // in Phase 4; the remaining two units are available to local MAIN.
+    const opening: WorldState = {
+      ...initial,
+      cohorts: new Map(initial.cohorts).set(buyer.cohortId, funded),
+      productionUnits: new Map([...initial.productionUnits].filter(([, unit]) =>
+        unit.seed.regionKey !== destination.seed.key || unit.status !== "ACTIVE")),
+    };
+    const before = structuredClone(opening);
+    const intent: MarketIntent = {
+      id: createMarketIntentId("mi:m5-fx-main-autonomous-household"),
+      actor, regionId: destination.regionId, goodId: iron, side: "BUY",
+      purpose: "CONSUMPTION", desiredQuantity: 10, maxSpend: cap,
+      inventoryBucket: "GENERAL", sourcePlanId: "plan:m5-fx-main-autonomous-household",
+    };
+    const upstream: PhaseHandler = (world, context) => {
+      if (context.phase === 1) return {
+        ...context, effectiveJurisdictionByRegion: new Map(
+          [...world.regions].map(([id, region]) => [id, region.controllerStateId] as const)),
+      };
+      return context.phase === 2 ? { ...context, householdMarketIntents: [intent] } : context;
+    };
+    let before8: WorldState | undefined;
+    let after8: WorldState | undefined;
+    const run = () => executeM5AutonomousRegionalTradeTick(
+      opening, M5_PREVIEW_TICK, upstream, (_phase, world) => world,
+      options, (phase, prior, next) => {
+        if (phase === 8) { before8 = prior; after8 = next; }
+      },
+    );
+    const result = run();
+    expect(result.phaseTrace).toEqual([...Array(16).keys()]);
+    expect(result.phaseBoundaryError).toBeUndefined();
+    expect(result.reconciliationErrors).toBeNull();
+    const paid = (result.context.phase7CommittedLots ?? []).filter(lot =>
+      lot.buyerIntentId === intent.id);
+    expect(paid.length).toBeGreaterThan(0);
+    const local = result.context.marketAllocations.filter(allocation =>
+      allocation.buyerIntentId === intent.id);
+    expect(local.length).toBeGreaterThan(0);
+    expect(local.every(allocation => allocation.quantity > 0)).toBe(true);
+    const outgoing = result.context.transactions.filter(tx =>
+      tx.source !== undefined && actorRefKey(tx.source) === actorRefKey(actor) &&
+      tx.currencyId === currency);
+    const fx = outgoing.filter(tx => tx.phase === 7 &&
+      ["FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type));
+    const main = outgoing.filter(tx => tx.phase === 8 &&
+      ["MARKET_SALE", "CONSUMPTION_TAX"].includes(tx.type));
+    expect(fx.filter(tx => tx.type === "FX_INPUT")).toHaveLength(paid.length);
+    expect(main.filter(tx => tx.type === "MARKET_SALE")).toHaveLength(local.length);
+    expect(outgoing.filter(tx => tx.phase === 4)).toHaveLength(0);
+    expect(fx.map(tx => tx.moneyAmount).sort((a, b) => a! - b!))
+      .toEqual(paid.flatMap(lot => [...lot.buyerDebitAmountsDest!]).sort((a, b) => a - b));
+
+    // Independent exact integer oracle: units of the smallest positive
+    // binary64 value. No tolerance, production helper or rounded sum.
+    const bits = new DataView(new ArrayBuffer(8));
+    const units = (amount: number): bigint => {
+      expect(Number.isFinite(amount) && amount >= 0).toBe(true);
+      bits.setFloat64(0, amount);
+      const word = bits.getBigUint64(0);
+      const exponent = Number((word >> 52n) & 0x7ffn);
+      const fraction = word & ((1n << 52n) - 1n);
+      return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+    };
+    const sum = (rows: typeof outgoing) =>
+      rows.reduce((total, tx) => total + units(tx.moneyAmount!), 0n);
+    const residual = result.context.phase7MainIntents!.find(item => item.id === intent.id)!;
+    expect(residual.maxSpend).toBeGreaterThan(0);
+    expect(sum(fx) + units(residual.maxSpend!)).toBeLessThanOrEqual(units(cap));
+    expect(sum(main)).toBeLessThanOrEqual(units(residual.maxSpend!));
+    expect(sum(fx) + sum(main)).toBeLessThanOrEqual(units(cap));
+    expect(before8).toBeDefined();
+    expect(after8).toBeDefined();
+    const cash = (world: WorldState) => readActorWallet(world, actor).get(currency)!;
+    const inventory = (world: WorldState) =>
+      readMarketActorInventory(world, actor, "GENERAL", "buyer").get(iron) ?? 0;
+    expect(cash(before8!) - cash(after8!)).toBeCloseTo(
+      main.reduce((total, tx) => total + tx.moneyAmount!, 0), 7);
+    expect(inventory(after8!) - inventory(before8!)).toBeCloseTo(
+      local.reduce((total, allocation) => total + allocation.quantity, 0), 7);
+    const replay = run();
+    expect(replay.context.transactions).toEqual(result.context.transactions);
+    expect(replay.context.phase7CommittedLots).toEqual(result.context.phase7CommittedLots);
+    expect(replay.world.cohorts).toEqual(result.world.cohorts);
+    expect(opening).toEqual(before);
   });
 
   it.each([false, true])("rejects a corrupt FX receipt (clipped=%s) atomically", clipped => {
