@@ -31,6 +31,9 @@ export interface CommittedPhase7ShipmentLot {
   readonly dispatchedQuantity: number;
   /** Realized total buyer cash debit, denominated in destination currency. */
   readonly buyerTotalDebitDest: number;
+  /** Named destination-currency journal debits, when supplied by the dispatcher.
+   *  The scalar above remains the rounded observation, not extra authority. */
+  readonly buyerDebitAmountsDest?: readonly number[];
 }
 
 // A tick-local, executor-owned audit trail. This is NOT a persistent stock or a
@@ -82,6 +85,30 @@ function subtractExactObservable(
  * hide a small but material tail error after a very large earlier shipment.
  * This is a diagnostic only: planning envelopes remain binary64 Numbers.
  */
+export function exactCommittedBuyerDebit(
+  lot: CommittedPhase7ShipmentLot, moneyEpsilon: number,
+): ExactStockAmount {
+  positiveFinite(lot.buyerTotalDebitDest, "buyerTotalDebitDest");
+  const observed = exactFromNumber(lot.buyerTotalDebitDest);
+  const amounts = lot.buyerDebitAmountsDest;
+  if (amounts === undefined) return observed;
+  if (!Array.isArray(amounts) || amounts.length === 0) {
+    throw new Error("Phase-7 committed residual requires named buyer debit amounts");
+  }
+  let exact = EXACT_ZERO;
+  for (const amount of amounts) {
+    positiveFinite(amount, "buyerDebitAmountsDest");
+    exact = exactAdd(exact, exactFromNumber(amount));
+  }
+  const difference = exactSubtract(exact, observed);
+  const tolerance = exactFromNumber(moneyEpsilon);
+  if (exactCompare(difference, tolerance) > 0 ||
+      exactCompare(difference, exactNegate(tolerance)) < 0) {
+    throw new Error("Phase-7 committed residual named buyer debit differs from observed gross");
+  }
+  return exact;
+}
+
 function addCommitted(
   totals: Map<MarketIntentId, ExactStockAmount>,
   id: MarketIntentId,
@@ -215,7 +242,7 @@ export function projectPhase8CommittedTradeResiduals(
     }
     seenShipmentIds.add(lot.shipmentId);
     positiveFinite(lot.dispatchedQuantity, "dispatchedQuantity");
-    positiveFinite(lot.buyerTotalDebitDest, "buyerTotalDebitDest");
+    const exactBuyerDebit = exactCommittedBuyerDebit(lot, numeric.moneyEpsilon);
 
     const seller = remaining.get(lot.sellerIntentId);
     const buyer = remaining.get(lot.buyerIntentId);
@@ -251,7 +278,9 @@ export function projectPhase8CommittedTradeResiduals(
     });
     addCommitted(committedQuantities, seller.id, lot.dispatchedQuantity);
     addCommitted(committedQuantities, buyer.id, lot.dispatchedQuantity);
-    addCommitted(committedBuyerSpend, buyer.id, lot.buyerTotalDebitDest);
+    committedBuyerSpend.set(buyer.id, exactAdd(
+      committedBuyerSpend.get(buyer.id) ?? EXACT_ZERO, exactBuyerDebit,
+    ));
   }
 
   // A fixed absolute tolerance is a TOTAL conservation budget per intent,
