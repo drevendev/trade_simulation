@@ -34,6 +34,17 @@ import {
   SettlementRefusedError,
 } from "./marketSettlementTransition";
 import { marketPriceKey } from "./phase6MarketPriceFormation";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
+
+/** Largest nonnegative binary64 budget not greater than exact wallet units.
+ * Wallet units are multiples of 2^-1074 and bounded by a finite opening balance.
+ * Discard only bits that a 53-bit binary64 significand cannot represent.
+ */
+function floorWalletBudget(units: bigint): number {
+  if (units === 0n) return 0;
+  const shift = Math.max(0, units.toString(2).length - 53);
+  return Number(units >> BigInt(shift)) * 2 ** (shift - 1074);
+}
 
 /**
  * Resolve the two side-effect-free tax-policy reads Handoff/04 section 2 allows market
@@ -149,13 +160,11 @@ export const createPhase8Handler = (options?: {
     const intents = getFixtureIntents(world, context);
     const fixtureMarketIds = getFixtureMarketIds?.(world);
     const quantityEpsilon = world.simulationConfig.numeric.quantityEpsilon ?? 1e-9;
-    const moneyEpsilon = world.simulationConfig.numeric.moneyEpsilon ?? 1e-9;
-
     // One post-Phase-7 balance per actor and settlement currency. Unlike a
     // pre-clearing reservation across all intents, this ledger advances ONLY
     // by realized Phase-8 allocations. A sellerless/underfilled earlier good
     // must not consume money that a later, executable good could use.
-    const availableByWallet = new Map<string, number>();
+    const availableByWallet = new Map<string, bigint>();
     if (enforceLiveWalletBudgets) {
       const buyerIds = new Set<string>();
       for (const buyer of intents) {
@@ -179,7 +188,7 @@ export const createPhase8Handler = (options?: {
           if (!Number.isFinite(liveBalance) || liveBalance < 0) {
             throw new Error(`M5 Phase-8 BUY wallet ${key} must have finite nonnegative funds`);
           }
-          availableByWallet.set(key, liveBalance);
+          availableByWallet.set(key, scaled(liveBalance));
         }
       }
     }
@@ -411,7 +420,7 @@ export const createPhase8Handler = (options?: {
       // Reserve only for this executable market/good group, using the exact
       // buyer-specific gross price and requested quantity. Never carry an
       // unused forecast reservation into another market/good group.
-      const unreservedWithinGroup = new Map<string, number>();
+      const unreservedWithinGroup = new Map<string, bigint>();
       const budgetedBuyers = enforceLiveWalletBudgets
         ? orderedBuyers.map(buyer => {
           const key = JSON.stringify([actorRefKey(buyer.actor), marketCurrencyId]);
@@ -424,8 +433,14 @@ export const createPhase8Handler = (options?: {
           if (!Number.isFinite(requiredGross) || requiredGross < 0) {
             throw new Error(`M5 Phase-8 BUY intent ${buyer.id} has invalid gross demand`);
           }
-          const budget = Math.min(available, buyer.maxSpend!, requiredGross);
-          unreservedWithinGroup.set(key, Math.max(0, available - budget));
+          // Round down only at the Number-valued intent boundary. Retain the exact
+          // unused wallet units so later reservations cannot recreate spent cash.
+          // Exact authorization and representable cash are independent bounds.
+          // Earlier valid postings can round the physical balance down. A preview
+          // credit never increases the opening-wallet authorization.
+          const physicalCash = readActorWallet(settlementPreview, buyer.actor).get(marketCurrencyId) ?? 0;
+          const budget = Math.min(floorWalletBudget(available), physicalCash, buyer.maxSpend!, requiredGross);
+          unreservedWithinGroup.set(key, available - scaled(budget));
           return { ...buyer, maxSpend: budget };
         })
         : orderedBuyers;
@@ -461,6 +476,11 @@ export const createPhase8Handler = (options?: {
         getTaxationInfo: (buyer) => taxationForBuyer(buyer),
         acceptLiveAllocation: enforceLiveWalletBudgets
           ? (candidate) => {
+              // Group reservations precede individual binary64 postings. Refuse an
+              // unaffordable rounding tail before settlement, without swallowing a
+              // no-funds exception or changing a valid receipt/ordinal.
+              const physicalCash = readActorWallet(settlementPreview, candidate.buyer).get(marketCurrencyId) ?? 0;
+              if (candidate.quantity * candidate.buyerGrossUnitPrice > physicalCash) return false;
               try {
                 settlementPreview = executeAllocation(settlementPreview, context, candidate);
                 return true;
@@ -493,19 +513,18 @@ export const createPhase8Handler = (options?: {
         // Release every unused group reservation. Only actual gross debits
         // carry to the next deterministically ordered group. Sale proceeds
         // cannot be recycled before the atomic Phase-8 settlement transition.
-        const debitedByWallet = new Map<string, number>();
+        const debitedByWallet = new Map<string, bigint>();
         for (const allocation of allocations) {
           const key = JSON.stringify([actorRefKey(allocation.buyer), marketCurrencyId]);
           const debit = allocation.quantity * allocation.buyerGrossUnitPrice;
-          debitedByWallet.set(key, (debitedByWallet.get(key) ?? 0) + debit);
+          debitedByWallet.set(key, (debitedByWallet.get(key) ?? 0n) + scaled(debit));
         }
         for (const [key, debit] of debitedByWallet) {
           const available = availableByWallet.get(key);
-          if (available === undefined || !Number.isFinite(debit) ||
-              debit < 0 || debit > available + moneyEpsilon) {
+          if (available === undefined || debit < 0n || debit > available) {
             throw new Error(`M5 Phase-8 buyer wallet ${key} overcommitted by clearing`);
           }
-          availableByWallet.set(key, Math.max(0, available - debit));
+          availableByWallet.set(key, available - debit);
         }
       }
 
