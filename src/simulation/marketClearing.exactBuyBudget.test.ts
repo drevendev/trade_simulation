@@ -138,8 +138,11 @@ function buildWorld(): WorldState {
 }
 
 describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
-  for (const reverseIds of [false, true]) {
-    it(`bounds actual wallet debit and both receipts, reversed=${reverseIds}`, () => {
+  for (const reverseQuantities of [false, true]) {
+    it(`bounds actual wallet debit and both receipts, reversed=${reverseQuantities}`, () => {
+      // Actor keys order PU before STATE regardless of intent IDs. Swap the
+      // quantities assigned to those fixed physical endpoints instead.
+      const requested = reverseQuantities ? [...witness].reverse() : [...witness];
       const original = buildWorld();
       const unit = [...original.productionUnits.values()].find(
         u => (u.outputInventory.get(FOOD) ?? 0) > 0,
@@ -157,12 +160,12 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
         productionUnits: new Map(original.productionUnits).set(unit.productionUnitId, {
           ...unit,
           wallet: new Map(unit.wallet).set(cur, 0),
-          outputInventory: new Map(unit.outputInventory).set(FOOD, witness[0]!),
+          outputInventory: new Map(unit.outputInventory).set(FOOD, requested[0]!),
         }),
         states: new Map(original.states).set(state.stateId, {
           ...state,
           treasury: new Map(state.treasury).set(cur, 0),
-          publicInventory: new Map(state.publicInventory).set(FOOD, witness[1]!),
+          publicInventory: new Map(state.publicInventory).set(FOOD, requested[1]!),
         }),
         cohorts: new Map(original.cohorts).set(buyer.cohortId, {
           ...buyer,
@@ -179,18 +182,18 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
       };
       const sellers: MarketIntent[] = [
         {
-          id: createMarketIntentId(reverseIds ? "mi:stock-2" : "mi:stock-1"),
+          id: createMarketIntentId("mi:stock-unit"),
           actor: { type: "PRODUCTION_UNIT", productionUnitId: unit.productionUnitId },
           regionId: region.regionId, goodId: FOOD, side: "SELL",
           purpose: "INVENTORY_REBALANCE", inventoryBucket: "OUTPUT",
-          desiredQuantity: witness[0]!, sourcePlanId: "plan:stock-unit",
+          desiredQuantity: requested[0]!, sourcePlanId: "plan:stock-unit",
         },
         {
-          id: createMarketIntentId(reverseIds ? "mi:stock-1" : "mi:stock-2"),
+          id: createMarketIntentId("mi:stock-state"),
           actor: { type: "STATE", stateId: state.stateId },
           regionId: region.regionId, goodId: FOOD, side: "SELL",
           purpose: "INVENTORY_REBALANCE", inventoryBucket: "GENERAL",
-          desiredQuantity: witness[1]!, sourcePlanId: "plan:stock-state",
+          desiredQuantity: requested[1]!, sourcePlanId: "plan:stock-state",
         },
       ];
       const ctx = { ...initializeTickContext(3, 42), phase: 8 };
@@ -209,6 +212,9 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
         },
       }, new Map(), 3, 1e-8, { value: 0 });
       expect(lots).toHaveLength(2);
+      expect(lots.map(lot => lot.sellerIntentId)).toEqual(sellers.map(seller => seller.id));
+      // The first lot fits on its own and must not be reduced by the cap.
+      expect(lots[0]!.quantity).toBe(requested[0]);
       const settled = applyMarketSettlementTransition(opening, {
         ...ctx, marketAllocations: lots,
       });
@@ -222,7 +228,7 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
       ];
       const [cash, unitCash, stateCash, goods, unitStock, stateStock] = balances(settled);
       expect(balances(settled)).toEqual(balances(projected));
-      expect(balances(opening)).toEqual([1, 0, 0, 0, ...witness]);
+      expect(balances(opening)).toEqual([1, 0, 0, 0, ...requested]);
       expect(units(1) - units(cash!)).toBeLessThanOrEqual(units(cap));
       const receipts = units(unitCash!) + units(stateCash!);
       expect(receipts).toBeGreaterThan(0n);
@@ -240,7 +246,7 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
       expect(goods).toBe(lots.reduce((sum, lot) => sum + lot.quantity, 0));
       for (const [index, stock] of [unitStock!, stateStock!].entries()) {
         const lot = lots.find(l => l.sellerIntentId === sellers[index]!.id)!;
-        expect(units(stock) + units(lot.quantity)).toBe(units(witness[index]!));
+        expect(units(stock) + units(lot.quantity)).toBe(units(requested[index]!));
       }
     });
   }
