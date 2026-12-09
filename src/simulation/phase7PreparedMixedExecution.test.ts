@@ -868,13 +868,18 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     ["BUY", [0.3, 0.2, 0.5]],
     ["SELL", [0.25, 0.25, 0.5]],
     ["BUY", [0.25, 0.25, 0.5]],
-  ] as const)("reconciles three fractional FX lots against one %s intent (%j)", (sharedSide, quantities) => {
+    // Two-digit shipment ordinals make canonical ID order differ from dispatch order.
+    ["SELL", [0.3, 0.2, ...Array(8).fill(0.03125), 0.125, 0.125]],
+    ["BUY", [0.3, 0.2, ...Array(8).fill(0.03125), 0.125, 0.125]],
+    ["SELL", [0.25, 0.125, ...Array(10).fill(0.0625)]],
+    ["BUY", [0.25, 0.125, ...Array(10).fill(0.0625)]],
+  ] as const)("reconciles fractional FX lots against one %s intent (%j)", (sharedSide, quantities) => {
     const f = fixture();
     const shared = { ...(sharedSide === "SELL" ? f.fx.selling : f.fx.buying), desiredQuantity: 1 };
     const other = sharedSide === "SELL" ? f.fx.buying : f.fx.selling;
     const split = quantities.map((quantity, index): MarketIntent => ({
-      ...other, id: createMarketIntentId("mi:7:order:" + index),
-      sourcePlanId: "plan:7:order:" + index, desiredQuantity: quantity,
+      ...other, id: createMarketIntentId("mi:7:order:" + String(index).padStart(2, "0")),
+      sourcePlanId: "plan:7:order:" + String(index).padStart(2, "0"), desiredQuantity: quantity,
     }));
     const sellers = sharedSide === "SELL" ? [shared] : split;
     const buyers = sharedSide === "BUY" ? [shared] : split;
@@ -895,7 +900,7 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       return {
         ...f.input, planInput,
         phase8MainIntents: order([shared, ...split]),
-        fxReservationByLotOrdinal: new Map(order([0, 1, 2]).map(ordinal =>
+        fxReservationByLotOrdinal: new Map(order(quantities.map((_, ordinal) => ordinal)).map(ordinal =>
           [ordinal, { ...reservation, requestId: "fx:req:receipt-order:" + ordinal }])),
       };
     };
@@ -903,20 +908,35 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     const reversed = build(true);
     const before = structuredClone({ world: f.world, input, reversed });
     const planned = preparePhase7TradePlan(f.world, f.world.simulationConfig, input.planInput);
-    expect(planned.actorMatches.lots).toHaveLength(3);
+    expect(planned.actorMatches.lots).toHaveLength(quantities.length);
     const result = executePreparedCrossCurrencyTradePlan(f.world, input);
     const replay = executePreparedCrossCurrencyTradePlan(f.world, reversed);
-    expect(result.committedLots).toHaveLength(3);
+    expect(result.committedLots).toHaveLength(quantities.length);
     expect(result.unfilledLotOrdinals).toEqual([]);
-    expect(result.transactions.filter(tx => tx.type === "FX_INPUT")).toHaveLength(3);
-    expect(result.transactions.filter(tx => tx.type === "FX_OUTPUT")).toHaveLength(3);
-    expect(result.transactions.filter(tx => tx.type === "SHIPMENT_DISPATCH")).toHaveLength(3);
+    expect(result.transactions.filter(tx => tx.type === "FX_INPUT")).toHaveLength(quantities.length);
+    expect(result.transactions.filter(tx => tx.type === "FX_OUTPUT")).toHaveLength(quantities.length);
+    expect(result.transactions.filter(tx => tx.type === "SHIPMENT_DISPATCH")).toHaveLength(quantities.length);
 
-    // Every quantity in this bounded witness is a multiple of 2^-55.
-    // Compare the actual receipts and residuals using integer arithmetic,
-    // never an epsilon as additional quantity authority.
-    const units = (quantity: number) => BigInt(quantity * 2 ** 55);
+    // Independent exact integer representation in units of 2^-1074, including
+    // any smaller binary64 quantity produced by conservative actual sizing.
+    const bits = new DataView(new ArrayBuffer(8));
+    const units = (quantity: number): bigint => {
+      expect(Number.isFinite(quantity) && quantity >= 0).toBe(true);
+      bits.setFloat64(0, quantity);
+      const raw = bits.getBigUint64(0);
+      const exponent = Number((raw >> 52n) & 0x7ffn);
+      const fraction = raw & ((1n << 52n) - 1n);
+      return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+    };
     const committed = result.committedLots;
+    if (quantities.length > 10) {
+      const dispatchIds = committed.map(lot => lot.shipmentId);
+      expect(dispatchIds[2]!.endsWith(":2")).toBe(true);
+      expect(dispatchIds[10]!.endsWith(":10")).toBe(true);
+      expect([...dispatchIds].sort()).not.toEqual(dispatchIds);
+      expect([...dispatchIds].sort().indexOf(dispatchIds[10]!))
+        .toBeLessThan([...dispatchIds].sort().indexOf(dispatchIds[2]!));
+    }
     const total = committed.reduce((sum, lot) => sum + units(lot.dispatchedQuantity), 0n);
     expect(total).toBeLessThanOrEqual(units(1));
     expect(committed.reduce((sum, lot) => sum + lot.dispatchedQuantity, 0)).toBeCloseTo(1, 14);
