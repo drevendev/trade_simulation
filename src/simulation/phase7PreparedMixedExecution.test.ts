@@ -958,7 +958,57 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     const residual = result.phase8MainIntents.find(intent => intent.id === shared.id)!;
     expect(units(residual.desiredQuantity) + total).toBeLessThanOrEqual(units(1));
     expect(residual.desiredQuantity).toBeCloseTo(0, 14);
+
+    // Reconstruct the exact and rounded prefixes in the projector's actual
+    // persistent shipment-ID order, independently of dispatch order. Record
+    // whether the legacy unconditional debit > before guard would refuse.
+    const canonical = [...committed].sort((a, b) =>
+      a.shipmentId < b.shipmentId ? -1 : a.shipmentId > b.shipmentId ? 1 : 0);
+    let rounded = shared.desiredQuantity;
+    let exact = units(shared.desiredQuantity);
+    const crossings: string[] = [];
+    for (const lot of canonical) {
+      const q = lot.dispatchedQuantity;
+      expect(units(q)).toBeLessThanOrEqual(exact);
+      if (q > rounded) crossings.push(lot.shipmentId);
+      rounded = Math.max(0, rounded - q);
+      exact -= units(q);
+    }
+    expect(units(residual.desiredQuantity)).toBeLessThanOrEqual(exact);
+
+    // Bind each receipt to its own actual destination-currency journal rows,
+    // not merely aggregate row counts or the rounded buyer debit.
+    const spending = new Map<string, bigint>();
+    for (const lot of committed) {
+      const bundleId = lot.shipmentId.replace(/^sh:/, "tb:");
+      const rows = result.transactions.filter(tx => tx.bundleId === bundleId &&
+        ["FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type));
+      expect(rows.map(tx => tx.type)).toEqual([
+        "FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX",
+      ]);
+      expect(rows.map(tx => tx.currencyId)).toEqual(
+        Array(4).fill(f.fxRoute.destination.settlementCurrencyId));
+      const amounts = rows.map(tx => tx.moneyAmount!);
+      expect(lot.buyerDebitAmountsDest).toEqual(amounts);
+      expect(lot.buyerTotalDebitDest).toBe(amounts.reduce((sum, amount) => sum + amount, 0));
+      spending.set(lot.buyerIntentId, (spending.get(lot.buyerIntentId) ?? 0n) +
+        amounts.reduce((sum, amount) => sum + units(amount), 0n));
+    }
+    for (const buyer of buyers) {
+      const carry = result.phase8MainIntents.find(intent => intent.id === buyer.id)!;
+      expect(spending.has(buyer.id)).toBe(true);
+      expect(spending.get(buyer.id)! + units(carry.maxSpend!))
+        .toBeLessThanOrEqual(units(buyer.maxSpend!));
+    }
+
+    // Bounded native diagnostic, including the actual realized quantities.
+    // Zero crossings is a legitimate result, not proof of general reachability.
+    console.info("SLP-1295-03 canonical prefix", JSON.stringify({
+      sharedSide, requested: quantities, dispatch: committed.map(lot => lot.dispatchedQuantity),
+      canonical: canonical.map(lot => lot.dispatchedQuantity), crossings,
+    }));
     if (quantities[0] === 0.25) {
+      expect(crossings).toEqual([]);
       expect(committed.map(lot => lot.dispatchedQuantity)).toEqual([...quantities]);
       expect(residual.desiredQuantity).toBe(0);
     }
