@@ -114,7 +114,11 @@ function floorWalletBudget(units: bigint): number {
 =======
           // Round down only at the Number-valued intent boundary. Retain the exact
           // unused wallet units so later reservations cannot recreate spent cash.
-          const budget = Math.min(floorWalletBudget(available), buyer.maxSpend!, requiredGross);
+          // Exact authorization and representable cash are independent bounds.
+          // Earlier valid postings can round the physical balance down. A preview
+          // credit never increases the opening-wallet authorization.
+          const physicalCash = readActorWallet(settlementPreview, buyer.actor).get(marketCurrencyId) ?? 0;
+          const budget = Math.min(floorWalletBudget(available), physicalCash, buyer.maxSpend!, requiredGross);
           unreservedWithinGroup.set(key, available - scaled(budget));
 >>>>>>> REPLACE
 <<<<<<< FIND
@@ -137,4 +141,18 @@ function floorWalletBudget(units: bigint): number {
           availableByWallet.set(key, Math.max(0, available - debit));
 =======
           availableByWallet.set(key, available - debit);
+>>>>>>> REPLACE
+<<<<<<< FIND
+          ? (candidate) => {
+              try {
+                settlementPreview = executeAllocation(settlementPreview, context, candidate);
+=======
+          ? (candidate) => {
+              // Group reservations precede individual binary64 postings. Refuse an
+              // unaffordable rounding tail before settlement, without swallowing a
+              // no-funds exception or changing a valid receipt/ordinal.
+              const physicalCash = readActorWallet(settlementPreview, candidate.buyer).get(marketCurrencyId) ?? 0;
+              if (candidate.quantity * candidate.buyerGrossUnitPrice > physicalCash) return false;
+              try {
+                settlementPreview = executeAllocation(settlementPreview, context, candidate);
 >>>>>>> REPLACE
