@@ -286,22 +286,23 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
   });
 
   it.each([
-    [8, -1], [8, 0], [8, 1], [9, -1], [9, 0], [9, 1],
-  ])("conserves named domestic debit legs at cap %s and tax delta %s", (cap, sign) => {
+    [8, 8, -1], [8, 8, 0], [8, 8, 1], [9, 9, -1], [9, 9, 0], [9, 9, 1],
+    [8, 9, 1], [9, 8, 1],
+  ])("conserves named domestic debit legs at matched cap %s, MAIN cap %s and tax delta %s", (matchedCap, mainCap, sign) => {
     const f = fixture();
-    const buyer = { ...f.dom.buying, maxSpend: cap };
+    const buyer = { ...f.dom.buying, maxSpend: matchedCap };
     const planInput: Phase7PreparedTradePlanInput = {
       ...f.input.planInput,
       actorsByTradePlanId: new Map(f.input.planInput.actorsByTradePlanId).set(DOMESTIC_ID, {
         sellers: [{ intent: f.dom.selling, residualQuantity: 5 }],
-        buyers: [{ intent: buyer, residualQuantity: 5, remainingBuyerSpend: cap }],
+        buyers: [{ intent: buyer, residualQuantity: 5, remainingBuyerSpend: matchedCap }],
       }),
     };
     const tax = 0.25 + sign * 2 ** -51;
     const input: Phase7PreparedMixedExecutionInput = {
       ...f.input, planInput,
       phase8MainIntents: f.input.phase8MainIntents.map(intent =>
-        intent.id === buyer.id ? buyer : intent),
+        intent.id === buyer.id ? { ...buyer, maxSpend: mainCap } : intent),
       sameCurrencyTermsByTradePlanId: new Map(f.input.sameCurrencyTermsByTradePlanId)
         .set(DOMESTIC_ID, {
           sellerNetUnitPrice: 3, transportFeePerUnitDest: 0.5,
@@ -313,11 +314,13 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, planInput);
     expect(prepared.actorMatches.lots.find(lot => lot.tradePlanId === DOMESTIC_ID)?.quantity).toBe(2);
 
-    if (cap === 8 && sign === 1) {
+    if (sign === 1 && (matchedCap === 8 || mainCap === 8)) {
       // The rounded gross is 8, but the four named debits total 8 + 2^-50.
       expect(6 + 1 + 0.5 + 2 * tax).toBe(8);
       expect(() => executePreparedMixedCurrencyTradePlan(f.world, input))
-        .toThrow(/exact.*(?:spend|debit|budget)/i);
+        .toThrow(matchedCap === 8
+          ? /buyer destination-currency spend exceeds exact matched BUY intent budget/
+          : /exceeds exact opening intent budget/);
     } else {
       const result = executePreparedMixedCurrencyTradePlan(f.world, input);
       const receipt = result.committedLots.find(lot => lot.buyerIntentId === buyer.id)!;
@@ -333,9 +336,9 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
       const unit = 2 ** 50;
       const namedUnits = rows.reduce((sum, tx) => sum + BigInt(tx.moneyAmount! * unit), 0n);
       // Residual may have finer binary precision in the under-cap case.
-      const maxResidual = Number(BigInt(cap * unit) - namedUnits) / unit;
+      const maxResidual = Number(BigInt(mainCap * unit) - namedUnits) / unit;
       expect(residual).toBeLessThanOrEqual(maxResidual);
-      if (cap === 9 && sign === 1) expect(residual).toBeLessThanOrEqual(1 - 2 ** -50);
+      if (mainCap === 9 && sign === 1) expect(residual).toBeLessThanOrEqual(1 - 2 ** -50);
     }
     expect(f.world).toEqual(worldBefore);
     expect(input).toEqual(inputBefore);
