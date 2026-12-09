@@ -421,6 +421,33 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     expect({ intents, lots }).toEqual(before);
   });
 
+  describe.each(["seller", "buyer"] as const)("Phase-8 exact remaining %s quantity", (owner) => {
+    it.each([
+      ["outward-rounded single receipt", [0.1], 0.8999999999999999],
+      ["outward-rounded cumulative receipt", [0.1, 0.1], 0.7999999999999999],
+      ["already conservative receipt", [0.3], 0.7],
+      ["exact dyadic remainder", [0.25, 0.125], 0.625],
+      ["exact saturation", [0.25, 0.75], 0],
+    ] as const)("never publishes additional quantity authority: %s", (_name, amounts, expected) => {
+      // Counterparty intents are exactly saturated; the target's quantity is
+      // independent of cash (all receipts carry an exactly representable debit).
+      const f = openingBoundFixture(owner, amounts);
+      const before = structuredClone(f);
+      const result = projectPhase8CommittedTradeResiduals(f.intents, f.lots);
+      const target = byId(result, owner === "seller" ? seller.id : buyer.id);
+      expect(target.desiredQuantity).toBe(expected);
+      const exactUsed = amounts.reduce(
+        (sum, quantity) => exactAdd(sum, exactFromNumber(quantity)), EXACT_ZERO,
+      );
+      expect(exactCompare(exactAdd(exactUsed, exactFromNumber(target.desiredQuantity)),
+        exactFromNumber(1))).not.toBe(1);
+      expect(projectPhase8CommittedTradeResiduals(
+        [...f.intents].reverse(), [...f.lots].reverse(),
+      )).toEqual(result);
+      expect(f).toEqual(before);
+    });
+  });
+
   it("retains legitimate repeated decimal receipts, canonical order and unchanged inputs", () => {
     const regularSeller = { ...seller, desiredQuantity: 2 };
     const regularBuyer = { ...buyer, desiredQuantity: 2, maxSpend: 2 };
