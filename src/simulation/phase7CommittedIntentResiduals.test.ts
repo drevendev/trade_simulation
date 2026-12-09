@@ -398,6 +398,29 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     });
   });
 
+  it.each([
+    ["outward-rounded single debit", [0.1], 0.8999999999999999],
+    ["outward-rounded cumulative debit", [0.1, 0.1], 0.7999999999999999],
+    ["already conservative debit", [0.3], 0.7],
+    ["exact dyadic remainder", [0.25, 0.125], 0.625],
+    ["exact saturation", [0.25, 0.75], 0],
+  ] as const)("never publishes additional Phase-8 spend authority: %s", (_name, debits, expected) => {
+    const intents = [seller, { ...buyer, maxSpend: 1 }];
+    const lots = debits.map((debit, i) => committed(`sh:cash-${i}`, 1, debit));
+    const before = structuredClone({ intents, lots });
+    const result = projectPhase8CommittedTradeResiduals(intents, lots);
+    const residual = byId(result, buyer.id).maxSpend!;
+    expect(residual).toBe(expected);
+    const exactUsed = debits.reduce(
+      (sum, debit) => exactAdd(sum, exactFromNumber(debit)), EXACT_ZERO,
+    );
+    expect(exactCompare(exactAdd(exactUsed, exactFromNumber(residual)), exactFromNumber(1)))
+      .not.toBe(1);
+    expect(projectPhase8CommittedTradeResiduals([...intents].reverse(), [...lots].reverse()))
+      .toEqual(result);
+    expect({ intents, lots }).toEqual(before);
+  });
+
   it("retains legitimate repeated decimal receipts, canonical order and unchanged inputs", () => {
     const regularSeller = { ...seller, desiredQuantity: 2 };
     const regularBuyer = { ...buyer, desiredQuantity: 2, maxSpend: 2 };
