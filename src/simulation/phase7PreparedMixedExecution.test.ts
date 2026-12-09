@@ -344,6 +344,75 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     expect(input).toEqual(inputBefore);
   });
 
+  it("bounds Phase-8 MAIN cash by exact named FX debits, not their rounded total", () => {
+    const f = fixture();
+    const sourceCurrency = f.fxRoute.source.settlementCurrencyId;
+    const destCurrency = f.fxRoute.destination.settlementCurrencyId;
+    expect(sourceCurrency).not.toBe(destCurrency);
+    const principal = quoteFx(f.world, f.fxRoute.pair, destCurrency, sourceCurrency, 6)
+      .requiredInputAmountAtDesiredOutput;
+    expect(principal).not.toBe(6);
+
+    // Independent integer oracle for this bounded fixture. Every tested
+    // amount is an exact multiple of 2^-53, including the tax perturbation.
+    const units = (amount: number) => BigInt(amount * 2 ** 53);
+    const sumUnits = (amounts: readonly number[]) =>
+      amounts.reduce((sum, amount) => sum + units(amount), 0n);
+    // Pick a downward-rounded witness from a fixed, tiny grid around the
+    // original tax. This is arithmetic only, not a search over executions.
+    // The grid works for either direction of the baseline non-unit FX rate.
+    const witness = Array.from({ length: 17 }, (_, i) => 0.25 + (i - 8) * 2 ** -53)
+      .map(tax => {
+        const legs = [principal, 1, 0.5, 2 * tax];
+        const cap = legs.reduce((sum, amount) => sum + amount, 0);
+        return { tax, legs, cap, exact: sumUnits(legs) };
+      }).find(item => item.exact > units(item.cap));
+    expect(witness).toBeDefined();
+    const { tax, legs, cap, exact } = witness!;
+    expect(exact).toBeGreaterThan(units(cap));
+
+    const withMainCap = (maxSpend: number): Phase7PreparedMixedExecutionInput => ({
+      ...f.input,
+      termsByTradePlanId: new Map(f.input.termsByTradePlanId).set(FX_ID, {
+        ...f.input.termsByTradePlanId.get(FX_ID)!, consumptionTaxPerUnitDest: tax,
+      }),
+      // Matched authorization and physical wallet remain nonbinding.
+      phase8MainIntents: f.input.phase8MainIntents.map(intent =>
+        intent.id === f.fx.buying.id ? { ...intent, maxSpend } : intent),
+    });
+    const legal = withMainCap(cap + 1);
+    const illegal = withMainCap(cap);
+    const before = structuredClone({ world: f.world, legal, illegal });
+    const result = executePreparedMixedCurrencyTradePlan(f.world, legal);
+    const receipt = result.committedLots.find(lot => lot.buyerIntentId === f.fx.buying.id)!;
+    expect(receipt.dispatchedQuantity).toBe(2);
+    const rows = result.transactions.filter(tx =>
+      tx.type === "FX_INPUT" || (tx.bundleId?.startsWith("tb:m5fx:7:" + FX_ID + ":") &&
+        ["TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type)));
+    expect(rows.map(tx => tx.type)).toEqual([
+      "FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX",
+    ]);
+    expect(rows.map(tx => tx.currencyId)).toEqual(Array(4).fill(destCurrency));
+    expect(rows.map(tx => tx.moneyAmount)).toEqual(legs);
+    expect(receipt.buyerDebitAmountsDest).toEqual(legs);
+    expect(receipt.buyerTotalDebitDest).toBe(cap);
+    const output = result.transactions.filter(tx => tx.type === "FX_OUTPUT");
+    expect(output).toHaveLength(1);
+    expect(output[0]?.currencyId).toBe(sourceCurrency);
+    expect(output[0]?.moneyAmount).toBe(6);
+    const residual = result.phase8MainIntents.find(intent => intent.id === f.fx.buying.id)!.maxSpend!;
+    expect(residual).toBeGreaterThan(0);
+    expect(sumUnits(rows.map(tx => tx.moneyAmount!)) + units(residual))
+      .toBeLessThanOrEqual(units(cap + 1));
+    expect(residual).toBeLessThan(1);
+
+    // The same real dispatch fits the rounded total exactly, but the
+    // opening MAIN envelope cannot authorize its positive exact excess.
+    expect(() => executePreparedMixedCurrencyTradePlan(f.world, illegal))
+      .toThrow(/exceeds exact opening intent budget/);
+    expect({ world: f.world, legal, illegal }).toEqual(before);
+  });
+
   it.each([false, true])("rejects a corrupt FX receipt (clipped=%s) atomically", clipped => {
     const f = fixture();
     const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, f.input.planInput);
