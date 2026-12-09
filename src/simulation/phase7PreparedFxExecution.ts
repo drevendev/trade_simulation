@@ -11,10 +11,10 @@
  */
 import type { RegionId, ShipmentId, StateId, TransportLinkId } from "../domain/id";
 import { actorRefKey } from "../domain/genesisLedger";
-import { EXACT_ZERO, exactAdd, exactFromNumber, type ExactStockAmount } from "../domain/exactStockAmount";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, type ExactStockAmount } from "../domain/exactStockAmount";
 import type { MarketIntent, MarketIntentId } from "./marketIntent";
 import {
-  capPhase7IntentDispatchQuantity,
+  capPhase7IntentDispatchQuantity, exactCommittedBuyerDebit,
   projectPhase8CommittedTradeResiduals,
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
@@ -270,7 +270,17 @@ function executePreparedCurrencyTradePlan(
   let capacity: ReadonlyMap<TransportLinkId, number> = input.remainingCargoWeightByLink;
   const committed: CommittedPhase7ShipmentLot[] = [];
   const committedQuantity = new Map<MarketIntentId, ExactStockAmount>();
-  const recordCommitted = (receipt: CommittedPhase7ShipmentLot): void => {
+  const committedSpend = new Map<MarketIntentId, ExactStockAmount>();
+  const recordCommitted = (receipt: CommittedPhase7ShipmentLot, tradePlanId: string): void => {
+    const exactDebit = exactCommittedBuyerDebit(receipt, moneyEpsilon);
+    const total = exactAdd(committedSpend.get(receipt.buyerIntentId) ?? EXACT_ZERO, exactDebit);
+    const authorized = input.planInput.actorsByTradePlanId.get(tradePlanId)?.buyers
+      .find(entry => entry.intent.id === receipt.buyerIntentId)?.remainingBuyerSpend;
+    if (authorized === undefined || !Number.isFinite(authorized) || authorized < 0 ||
+        exactCompare(total, exactFromNumber(authorized)) > 0) {
+      refuse("buyer destination-currency spend exceeds exact matched BUY intent budget");
+    }
+    committedSpend.set(receipt.buyerIntentId, total);
     committed.push(receipt);
     const quantity = exactFromNumber(receipt.dispatchedQuantity);
     for (const id of [receipt.sellerIntentId, receipt.buyerIntentId]) {
@@ -380,10 +390,11 @@ function executePreparedCurrencyTradePlan(
           actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
         refuse("committed domestic shipment, owner or journal does not match prepared lot");
       }
-      const charged = settled.newTransactions.filter(tx =>
+      const debitAmounts = settled.newTransactions.filter(tx =>
         tx.bundleId === bundleId && ["TRADE_GOODS_SALE", "TRANSPORT_FEE",
           "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type),
-      ).reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
+      ).map(tx => tx.moneyAmount ?? NaN);
+      const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
       if (!nearly(charged, gross, moneyEpsilon)) {
         refuse("actual domestic buyer debit contradicts gross quote");
       }
@@ -393,8 +404,8 @@ function executePreparedCurrencyTradePlan(
         originRegionId: candidate.originRegionId,
         destinationRegionId: candidate.destinationRegionId,
         goodId: candidate.goodId, dispatchedQuantity: lot.quantity,
-        buyerTotalDebitDest: charged,
-      });
+        buyerTotalDebitDest: charged, buyerDebitAmountsDest: debitAmounts,
+      }, lot.tradePlanId);
       world = settled.world;
       transactions = settled.transactions;
       capacity = settled.remainingCargoWeightByLink;
@@ -497,10 +508,11 @@ function executePreparedCurrencyTradePlan(
         actorRefKey(dispatch[0]!.destination!) !== actorRefKey(lot.buyer)) {
       refuse("committed FX shipment, owner or journal does not match prepared lot");
     }
-    const charged = settled.newTransactions.filter(tx =>
+    const debitAmounts = settled.newTransactions.filter(tx =>
       tx.type === "FX_INPUT" || tx.type === "TRANSPORT_FEE" ||
       tx.type === "IMPORT_TARIFF" || tx.type === "CONSUMPTION_TAX",
-    ).reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
+    ).map(tx => tx.moneyAmount ?? NaN);
+    const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
     // A clipped lot is repriced from its actual quantity, even when the
     // quantity difference is within epsilon. Only an exact full fill owes
     // the full-lot quote; actual sizing/journal reconciliation always applies.
@@ -515,8 +527,8 @@ function executePreparedCurrencyTradePlan(
       originRegionId: candidate.originRegionId,
       destinationRegionId: candidate.destinationRegionId,
       goodId: candidate.goodId, dispatchedQuantity: realized,
-      buyerTotalDebitDest: charged,
-    });
+      buyerTotalDebitDest: charged, buyerDebitAmountsDest: debitAmounts,
+    }, lot.tradePlanId);
     world = settled.world;
     transactions = settled.transactions;
     capacity = settled.remainingCargoWeightByLink;
