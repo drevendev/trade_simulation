@@ -120,6 +120,10 @@ export function capPhase7IntentDispatchQuantity(
   }
   // Nearest projection may round UP. Step down one representable value only
   // if necessary, producing the greatest binary64 at or below the exact cap.
+  return floorNonnegativeExact(remaining);
+}
+
+function floorNonnegativeExact(remaining: ExactStockAmount): number {
   let cap = projectExactToNumber(remaining);
   if (exactCompare(exactFromNumber(cap), remaining) > 0) {
     const bits = new DataView(new ArrayBuffer(8));
@@ -276,6 +280,19 @@ export function projectPhase8CommittedTradeResiduals(
       first.maxSpend, last.maxSpend, total, numeric.moneyEpsilon,
       "buyer destination-currency spend", id, orderedLots,
     );
+    // The Phase-8 maxSpend is a new spending authority, not merely an
+    // observation of the rounded Phase-7 subtraction. Never publish an
+    // outward-rounded remainder. Preserve the existing conservative residual
+    // and both the per-receipt and cumulative precision checks.
+    const exactRemaining = exactSubtract(exactFromNumber(first.maxSpend), total);
+    if (exactCompare(exactFromNumber(last.maxSpend), exactRemaining) > 0) {
+      const conservative = floorNonnegativeExact(exactRemaining);
+      assertCumulativeDebit(
+        first.maxSpend, conservative, total, numeric.moneyEpsilon,
+        "buyer destination-currency spend", id, orderedLots,
+      );
+      remaining.set(id, { ...last, maxSpend: conservative });
+    }
   }
 
   return stableOrderBy(remaining.values(), (intent) => intent.id);
