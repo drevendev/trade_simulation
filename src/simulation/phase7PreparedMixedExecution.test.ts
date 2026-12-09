@@ -6,7 +6,10 @@ import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { CohortId, CurrencyId, GoodId, TransportLinkId } from "../domain/id";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
-import { readActorWallet, readMarketActorInventory } from "./marketSettlementTransition";
+import { applyMarketSettlementTransition, readActorWallet, readMarketActorInventory } from "./marketSettlementTransition";
+import { createPhase8Handler } from "./phase8MainMarketClearing";
+import { marketPriceKey } from "./phase6MarketPriceFormation";
+import { executeMarketSettlement } from "./marketSettlement";
 import {
   phase7FxOutputKey, phase7RegionCashKey, phase7RegionGoodKey,
 } from "./phase7AggregateReservation";
@@ -405,6 +408,80 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     expect(sumUnits(rows.map(tx => tx.moneyAmount!)) + units(residual))
       .toBeLessThanOrEqual(units(cap + 1));
     expect(residual).toBeLessThan(1);
+
+    // Continue the SAME paid FX dispatch through the real local MAIN handler
+    // and physical settlement in a canonical tick. Use a single local seller
+    // at a unit net price and zero tax to isolate the inherited BUY envelope.
+    const localUnit = [...f.world.productionUnits.values()].find(unit =>
+      unit.seed.regionKey === f.fxRoute.destination.seed.key)!;
+    expect(localUnit).toBeDefined();
+    const localSeller: MarketIntent = {
+      id: createMarketIntentId("mi:7:fx-continuation:sell"),
+      actor: { type: "PRODUCTION_UNIT", productionUnitId: localUnit.productionUnitId },
+      regionId: f.fxRoute.destination.regionId, goodId: GOOD, side: "SELL",
+      purpose: "INVENTORY_REBALANCE", desiredQuantity: 4, minimumReserveQuantity: 0,
+      inventoryBucket: "OUTPUT", sourcePlanId: "plan:7:fx-continuation:sell",
+    };
+    const market = [...f.world.markets.values()].find(candidate =>
+      candidate.seed.regionKey === f.fxRoute.destination.seed.key)!;
+    expect(market).toBeDefined();
+    const opening: WorldState = {
+      ...f.world, productionUnits: new Map(f.world.productionUnits)
+        .set(localUnit.productionUnitId, {
+          ...localUnit, outputInventory: new Map(localUnit.outputInventory).set(GOOD, 4),
+        }),
+    };
+    const openingSnapshot = structuredClone(opening);
+    const clear = createPhase8Handler({
+      enforceLiveWalletBudgets: true,
+      taxPolicy: { getConsumptionTaxRate: () => 0, getCollectionEfficiency: () => 1 },
+      getFixtureIntents: (_world, context) => {
+        const buyer = context.phase7MainIntents?.find(i => i.id === f.fx.buying.id);
+        expect(buyer?.maxSpend).toBe(residual);
+        expect(buyer?.desiredQuantity).toBe(3);
+        return [localSeller, buyer!];
+      },
+    });
+    const run = () => executeM5PreparedTradeTick(
+      opening, 7, (world, context, pending) => {
+        if (context.phase === 1) return {
+          ...context, effectiveJurisdictionByRegion: new Map(
+            [...world.regions].map(([id, region]) => [id, region.controllerStateId])),
+        };
+        if (context.phase === 6) return {
+          ...context, marketPrices: new Map(context.marketPrices)
+            .set(marketPriceKey(market.marketId, GOOD), 1),
+        };
+        return clear(world, context, pending);
+      },
+      (phase, world, context) => phase === 8
+        ? applyMarketSettlementTransition(world, context) : world,
+      (_world, context) => ({
+        ...legal, tick: context.tick, priorTransactions: context.transactions,
+        effectiveJurisdictionByRegion: context.effectiveJurisdictionByRegion,
+      }),
+    );
+    const continued = run();
+    expect(continued.phaseTrace).toEqual([...Array(16).keys()]);
+    expect(continued.reconciliationErrors).toBeNull();
+    expect(continued.phaseBoundaryError).toBeUndefined();
+    expect(continued.context.marketAllocations).toHaveLength(1);
+    const allocation = continued.context.marketAllocations[0]!;
+    expect(allocation.buyerIntentId).toBe(f.fx.buying.id);
+    expect(allocation.sellerIntentId).toBe(localSeller.id);
+    expect(allocation.quantity).toBe(residual);
+    const localReceipt = executeMarketSettlement(allocation, 7, 8, { value: 0 });
+    expect(localReceipt.consumptionTaxTransaction).toBeNull();
+    const localDebit = localReceipt.marketSaleTransaction.moneyAmount!;
+    expect(localDebit).toBe(residual);
+    expect(exact + units(localDebit)).toBeLessThanOrEqual(units(cap + 1));
+    expect(exact + units(1)).toBeGreaterThan(units(cap + 1));
+    expect(readMarketActorInventory(continued.world, localSeller.actor, "OUTPUT")
+      .get(GOOD)).toBeCloseTo(4 - residual, 12);
+    expect(continued.context.transactions.filter(tx => tx.type === "FX_INPUT"))
+      .toHaveLength(1);
+    expect(continued.context.marketAllocations).toEqual(run().context.marketAllocations);
+    expect(opening).toEqual(openingSnapshot);
 
     // The same real dispatch fits the rounded total exactly, but the
     // opening MAIN envelope cannot authorize its positive exact excess.
