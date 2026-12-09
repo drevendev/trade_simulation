@@ -269,6 +269,19 @@ export function projectPhase8CommittedTradeResiduals(
       numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
       id, orderedLots,
     );
+    // Phase-8 demand/supply is a planning authority. As with maxSpend,
+    // a rounded remainder must not authorize more than the opening intent
+    // less its exact committed receipts. Retain the cumulative precision gate.
+    const exactRemaining = exactSubtract(exactFromNumber(first.desiredQuantity), total);
+    if (exactCompare(exactFromNumber(last.desiredQuantity), exactRemaining) > 0) {
+      const conservative = floorNonnegativeExact(exactRemaining);
+      assertCumulativeDebit(
+        first.desiredQuantity, conservative, total,
+        numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
+        id, orderedLots,
+      );
+      remaining.set(id, { ...last, desiredQuantity: conservative });
+    }
   }
   for (const [id, total] of committedBuyerSpend) {
     const first = initial.get(id);
