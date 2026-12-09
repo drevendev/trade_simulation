@@ -862,6 +862,94 @@ function sharedBuyerAndRouteFixture() {
 }
 
 describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions", () => {
+  // SLP-1295-03: exercise real prepared FX dispatch, not fabricated receipts.
+  it.each([
+    ["SELL", [0.3, 0.2, 0.5]],
+    ["BUY", [0.3, 0.2, 0.5]],
+    ["SELL", [0.25, 0.25, 0.5]],
+    ["BUY", [0.25, 0.25, 0.5]],
+  ] as const)("reconciles three fractional FX lots against one %s intent (%j)", (sharedSide, quantities) => {
+    const f = fixture();
+    const shared = { ...(sharedSide === "SELL" ? f.fx.selling : f.fx.buying), desiredQuantity: 1 };
+    const other = sharedSide === "SELL" ? f.fx.buying : f.fx.selling;
+    const split = quantities.map((quantity, index): MarketIntent => ({
+      ...other, id: createMarketIntentId("mi:7:order:" + index),
+      sourcePlanId: "plan:7:order:" + index, desiredQuantity: quantity,
+    }));
+    const sellers = sharedSide === "SELL" ? [shared] : split;
+    const buyers = sharedSide === "BUY" ? [shared] : split;
+    const build = (reverse: boolean): Phase7PreparedMixedExecutionInput => {
+      const order = <T,>(entries: readonly T[]): T[] => reverse ? [...entries].reverse() : [...entries];
+      const planInput: Phase7PreparedTradePlanInput = {
+        ...f.input.planInput,
+        opportunities: f.input.planInput.opportunities.filter(q => q.planId === FX_ID)
+          .map(q => ({ ...q, exportableQuantity: 1, residualImportDemandQuantity: 1, fxFeasibleQuantity: 1 })),
+        actorsByTradePlanId: new Map([[FX_ID, {
+          sellers: order(sellers).map(intent => ({ intent, residualQuantity: intent.desiredQuantity })),
+          buyers: order(buyers).map(intent => ({
+            intent, residualQuantity: intent.desiredQuantity, remainingBuyerSpend: intent.maxSpend!,
+          })),
+        }]]),
+      };
+      const reservation = f.input.fxReservationByLotOrdinal.get(f.fxOrdinal)!;
+      return {
+        ...f.input, planInput,
+        phase8MainIntents: order([shared, ...split]),
+        fxReservationByLotOrdinal: new Map(order([0, 1, 2]).map(ordinal =>
+          [ordinal, { ...reservation, requestId: "fx:req:receipt-order:" + ordinal }])),
+      };
+    };
+    const input = build(false);
+    const reversed = build(true);
+    const before = structuredClone({ world: f.world, input, reversed });
+    const planned = preparePhase7TradePlan(f.world, f.world.simulationConfig, input.planInput);
+    expect(planned.actorMatches.lots).toHaveLength(3);
+    const result = executePreparedCrossCurrencyTradePlan(f.world, input);
+    const replay = executePreparedCrossCurrencyTradePlan(f.world, reversed);
+    expect(result.committedLots).toHaveLength(3);
+    expect(result.unfilledLotOrdinals).toEqual([]);
+    expect(result.transactions.filter(tx => tx.type === "FX_INPUT")).toHaveLength(3);
+    expect(result.transactions.filter(tx => tx.type === "FX_OUTPUT")).toHaveLength(3);
+    expect(result.transactions.filter(tx => tx.type === "SHIPMENT_DISPATCH")).toHaveLength(3);
+
+    // Every quantity in this bounded witness is a multiple of 2^-55.
+    // Compare the actual receipts and residuals using integer arithmetic,
+    // never an epsilon as additional quantity authority.
+    const units = (quantity: number) => BigInt(quantity * 2 ** 55);
+    const committed = result.committedLots;
+    const total = committed.reduce((sum, lot) => sum + units(lot.dispatchedQuantity), 0n);
+    expect(total).toBeLessThanOrEqual(units(1));
+    expect(committed.reduce((sum, lot) => sum + lot.dispatchedQuantity, 0)).toBeCloseTo(1, 14);
+    for (const [ordinal, lot] of committed.entries()) {
+      const counterpart = split[ordinal]!;
+      const plannedLot = planned.actorMatches.lots[ordinal]!;
+      expect(sharedSide === "SELL" ? lot.sellerIntentId : lot.buyerIntentId).toBe(shared.id);
+      expect(sharedSide === "SELL" ? lot.buyerIntentId : lot.sellerIntentId).toBe(counterpart.id);
+      expect(lot.dispatchedQuantity).toBeGreaterThan(0);
+      expect(lot.dispatchedQuantity).toBeLessThanOrEqual(plannedLot.quantity);
+      expect(lot.dispatchedQuantity).toBeLessThanOrEqual(counterpart.desiredQuantity);
+      expect(lot.dispatchedQuantity).toBeCloseTo(quantities[ordinal]!, 14);
+      expect(result.world.shipments?.get(lot.shipmentId as import("../domain/id").ShipmentId)?.quantity)
+        .toBe(lot.dispatchedQuantity);
+      const residual = result.phase8MainIntents.find(intent => intent.id === counterpart.id)!;
+      expect(units(residual.desiredQuantity) + units(lot.dispatchedQuantity))
+        .toBeLessThanOrEqual(units(counterpart.desiredQuantity));
+    }
+    const residual = result.phase8MainIntents.find(intent => intent.id === shared.id)!;
+    expect(units(residual.desiredQuantity) + total).toBeLessThanOrEqual(units(1));
+    expect(residual.desiredQuantity).toBeCloseTo(0, 14);
+    if (quantities[0] === 0.25) {
+      expect(committed.map(lot => lot.dispatchedQuantity)).toEqual([...quantities]);
+      expect(residual.desiredQuantity).toBe(0);
+    }
+    expect(result.committedLots).toEqual(replay.committedLots);
+    expect(result.transactions).toEqual(replay.transactions);
+    expect(result.phase8MainIntents).toEqual(replay.phase8MainIntents);
+    expect(result.world.shipments).toEqual(replay.world.shipments);
+    expect(result.remainingCargoWeightByLink).toEqual(replay.remainingCargoWeightByLink);
+    expect({ world: f.world, input, reversed }).toEqual(before);
+  });
+
   it("does not dispatch a second FX shipment against already used link capacity", () => {
     const f = sharedBuyerAndRouteFixture();
     const linkId = f.fxRoute.link.linkId;
