@@ -562,6 +562,18 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
         unit.seed.regionKey !== destination.seed.key || unit.status !== "ACTIVE")),
     };
     const before = structuredClone(opening);
+    const closingSeller = [...opening.productionUnits.values()].find(unit =>
+      unit.seed.regionKey === destination.seed.key && unit.status === "CLOSING")!;
+    expect(closingSeller).toBeDefined();
+    const seller: ActorRef = { type: "PRODUCTION_UNIT", productionUnitId: closingSeller.productionUnitId };
+    // Force a partial import through the actual infrastructure/cargo authority:
+    // 150 * 0.85 / 32 = 3.984375, strictly below the 10-unit household demand.
+    expect(options.infrastructureFactors.size).toBe(1);
+    const partialOptions = {
+      ...options,
+      infrastructureFactors: new Map([...options.infrastructureFactors].map(
+        ([linkId]) => [linkId, 1 / 32] as const)),
+    };
     const intent: MarketIntent = {
       id: createMarketIntentId("mi:m5-fx-main-autonomous-household"),
       actor, regionId: destination.regionId, goodId: iron, side: "BUY",
@@ -579,7 +591,7 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     let after8: WorldState | undefined;
     const run = () => executeM5AutonomousRegionalTradeTick(
       opening, M5_PREVIEW_TICK, upstream, (_phase, world) => world,
-      options, (phase, prior, next) => {
+      partialOptions, (phase, prior, next) => {
         if (phase === 8) { before8 = prior; after8 = next; }
       },
     );
@@ -590,9 +602,26 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     const paid = (result.context.phase7CommittedLots ?? []).filter(lot =>
       lot.buyerIntentId === intent.id);
     expect(paid.length).toBeGreaterThan(0);
+    const imported = paid.reduce((total, lot) => total + lot.dispatchedQuantity, 0);
+    expect(imported, "positive partial import").toBeGreaterThan(0);
+    expect(imported, "cargo cap must leave household demand").toBeLessThan(intent.desiredQuantity);
+    expect(imported).toBeLessThanOrEqual(3.984375);
+    const residual = result.context.phase7MainIntents!.find(item => item.id === intent.id)!;
+    expect(residual, "household residual must survive Phase 7").toBeDefined();
+    expect(residual.desiredQuantity).toBeGreaterThan(0);
+    expect(residual.maxSpend).toBeGreaterThan(0);
+    expect(before8).toBeDefined();
+    expect(after8).toBeDefined();
+    const sellerResidual = result.context.phase7MainIntents!.find(item =>
+      item.side === "SELL" && item.goodId === iron && actorRefKey(item.actor) === actorRefKey(seller))!;
+    expect(sellerResidual, "local closing SELL must survive Phase 7").toBeDefined();
+    expect(sellerResidual.desiredQuantity).toBeGreaterThan(0);
+    expect(readMarketActorInventory(before8!, seller, "INPUT").get(iron) ?? 0)
+      .toBeGreaterThan(0);
     const local = result.context.marketAllocations.filter(allocation =>
       allocation.buyerIntentId === intent.id);
-    expect(local.length).toBeGreaterThan(0);
+    expect(local.length, "positive residual demand and local seller must clear").toBeGreaterThan(0);
+    expect(local.every(allocation => allocation.sellerIntentId === sellerResidual.id)).toBe(true);
     expect(local.every(allocation => allocation.quantity > 0)).toBe(true);
     const outgoing = result.context.transactions.filter(tx =>
       tx.source !== undefined && actorRefKey(tx.source) === actorRefKey(actor) &&
@@ -620,8 +649,11 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     };
     const sum = (rows: typeof outgoing) =>
       rows.reduce((total, tx) => total + units(tx.moneyAmount!), 0n);
-    const residual = result.context.phase7MainIntents!.find(item => item.id === intent.id)!;
-    expect(residual.maxSpend).toBeGreaterThan(0);
+    const exactImported = paid.reduce((total, lot) => total + units(lot.dispatchedQuantity), 0n);
+    const exactLocal = local.reduce((total, allocation) => total + units(allocation.quantity), 0n);
+    expect(exactImported + units(residual.desiredQuantity)).toBeLessThanOrEqual(units(intent.desiredQuantity));
+    expect(exactLocal).toBeLessThanOrEqual(units(residual.desiredQuantity));
+    expect(exactImported + exactLocal).toBeLessThanOrEqual(units(intent.desiredQuantity));
     expect(sum(fx) + units(residual.maxSpend!)).toBeLessThanOrEqual(units(cap));
     expect(sum(main)).toBeLessThanOrEqual(units(residual.maxSpend!));
     expect(sum(fx) + sum(main)).toBeLessThanOrEqual(units(cap));
@@ -634,6 +666,17 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
       main.reduce((total, tx) => total + tx.moneyAmount!, 0), 7);
     expect(inventory(after8!) - inventory(before8!)).toBeCloseTo(
       local.reduce((total, allocation) => total + allocation.quantity, 0), 7);
+    const sales = main.filter(tx => tx.type === "MARKET_SALE");
+    expect(sales.every(tx => tx.destination !== undefined &&
+      actorRefKey(tx.destination) === actorRefKey(seller) && tx.goodId === iron)).toBe(true);
+    expect(sales.reduce((total, tx) => total + units(tx.quantity!), 0n)).toBe(exactLocal);
+    const sellerStock = (world: WorldState) =>
+      readMarketActorInventory(world, seller, "INPUT").get(iron) ?? 0;
+    const sellerCash = (world: WorldState) => readActorWallet(world, seller).get(currency) ?? 0;
+    expect(sellerStock(before8!) - sellerStock(after8!)).toBeCloseTo(
+      local.reduce((total, allocation) => total + allocation.quantity, 0), 7);
+    expect(sellerCash(after8!) - sellerCash(before8!)).toBeCloseTo(
+      sales.reduce((total, tx) => total + tx.moneyAmount!, 0), 7);
     const replay = run();
     expect(replay.context.transactions).toEqual(result.context.transactions);
     expect(replay.context.phase7CommittedLots).toEqual(result.context.phase7CommittedLots);
