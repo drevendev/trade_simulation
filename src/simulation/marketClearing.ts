@@ -18,7 +18,7 @@ import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { assertFiniteCanonicalNumber } from "../domain/numeric";
 import { stableOrderBy } from "../domain/ordering";
 import type { MarketIntent, MarketIntentId } from "./marketIntent";
-import { exactBinary64QuantityWithinEpsilon } from "./marketClearing.exactBinary64Quantity";
+import { exactBinary64QuantityScaled as scaled, exactBinary64QuantityWithinEpsilon } from "./marketClearing.exactBinary64Quantity";
 import { buildExactMatchPlan, exactPlanWithinCapacities } from "./marketClearing.exactMatchPlan";
 
 /** Opaque market allocation ID (ma:...) */
@@ -349,9 +349,9 @@ function selectStableMatchPlan(
 
 /**
  * Find the largest representable nonnegative match quantity whose emitted
- * binary64 debit fits the BUY intent's remaining budget. Testing the actual
- * running sum matters: independently rounded seller fills can overdraw by
- * one ULP even when aggregate demand * grossPrice fits exactly.
+ * binary64 debit fits the exact remaining BUY authorization in units of 2^-1074.
+ * Accumulate the actual rounded per-lot debit exactly; adding debits as Numbers
+ * can hide an excess even when aggregate demand * grossPrice fits.
  *
  * Positive finite float64 bit patterns are monotonically ordered. Search
  * their 64-bit space rather than repeatedly subtracting an arbitrary haircut.
@@ -359,13 +359,12 @@ function selectStableMatchPlan(
 function affordableMatchQuantity(
   requested: number,
   grossPrice: number,
-  priorDebit: number,
-  maxSpend: number,
+  remainingDebit: bigint,
 ): number {
   // A zero-budget BUY cannot acquire a positive-priced lot. For a price
   // below one, subnormal positive quantities can round their debit to zero;
   // searching those representations must not convert no funds into stock.
-  if (maxSpend === 0) return 0;
+  if (remainingDebit === 0n) return 0;
   const bits = new DataView(new ArrayBuffer(8));
   bits.setFloat64(0, requested);
   let low = 0n;
@@ -374,7 +373,8 @@ function affordableMatchQuantity(
     const mid = (low + high + 1n) / 2n;
     bits.setBigUint64(0, mid);
     const candidate = bits.getFloat64(0);
-    if (priorDebit + candidate * grossPrice <= maxSpend) low = mid;
+    const debit = candidate * grossPrice;
+    if (Number.isFinite(debit) && scaled(debit) <= remainingDebit) low = mid;
     else high = mid - 1n;
   }
   bits.setBigUint64(0, low);
@@ -427,7 +427,7 @@ function materializeMatchPlan(
   // The plan is physically valid already; only an unaffordable rounding tail
   // may be reduced. Unfilled stock stays with the seller; no extra transfer or
   // allocation ID is generated for an unrepresentable positive tail.
-  const buyerDebitByIntent = new Map<MarketIntentId, number>();
+  const buyerDebitByIntent = new Map<MarketIntentId, bigint>();
   const prepared = plan.map((match) => {
     const taxInfo = input.getTaxationInfo(match.buyer, match.buyer.regionId, input.goodId);
     assertFiniteCanonicalNumber(taxInfo.assessedTaxRate, "assessedTaxRate for local allocation");
@@ -449,7 +449,10 @@ function materializeMatchPlan(
     if (typeof maxSpend !== "number" || !Number.isFinite(maxSpend) || maxSpend < 0) {
       throw new Error("Local clearing BUY intent must have finite nonnegative maxSpend");
     }
-    const previouslyCommitted = buyerDebitByIntent.get(match.buyer.id) ?? 0;
+    const previouslyCommitted = buyerDebitByIntent.get(match.buyer.id) ?? 0n;
+    const budget = scaled(maxSpend);
+    const remainingDebit = budget - previouslyCommitted;
+    if (remainingDebit < 0n) throw new Error("Local clearing BUY budget already exceeded");
     let quantity = match.quantity;
     if (grossUnitPrice > 0) {
       // Test the cash envelope before rounded multiplication: a subnormal
@@ -457,8 +460,11 @@ function materializeMatchPlan(
       // budget, that must never materialize as a free paid allocation.
       if (maxSpend === 0) {
         quantity = 0;
-      } else if (previouslyCommitted + quantity * grossUnitPrice > maxSpend) {
-        quantity = affordableMatchQuantity(quantity, grossUnitPrice, previouslyCommitted, maxSpend);
+      } else {
+        const requestedDebit = quantity * grossUnitPrice;
+        if (!Number.isFinite(requestedDebit) || scaled(requestedDebit) > remainingDebit) {
+          quantity = affordableMatchQuantity(quantity, grossUnitPrice, remainingDebit);
+        }
       }
     }
     // A positive physical lot cannot be transferred as a paid trade when its
@@ -488,8 +494,8 @@ function materializeMatchPlan(
         (typeof taxInfo.destinationStateId !== "string" || taxInfo.destinationStateId.trim() === "")) {
       throw new Error("Local clearing collected consumption tax has no State treasury destination");
     }
-    const nextCommitted = previouslyCommitted + buyerDebit;
-    if (nextCommitted > maxSpend) {
+    const nextCommitted = previouslyCommitted + scaled(buyerDebit);
+    if (nextCommitted > budget) {
       throw new Error("Local clearing emitted buyer debit exceeds maxSpend");
     }
     buyerDebitByIntent.set(match.buyer.id, nextCommitted);
