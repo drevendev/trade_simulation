@@ -37,9 +37,13 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
     { name: "reverse quantity order", requested: [b, a, a], cash: 1, skip: false },
     { name: "positive physical headroom", requested: [a, a, b], cash: 1 + 2 ** -51, skip: false },
     { name: "exact dyadic saturation", requested: [0.125, 0.125, 0.75], cash: 1, skip: false },
-  ];
-  for (const { name, requested, cash, skip } of cases) {
-    it(name, () => {
+  ].flatMap(c => [0, 1].map(taxRate => ({ ...c, taxRate })));
+  for (const { name, requested, cash, skip, taxRate } of cases) {
+    it(taxRate === 0 ? name : `${name} with collected tax`, () => {
+      // A dyadic net/tax split preserves the exact gross=1 witness. Rate 1 is
+      // a valid fixture boundary, not a change to the default tax policy.
+      const netPrice = taxRate === 0 ? 1 : 0.5;
+      const taxPerUnit = netPrice * taxRate;
       const world = buildInitialWorld(baselineScenario, baselineDefinitionPack,
         createDefaultSimulationConfig(), 42);
       const anchor = [...world.productionUnits.values()].find(u => (u.outputInventory.get(FOOD) ?? 0) > 0)!;
@@ -55,7 +59,7 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
       const opening: WorldState = {
         ...world,
         markets: new Map(world.markets).set(market.marketId, {
-          ...market, priceByGood: new Map(market.priceByGood).set(FOOD, 1).set(LATER, 1),
+          ...market, priceByGood: new Map(market.priceByGood).set(FOOD, netPrice).set(LATER, netPrice),
         }),
         productionUnits: new Map(world.productionUnits)
           .set(first.productionUnitId, { ...first, wallet: new Map(first.wallet).set(currency, 0),
@@ -97,8 +101,8 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
         computeEffectiveDemand: intent => intent.desiredQuantity,
         computeSellableQuantity: intent => intent.desiredQuantity,
         computeGrossUnitPrice: () => 1,
-        getTaxationInfo: () => ({ destinationStateId: state.stateId, assessedTaxRate: 0, collectionEfficiency: 1 }),
-      }, new Map(), 1, world.simulationConfig.numeric.quantityEpsilon, { value: 0 });
+        getTaxationInfo: () => ({ destinationStateId: state.stateId, assessedTaxRate: taxRate, collectionEfficiency: 1 }),
+      }, new Map(), netPrice, world.simulationConfig.numeric.quantityEpsilon, { value: 0 });
       expect(proposals.map(lot => lot.quantity)).toEqual(requested);
       expect(proposals.map(lot => lot.buyerIntentId)).toEqual(buys.map(intent => intent.id));
       expect(proposals.map(lot => actorRefKey(lot.seller))).toEqual(sellers.map(actorRefKey));
@@ -114,7 +118,7 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
       const context = { ...initializeTickContext(3, 42), phase: 8 };
       const run = (input: MarketIntent[], collectTelemetry: boolean) => createPhase8Handler({
         getFixtureIntents: () => input, enforceLiveWalletBudgets: true, collectTelemetry,
-        taxPolicy: { getConsumptionTaxRate: () => 0, getCollectionEfficiency: () => 1 },
+        taxPolicy: { getConsumptionTaxRate: () => taxRate, getCollectionEfficiency: () => 1 },
       })(opening, context, opening.pendingTransitions);
       const result = run(intents, true);
       const shuffled = run([...intents].reverse(), false);
@@ -130,6 +134,8 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
       expect(lots.map(lot => lot.quantity)).toEqual(skip ? [...expected, 0.25] : expected);
       expect(lots.map(lot => lot.id.split("/").at(-1))).toEqual(["1", "2", "3"]);
       expect(lots.every(lot => lot.buyerGrossUnitPrice === 1)).toBe(true);
+      expect(lots.every(lot => lot.sellerNetUnitPrice === netPrice)).toBe(true);
+      expect(lots.map(lot => lot.consumptionTaxAmount)).toEqual(lots.map(lot => lot.quantity * taxPerUnit));
       expect(lots.reduce((sum, lot) => sum + units(lot.quantity), 0n)).toBeLessThanOrEqual(units(cash));
       expect(result.marketClearingAggregates.get(marketPriceKey(market.marketId, FOOD))).toEqual({
         effectiveDemandQuantity: 1, offeredQuantity: 1,
@@ -144,9 +150,15 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
       const firstAfter = settled.productionUnits.get(first.productionUnitId)!;
       const secondAfter = settled.productionUnits.get(second.productionUnitId)!;
       const stateAfter = settled.states.get(state.stateId)!;
-      expect(firstAfter.wallet.get(currency)).toBe(requested[0]);
-      expect(secondAfter.wallet.get(currency)).toBe(requested[1]);
-      expect(stateAfter.treasury.get(currency)).toBe(skip ? 0.25 : requested[2]);
+      expect(firstAfter.wallet.get(currency)).toBe(requested[0]! * netPrice);
+      expect(secondAfter.wallet.get(currency)).toBe(requested[1]! * netPrice);
+      // The State is both a seller and the tax recipient. Replay its distinct
+      // credits in settlement order, without treating its net receipt as tax.
+      const expectedTreasury = lots.reduce((balance, lot) => {
+        const sellerCredit = lot.seller.type === "STATE" ? lot.quantity * netPrice : 0;
+        return (balance + sellerCredit) + lot.quantity * taxPerUnit;
+      }, 0);
+      expect(stateAfter.treasury.get(currency)).toBe(expectedTreasury);
       expect(firstAfter.outputInventory.get(FOOD)).toBe(0);
       expect(secondAfter.outputInventory.get(FOOD)).toBe(0);
       expect(stateAfter.publicInventory.get(FOOD)).toBe(skip ? requested[2] : 0);
@@ -157,10 +169,24 @@ describe("SLP-1319-01: same-group sequential cash feasibility", () => {
       expect(after.wallet.get(currency)!).toBeGreaterThanOrEqual(0);
       const counter = { value: 0 };
       const journal = lots.map(lot => executeMarketSettlement(lot, 3, 8, counter));
-      expect(counter.value).toBe(3);
+      expect(counter.value).toBe(taxRate === 0 ? 3 : 6);
       expect(new Set(journal.map(bundle => bundle.bundleId)).size).toBe(3);
-      expect(journal.map(bundle => bundle.marketSaleTransaction.moneyAmount)).toEqual(lots.map(lot => lot.quantity));
-      expect(journal.every(bundle => !bundle.consumptionTaxTransaction)).toBe(true);
+      expect(journal.map(bundle => bundle.marketSaleTransaction.moneyAmount)).toEqual(lots.map(lot => lot.quantity * netPrice));
+      if (taxRate === 0) {
+        expect(journal.every(bundle => !bundle.consumptionTaxTransaction)).toBe(true);
+      } else {
+        expect(journal.map(bundle => bundle.consumptionTaxTransaction?.moneyAmount))
+          .toEqual(lots.map(lot => lot.quantity * taxPerUnit));
+        for (const bundle of journal) {
+          expect(bundle.consumptionTaxTransaction!.originatingTransactionId).toBe(bundle.marketSaleTransaction.transactionId);
+          expect(bundle.consumptionTaxTransaction!.bundleId).toBe(bundle.bundleId);
+        }
+      }
+      const exactJournalDebit = journal.reduce((sum, bundle) => sum +
+        units(bundle.marketSaleTransaction.moneyAmount!) +
+        units(bundle.consumptionTaxTransaction?.moneyAmount ?? 0), 0n);
+      expect(exactJournalDebit).toBe(lots.reduce((sum, lot) => sum + units(lot.quantity), 0n));
+      expect(exactJournalDebit).toBeLessThanOrEqual(units(cash));
       expect(opening.cohorts.get(buyer.cohortId)!.wallet.get(currency)).toBe(cash);
       expect(opening.productionUnits.get(first.productionUnitId)!.outputInventory.get(FOOD)).toBe(requested[0]);
       expect(opening.productionUnits.get(second.productionUnitId)!.outputInventory.get(FOOD)).toBe(requested[1]);
