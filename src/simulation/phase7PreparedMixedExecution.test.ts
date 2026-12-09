@@ -285,6 +285,62 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     expect([...first.remainingCargoWeightByLink.values()]).toEqual([48, 48]);
   });
 
+  it.each([
+    [8, -1], [8, 0], [8, 1], [9, -1], [9, 0], [9, 1],
+  ])("conserves named domestic debit legs at cap %s and tax delta %s", (cap, sign) => {
+    const f = fixture();
+    const buyer = { ...f.dom.buying, maxSpend: cap };
+    const planInput: Phase7PreparedTradePlanInput = {
+      ...f.input.planInput,
+      actorsByTradePlanId: new Map(f.input.planInput.actorsByTradePlanId).set(DOMESTIC_ID, {
+        sellers: [{ intent: f.dom.selling, residualQuantity: 5 }],
+        buyers: [{ intent: buyer, residualQuantity: 5, remainingBuyerSpend: cap }],
+      }),
+    };
+    const tax = 0.25 + sign * 2 ** -51;
+    const input: Phase7PreparedMixedExecutionInput = {
+      ...f.input, planInput,
+      phase8MainIntents: f.input.phase8MainIntents.map(intent =>
+        intent.id === buyer.id ? buyer : intent),
+      sameCurrencyTermsByTradePlanId: new Map(f.input.sameCurrencyTermsByTradePlanId)
+        .set(DOMESTIC_ID, {
+          sellerNetUnitPrice: 3, transportFeePerUnitDest: 0.5,
+          tariffPerUnitDest: 0.25, consumptionTaxPerUnitDest: tax,
+        }),
+    };
+    const worldBefore = structuredClone(f.world);
+    const inputBefore = structuredClone(input);
+    const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, planInput);
+    expect(prepared.actorMatches.lots.find(lot => lot.tradePlanId === DOMESTIC_ID)?.quantity).toBe(2);
+
+    if (cap === 8 && sign === 1) {
+      // The rounded gross is 8, but the four named debits total 8 + 2^-50.
+      expect(6 + 1 + 0.5 + 2 * tax).toBe(8);
+      expect(() => executePreparedMixedCurrencyTradePlan(f.world, input))
+        .toThrow(/exact.*(?:spend|debit|budget)/i);
+    } else {
+      const result = executePreparedMixedCurrencyTradePlan(f.world, input);
+      const receipt = result.committedLots.find(lot => lot.buyerIntentId === buyer.id)!;
+      expect(receipt.dispatchedQuantity).toBe(2);
+      const rows = result.transactions.filter(tx =>
+        tx.bundleId?.startsWith("tb:m5:7:" + DOMESTIC_ID + ":") &&
+        ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type));
+      expect(rows.map(tx => tx.moneyAmount).sort((a, b) => a! - b!))
+        .toEqual([0.5, 2 * tax, 1, 6].sort((a, b) => a - b));
+      const residual = result.phase8MainIntents.find(intent => intent.id === buyer.id)!.maxSpend!;
+      expect(residual).toBeGreaterThanOrEqual(0);
+      // Use exact dyadic units at this fixture's scale, not a rounded gross.
+      const unit = 2 ** 50;
+      const namedUnits = rows.reduce((sum, tx) => sum + BigInt(tx.moneyAmount! * unit), 0n);
+      // Residual may have finer binary precision in the under-cap case.
+      const maxResidual = Number(BigInt(cap * unit) - namedUnits) / unit;
+      expect(residual).toBeLessThanOrEqual(maxResidual);
+      if (cap === 9 && sign === 1) expect(residual).toBeLessThanOrEqual(1 - 2 ** -50);
+    }
+    expect(f.world).toEqual(worldBefore);
+    expect(input).toEqual(inputBefore);
+  });
+
   it.each([false, true])("rejects a corrupt FX receipt (clipped=%s) atomically", clipped => {
     const f = fixture();
     const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, f.input.planInput);
