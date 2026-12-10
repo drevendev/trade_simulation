@@ -1025,9 +1025,10 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
   // directed routes through real genesis, not duplicated link/good candidates
   // or fabricated receipts. All three sources use the original FX pool.
   it.each([
-    [0.2, 0.3, 0.5],
-    [0.25, 0.25, 0.5],
-  ] as const)("reconciles one BUY across three distinct FX plans (%s, %s, %s)", (q0, q1, q2) => {
+    [0.2, 0.3, 0.5, false],
+    [0.25, 0.25, 0.5, false],
+    [0.2, 0.3, 0.5, true],
+  ] as const)("reconciles one BUY across three distinct FX plans (%s, %s, %s), varied fees=%s", (q0, q1, q2, variedFees) => {
     const original = fixture();
     const source = original.fxRoute.source;
     const destination = original.fxRoute.destination;
@@ -1079,6 +1080,20 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     const base = f.input.planInput;
     const quote = base.opportunities.find(item => item.planId === FX_ID)!;
     const terms = f.input.termsByTradePlanId.get(FX_ID)!;
+    // Arithmetic screening of the baseline FX rate and named debit formula
+    // selected these fees in dispatch order b/a/c (canonical a/b/c).
+    // Only actual native journal evidence can establish reachability.
+    const fees = variedFees ? [0.6, 0.01, 0.5] : [0.5, 0.5, 0.5];
+    const planTerms = fees.map(transportFeePerUnitDest => ({
+      ...terms, transportFeePerUnitDest,
+    }));
+    const fxUnit = quoteFx(world, f.fxRoute.pair,
+      f.fxRoute.destination.settlementCurrencyId,
+      f.fxRoute.source.settlementCurrencyId,
+      terms.sourceSellerNetUnitPrice,
+    ).requiredInputAmountAtDesiredOutput;
+    const grossUnits = planTerms.map(t => fxUnit + t.transportFeePerUnitDest +
+      t.tariffPerUnitDest + t.consumptionTaxPerUnitDest);
     const reservation = f.input.fxReservationByLotOrdinal.get(f.fxOrdinal)!;
     const planInput: Phase7PreparedTradePlanInput = {
       ...base,
@@ -1087,9 +1102,11 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
         originRegionId: link.fromRegionId, destinationRegionId: link.toRegionId,
         exportableQuantity: quantities[ordinal]!, residualImportDemandQuantity: quantities[ordinal]!,
         fxFeasibleQuantity: quantities[ordinal]!,
+        estimatedTransportUnitCostDest: fees[ordinal]!,
+        landedGrossUnitCostDest: grossUnits[ordinal]!,
         // Rank b, a, c with distinct profit margins, independent of input order.
-        destinationReferenceGrossUnitPrice: quote.landedGrossUnitCostDest + 12 - ordinal * 3,
-        destinationReferenceNetUnitPrice: quote.landedGrossUnitCostDest + 12 - ordinal * 3,
+        destinationReferenceGrossUnitPrice: grossUnits[ordinal]! + 12 - ordinal * 3,
+        destinationReferenceNetUnitPrice: grossUnits[ordinal]! + 12 - ordinal * 3,
       })),
       infrastructureFactors: new Map(links.map(link => [link.linkId, 1])),
       eligibleDirectedLinkIdsAtPhase1: new Set(links.map(link => link.linkId)),
@@ -1112,7 +1129,7 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     };
     const input: Phase7PreparedMixedExecutionInput = {
       ...f.input, planInput, phase8MainIntents: [buyer, ...sellers],
-      termsByTradePlanId: new Map(planIds.map(id => [id, terms])),
+      termsByTradePlanId: new Map(planIds.map((id, ordinal) => [id, planTerms[ordinal]!])),
       remainingCargoWeightByLink: new Map(links.map(link => [link.linkId, 50])),
       fxReservationByLotOrdinal: new Map(planIds.map((_, ordinal) =>
         [ordinal, { ...reservation, requestId: "fx:req:cross-plan:" + ordinal }])),
@@ -1180,6 +1197,9 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       ]);
       expect(rows.map(tx => tx.currencyId)).toEqual(Array(4).fill(f.fxRoute.destination.settlementCurrencyId));
       const amounts = rows.map(tx => tx.moneyAmount!);
+      const dispatchOrdinal = ids.indexOf(lot.shipmentId);
+      expect(dispatchOrdinal).toBeGreaterThanOrEqual(0);
+      expect(amounts[1]).toBe(lot.dispatchedQuantity * fees[dispatchOrdinal]!);
       expect(lot.buyerDebitAmountsDest).toEqual(amounts);
       expect(lot.buyerTotalDebitDest).toBe(amounts.reduce((sum, amount) => sum + amount, 0));
       const cash = amounts.reduce((sum, amount) => sum + units(amount), 0n);
@@ -1265,6 +1285,13 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     console.info("SLP-1295-03 distinct-plan tight cash prefixes", JSON.stringify({
       requested: quantities, tightCap, insufficientCap, prefixes: tightPrefixes,
     }));
+    if (variedFees) {
+      // The exact journal-leg sum and the rounded scalar must BOTH fit the
+      // exact remaining cap despite the old rounded-prefix guard crossing.
+      expect(tightPrefixes.filter(prefix => prefix.crossing).map(prefix => prefix.shipmentId))
+        .toEqual([ids[2]]);
+      expect(tightPrefixes.every(prefix => prefix.grossWithinExact)).toBe(true);
+    }
     const tightlyAuthorized = executePreparedCrossCurrencyTradePlan(world, tight);
     expect(tightlyAuthorized.committedLots).toEqual(result.committedLots);
     expect(tightlyAuthorized.transactions).toEqual(result.transactions);
