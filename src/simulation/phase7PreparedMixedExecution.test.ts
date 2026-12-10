@@ -1201,6 +1201,10 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       expect(result.committedLots.map(lot => lot.dispatchedQuantity)).toEqual(quantities);
       expect(quantityCrossings).toEqual([]);
       expect(carry.desiredQuantity).toBe(0);
+    } else {
+      expect(result.committedLots.map(lot => lot.dispatchedQuantity)).toEqual(quantities);
+      expect(quantityCrossings).toEqual([ids[2]]);
+      expect(exactQuantity).toBe(0n);
     }
     console.info("SLP-1295-03 distinct-plan prefixes", JSON.stringify({
       requested: quantities, rank: planIds, planned: planned.actorMatches.lots.map(lot => lot.quantity),
@@ -1213,6 +1217,67 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     expect(result.phase8MainIntents).toEqual(replay.phase8MainIntents);
     expect(result.world.shipments).toEqual(replay.world.shipments);
     expect(result.remainingCargoWeightByLink).toEqual(replay.remainingCargoWeightByLink);
+
+    // Derive the tightest representable MAIN cap from the actual journal legs,
+    // not the rounded gross. Positive finite binary64 bit patterns are ordered
+    // numerically, so binary search gives an independent exact ceiling oracle.
+    const committedCash = units(buyer.maxSpend!) - exactCash;
+    expect(committedCash).toBeGreaterThan(0n);
+    bits.setFloat64(0, buyer.maxSpend!);
+    let lo = 0n;
+    let hi = bits.getBigUint64(0);
+    const fromBits = (raw: bigint): number => {
+      bits.setBigUint64(0, raw);
+      return bits.getFloat64(0);
+    };
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1n;
+      if (units(fromBits(mid)) < committedCash) lo = mid + 1n;
+      else hi = mid;
+    }
+    const tightCap = fromBits(lo);
+    const insufficientCap = fromBits(lo - 1n);
+    expect(units(tightCap)).toBeGreaterThanOrEqual(committedCash);
+    expect(units(insufficientCap)).toBeLessThan(committedCash);
+    const withMainCap = (maxSpend: number): Phase7PreparedMixedExecutionInput => ({
+      ...input, phase8MainIntents: [{ ...buyer, maxSpend }, ...sellers],
+    });
+    const tight = withMainCap(tightCap);
+    const insufficient = withMainCap(insufficientCap);
+    const tightBefore = structuredClone(tight);
+    const insufficientBefore = structuredClone(insufficient);
+    let roundedTight = tightCap;
+    let exactTight = units(tightCap);
+    const tightPrefixes = canonical.map(lot => {
+      // These receipt amounts were reconciled with named journal rows above.
+      const named = lot.buyerDebitAmountsDest!.reduce((sum, amount) => sum + units(amount), 0n);
+      expect(named).toBeLessThanOrEqual(exactTight);
+      const observation = {
+        shipmentId: lot.shipmentId, roundedBefore: roundedTight,
+        exactBeforeUnits: exactTight.toString(), namedDebitUnits: named.toString(),
+        gross: lot.buyerTotalDebitDest, crossing: lot.buyerTotalDebitDest > roundedTight,
+        grossWithinExact: units(lot.buyerTotalDebitDest) <= exactTight,
+      };
+      exactTight -= named;
+      roundedTight = Math.max(0, roundedTight - lot.buyerTotalDebitDest);
+      return observation;
+    });
+    console.info("SLP-1295-03 distinct-plan tight cash prefixes", JSON.stringify({
+      requested: quantities, tightCap, insufficientCap, prefixes: tightPrefixes,
+    }));
+    const tightlyAuthorized = executePreparedCrossCurrencyTradePlan(world, tight);
+    expect(tightlyAuthorized.committedLots).toEqual(result.committedLots);
+    expect(tightlyAuthorized.transactions).toEqual(result.transactions);
+    expect(tightlyAuthorized.world.shipments).toEqual(result.world.shipments);
+    const tightCarry = tightlyAuthorized.phase8MainIntents.find(intent => intent.id === buyer.id)!;
+    expect(units(tightCarry.maxSpend!) + committedCash).toBeLessThanOrEqual(units(tightCap));
+    expect(executePreparedCrossCurrencyTradePlan(world, {
+      ...reversed, phase8MainIntents: [...tight.phase8MainIntents].reverse(),
+    })).toEqual(tightlyAuthorized);
+    expect(() => executePreparedCrossCurrencyTradePlan(world, insufficient))
+      .toThrow(/committed residual buyer destination-currency spend exceeds (remaining|exact opening) intent budget/);
+    expect(tight).toEqual(tightBefore);
+    expect(insufficient).toEqual(insufficientBefore);
 
     // Same prepared matches and physical wallet; only MAIN cash authority is
     // lowered. Refuse atomically at the residual projector, not at the matcher.
