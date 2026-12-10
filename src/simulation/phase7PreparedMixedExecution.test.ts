@@ -38,10 +38,9 @@ function addBudget<K>(map: Map<K, number>, key: K, amount: number): void {
 }
 
 /** Two legal directed routes are drawn from real baseline currencies/pools. */
-function fixture() {
-  const root = buildInitialWorld(
-    baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 47,
-  );
+function fixture(root = buildInitialWorld(
+  baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 47,
+), preferredFxRoute?: readonly [string, string]) {
   const cohorts = [...root.cohorts.values()];
   const fxPoolIds = [...root.monetaryAuthorities.values()].flatMap(authority =>
     [...authority.fxPools.keys()],
@@ -52,6 +51,8 @@ function fixture() {
     if (!source || !destination || link.travelTicks === undefined ||
         source.settlementCurrencyId === destination.settlementCurrencyId ||
         !destination.controllerStateId) return [];
+    if (preferredFxRoute && (source.seed.key !== preferredFxRoute[0] ||
+        destination.seed.key !== preferredFxRoute[1])) return [];
     const pair = fxPoolIds.find(pairId => {
       const pool = resolveCanonicalFxPool(root, pairId).pool;
       return (pool.baseCurrencyId === source.settlementCurrencyId &&
@@ -1018,6 +1019,209 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     expect(result.world.shipments).toEqual(replay.world.shipments);
     expect(result.remainingCargoWeightByLink).toEqual(replay.remainingCargoWeightByLink);
     expect({ world: f.world, input, reversed }).toEqual(before);
+  });
+
+  // SLP-1295-03: distinct ranked plans share one BUY. Build two extra
+  // directed routes through real genesis, not duplicated link/good candidates
+  // or fabricated receipts. All three sources use the original FX pool.
+  it.each([
+    [0.2, 0.3, 0.5],
+    [0.25, 0.25, 0.5],
+  ] as const)("reconciles one BUY across three distinct FX plans (%s, %s, %s)", (q0, q1, q2) => {
+    const original = fixture();
+    const source = original.fxRoute.source;
+    const destination = original.fxRoute.destination;
+    const extraSources = [...original.world.regions.values()].filter(region =>
+      region.regionId !== source.regionId &&
+      region.settlementCurrencyId === source.settlementCurrencyId &&
+      region.controllerStateId === source.controllerStateId &&
+      [...original.world.cohorts.values()].some(cohort => cohort.seed.regionKey === region.seed.key) &&
+      ![...original.world.transportLinks.values()].some(link =>
+        link.fromRegionId === region.regionId && link.toRegionId === destination.regionId),
+    ).slice(0, 2);
+    expect(extraSources).toHaveLength(2);
+    const extraSeeds = extraSources.map((region, index) => ({
+      ...original.fxRoute.link.seed,
+      key: "link:receipt-order-extra-" + index,
+      fromRegionKey: region.seed.key, toRegionKey: destination.seed.key,
+      bidirectional: false,
+    }));
+    const root = buildInitialWorld({
+      ...baselineScenario, transportLinks: [...baselineScenario.transportLinks, ...extraSeeds],
+    }, baselineDefinitionPack, createDefaultSimulationConfig(), 47);
+    const f = fixture(root, [source.seed.key, destination.seed.key]);
+    const links = [f.fxRoute.link, ...extraSeeds.map(seed => {
+      const link = [...f.world.transportLinks.values()].find(item => item.seed.key === seed.key);
+      if (!link) throw new Error("missing generated cross-plan test route");
+      return link;
+    })];
+    const planIds = ["plan:b", "plan:a", "plan:c"];
+    const quantities = [q0, q1, q2];
+    const buyer: MarketIntent = { ...f.fx.buying, desiredQuantity: 1 };
+    const cohorts = new Map(f.world.cohorts);
+    const transportLinks = new Map(f.world.transportLinks);
+    const sellers = links.map((link, ordinal): MarketIntent => {
+      const region = f.world.regions.get(link.fromRegionId)!;
+      const owner = [...cohorts.values()].find(cohort => cohort.seed.regionKey === region.seed.key)!;
+      cohorts.set(owner.cohortId, {
+        ...owner, householdInventory: new Map(owner.householdInventory).set(GOOD, 10),
+      });
+      transportLinks.set(link.linkId, { ...link, feeReceiver: f.fxRoute.link.feeReceiver });
+      return {
+        ...f.fx.selling, actor: { type: "COHORT", cohortId: owner.cohortId },
+        regionId: region.regionId, id: createMarketIntentId("mi:7:cross-plan:" + ordinal),
+        sourcePlanId: "plan:7:cross-plan:" + ordinal, desiredQuantity: quantities[ordinal]!,
+      };
+    });
+    const world: WorldState = { ...f.world, cohorts, transportLinks };
+    const base = f.input.planInput;
+    const quote = base.opportunities.find(item => item.planId === FX_ID)!;
+    const terms = f.input.termsByTradePlanId.get(FX_ID)!;
+    const reservation = f.input.fxReservationByLotOrdinal.get(f.fxOrdinal)!;
+    const planInput: Phase7PreparedTradePlanInput = {
+      ...base,
+      opportunities: links.map((link, ordinal) => ({
+        ...quote, planId: planIds[ordinal]!, linkId: link.linkId,
+        originRegionId: link.fromRegionId, destinationRegionId: link.toRegionId,
+        exportableQuantity: quantities[ordinal]!, residualImportDemandQuantity: quantities[ordinal]!,
+        fxFeasibleQuantity: quantities[ordinal]!,
+        // Rank b, a, c with distinct profit margins, independent of input order.
+        destinationReferenceGrossUnitPrice: quote.landedGrossUnitCostDest + 12 - ordinal * 3,
+        destinationReferenceNetUnitPrice: quote.landedGrossUnitCostDest + 12 - ordinal * 3,
+      })),
+      infrastructureFactors: new Map(links.map(link => [link.linkId, 1])),
+      eligibleDirectedLinkIdsAtPhase1: new Set(links.map(link => link.linkId)),
+      aggregateBudgets: {
+        ...base.aggregateBudgets,
+        exportableByOriginGood: new Map(sellers.map(intent =>
+          [phase7RegionGoodKey(intent.regionId, GOOD), 2])),
+        importDemandByDestinationGood: new Map([[phase7RegionGoodKey(buyer.regionId, GOOD), 2]]),
+      },
+      actorBudgets: {
+        ...base.actorBudgets,
+        sellerExportableByEndpoint: new Map(sellers.map(intent =>
+          [phase7SellerEndpointKey(intent), 2])),
+      },
+      actorsByTradePlanId: new Map(planIds.map((id, ordinal) => [id, {
+        sellers: [{ intent: sellers[ordinal]!, residualQuantity: quantities[ordinal]! }],
+        buyers: [{ intent: buyer, residualQuantity: 1, remainingBuyerSpend: buyer.maxSpend! }],
+      }])),
+      fxPairIdByTradePlanId: new Map(planIds.map(id => [id, f.fxRoute.pair])),
+    };
+    const input: Phase7PreparedMixedExecutionInput = {
+      ...f.input, planInput, phase8MainIntents: [buyer, ...sellers],
+      termsByTradePlanId: new Map(planIds.map(id => [id, terms])),
+      remainingCargoWeightByLink: new Map(links.map(link => [link.linkId, 50])),
+      fxReservationByLotOrdinal: new Map(planIds.map((_, ordinal) =>
+        [ordinal, { ...reservation, requestId: "fx:req:cross-plan:" + ordinal }])),
+    };
+    const reversed: Phase7PreparedMixedExecutionInput = {
+      ...input,
+      planInput: {
+        ...planInput, opportunities: [...planInput.opportunities].reverse(),
+        actorsByTradePlanId: new Map([...planInput.actorsByTradePlanId].reverse()),
+      },
+      phase8MainIntents: [...input.phase8MainIntents].reverse(),
+      fxReservationByLotOrdinal: new Map([...input.fxReservationByLotOrdinal].reverse()),
+    };
+    const before = structuredClone({ world, input, reversed });
+    const planned = preparePhase7TradePlan(world, world.simulationConfig, planInput);
+    expect(planned.rankedCandidates.map(candidate => candidate.tradePlanId)).toEqual(planIds);
+    expect(planned.actorMatches.lots.map(lot => lot.tradePlanId)).toEqual(planIds);
+    const result = executePreparedCrossCurrencyTradePlan(world, input);
+    const replay = executePreparedCrossCurrencyTradePlan(world, reversed);
+    expect(result.unfilledLotOrdinals).toEqual([]);
+    expect(result.committedLots).toHaveLength(3);
+    const ids = result.committedLots.map(lot => lot.shipmentId);
+    expect(ids).toEqual(planIds.map((id, ordinal) => "sh:m5fx:7:" + id + ":" + ordinal));
+    const canonical = [...result.committedLots].sort((a, b) =>
+      a.shipmentId < b.shipmentId ? -1 : a.shipmentId > b.shipmentId ? 1 : 0);
+    expect(canonical.map(lot => lot.shipmentId)).toEqual([ids[1], ids[0], ids[2]]);
+
+    // Independent integer arithmetic in units of 2^-1074.
+    const bits = new DataView(new ArrayBuffer(8));
+    const units = (amount: number): bigint => {
+      expect(Number.isFinite(amount) && amount >= 0).toBe(true);
+      bits.setFloat64(0, amount);
+      const raw = bits.getBigUint64(0);
+      const exponent = Number((raw >> 52n) & 0x7ffn);
+      const fraction = raw & ((1n << 52n) - 1n);
+      return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+    };
+    for (const [ordinal, lot] of result.committedLots.entries()) {
+      const seller = sellers[ordinal]!;
+      expect(lot.buyerIntentId).toBe(buyer.id);
+      expect(lot.sellerIntentId).toBe(seller.id);
+      expect(lot.dispatchedQuantity).toBeGreaterThan(0);
+      expect(lot.dispatchedQuantity).toBeLessThanOrEqual(planned.actorMatches.lots[ordinal]!.quantity);
+      expect(lot.dispatchedQuantity).toBeLessThanOrEqual(seller.desiredQuantity);
+      expect(lot.dispatchedQuantity).toBeCloseTo(quantities[ordinal]!, 14);
+      const shipment = result.world.shipments?.get(lot.shipmentId as import("../domain/id").ShipmentId);
+      expect(shipment?.quantity).toBe(lot.dispatchedQuantity);
+      const residual = result.phase8MainIntents.find(intent => intent.id === seller.id)!;
+      expect(units(residual.desiredQuantity) + units(lot.dispatchedQuantity))
+        .toBeLessThanOrEqual(units(seller.desiredQuantity));
+    }
+    let roundedQuantity = buyer.desiredQuantity;
+    let exactQuantity = units(roundedQuantity);
+    let roundedCash = buyer.maxSpend!;
+    let exactCash = units(roundedCash);
+    const quantityCrossings: string[] = [];
+    const cashCrossings: string[] = [];
+    const cashDebits: number[] = [];
+    for (const lot of canonical) {
+      const rows = result.transactions.filter(tx =>
+        tx.bundleId === lot.shipmentId.replace(/^sh:/, "tb:") &&
+        ["FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type));
+      expect(rows.map(tx => tx.type)).toEqual([
+        "FX_INPUT", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX",
+      ]);
+      expect(rows.map(tx => tx.currencyId)).toEqual(Array(4).fill(f.fxRoute.destination.settlementCurrencyId));
+      const amounts = rows.map(tx => tx.moneyAmount!);
+      expect(lot.buyerDebitAmountsDest).toEqual(amounts);
+      expect(lot.buyerTotalDebitDest).toBe(amounts.reduce((sum, amount) => sum + amount, 0));
+      const cash = amounts.reduce((sum, amount) => sum + units(amount), 0n);
+      expect(cash).toBeLessThanOrEqual(exactCash);
+      expect(units(lot.dispatchedQuantity)).toBeLessThanOrEqual(exactQuantity);
+      if (lot.dispatchedQuantity > roundedQuantity) quantityCrossings.push(lot.shipmentId);
+      if (lot.buyerTotalDebitDest > roundedCash) cashCrossings.push(lot.shipmentId);
+      exactQuantity -= units(lot.dispatchedQuantity);
+      exactCash -= cash;
+      roundedQuantity = Math.max(0, roundedQuantity - lot.dispatchedQuantity);
+      roundedCash = Math.max(0, roundedCash - lot.buyerTotalDebitDest);
+      cashDebits.push(lot.buyerTotalDebitDest);
+    }
+    const carry = result.phase8MainIntents.find(intent => intent.id === buyer.id)!;
+    expect(units(carry.desiredQuantity)).toBeLessThanOrEqual(exactQuantity);
+    expect(units(carry.maxSpend!)).toBeLessThanOrEqual(exactCash);
+    expect(carry.desiredQuantity).toBeCloseTo(0, 14);
+    if (q0 === 0.25) {
+      expect(result.committedLots.map(lot => lot.dispatchedQuantity)).toEqual(quantities);
+      expect(quantityCrossings).toEqual([]);
+      expect(carry.desiredQuantity).toBe(0);
+    }
+    console.info("SLP-1295-03 distinct-plan prefixes", JSON.stringify({
+      requested: quantities, rank: planIds, planned: planned.actorMatches.lots.map(lot => lot.quantity),
+      dispatch: result.committedLots.map(lot => lot.dispatchedQuantity),
+      canonical: canonical.map(lot => lot.dispatchedQuantity), quantityCrossings,
+      openingCash: buyer.maxSpend, cashDebits, cashCrossings,
+    }));
+    expect(result.committedLots).toEqual(replay.committedLots);
+    expect(result.transactions).toEqual(replay.transactions);
+    expect(result.phase8MainIntents).toEqual(replay.phase8MainIntents);
+    expect(result.world.shipments).toEqual(replay.world.shipments);
+    expect(result.remainingCargoWeightByLink).toEqual(replay.remainingCargoWeightByLink);
+
+    // Same prepared matches and physical wallet; only MAIN cash authority is
+    // lowered. Refuse atomically at the residual projector, not at the matcher.
+    const denied = {
+      ...input, phase8MainIntents: [{ ...buyer, maxSpend: 0 }, ...sellers],
+    };
+    const deniedBefore = structuredClone(denied);
+    expect(() => executePreparedCrossCurrencyTradePlan(world, denied))
+      .toThrow(/committed residual buyer destination-currency spend exceeds (remaining|exact opening) intent budget/);
+    expect(denied).toEqual(deniedBefore);
+    expect({ world, input, reversed }).toEqual(before);
   });
 
   it("does not dispatch a second FX shipment against already used link capacity", () => {
