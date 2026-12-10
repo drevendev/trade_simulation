@@ -306,3 +306,47 @@ describe("M5 #673 authoritative Phase-2/4/5 residual intake", () => {
     expect(context.productionMarketIntents![0]!.maxSpend).toBe(1);
   });
 });
+
+describe("M5 exhausted BUY authorization evidence", () => {
+  it.each([[0.1, 0.9, true], [0.2, 0.8, true], [0.125, 0.875, false], [0.3, 0.7, false]] as const)(
+    "checks exhausted BUY debit %s + %s before discarding demand",
+    (first, second, exceeds) => {
+      const f = fixture();
+      const buyer = { ...f.buyer, desiredQuantity: 2, maxSpend: 1 };
+      const receipts = [first, second].map((price, i) => ({
+        ...f.allocation("exhausted-" + i, 1), sellerNetUnitPrice: price, buyerGrossUnitPrice: price,
+      }));
+      const exact = (n: number): bigint => {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setFloat64(0, n, false);
+        const high = view.getUint32(0, false);
+        const low = view.getUint32(4, false);
+        const exponent = (high >>> 20) & 0x7ff;
+        const fraction = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+        return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+      };
+      expect(first + second).toBe(1);
+      expect(exact(first) + exact(second) > exact(1)).toBe(exceeds);
+      for (const phase of [6, 7] as const) {
+        for (const phase4MarketAllocations of [receipts, [...receipts].reverse()]) {
+          const context: TickContext = {
+            ...f.context, phase, productionMarketIntents: [buyer, f.seller, f.output],
+            phase4MarketAllocations,
+          };
+          if (exceeds) {
+            expect(() => derivePhase7PostProcurementIntents(f.world, context, phase))
+              .toThrow(/exceeds committed envelope/);
+          } else {
+            const result = derivePhase7PostProcurementIntents(f.world, context, phase);
+            expect(result.residualIntents.some(row => row.intent.id === buyer.id)).toBe(false);
+            expect(result.phase8MainIntents.some(row => row.id === buyer.id)).toBe(false);
+            expect(result.phase8MainIntents.find(row => row.id === f.consumption.id)?.maxSpend).toBe(20);
+          }
+          expect(context.phase4MarketAllocations.map(row => row.quantity)).toEqual([1, 1]);
+        }
+      }
+      expect(buyer.maxSpend).toBe(1);
+      expect(f.world.shipments?.size).toBe(0);
+    },
+  );
+});
