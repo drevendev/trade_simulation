@@ -1453,11 +1453,11 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     const carry = result.phase8MainIntents.find(intent => intent.id === seller.id)!;
     expect(units(carry.desiredQuantity)).toBeLessThanOrEqual(exact);
     expect(carry.desiredQuantity).toBeCloseTo(0, 14);
-    if (q0 === 0.25) {
-      expect(result.committedLots.map(lot => lot.dispatchedQuantity)).toEqual(quantities);
-      expect(crossings).toEqual([]);
-      expect(exact).toBe(0n);
-    }
+    expect(result.committedLots.map(lot => lot.dispatchedQuantity)).toEqual(quantities);
+    expect(exact).toBe(0n);
+    // Hosted execution measured the legacy rounded-prefix refusal at plan:c
+    // for the decimal case. Make this a required regression, not just stdout.
+    expect(crossings).toEqual(q0 === 0.25 ? [] : [ids[2]]);
     const initialStock = readMarketActorInventory(world, seller.actor, "GENERAL").get(GOOD)!;
     const finalStock = readMarketActorInventory(result.world, seller.actor, "GENERAL").get(GOOD)!;
     expect(initialStock - finalStock).toBeCloseTo(
@@ -1470,12 +1470,20 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     }));
     expect(executePreparedCrossCurrencyTradePlan(world, reversed)).toEqual(result);
     // Keep matched and physical authority unchanged; narrow only MAIN SELL.
-    const denied = { ...input, phase8MainIntents: [{ ...seller, desiredQuantity: 0.75 }, ...buyers] };
-    const deniedBefore = structuredClone(denied);
-    expect(() => executePreparedCrossCurrencyTradePlan(world, denied))
-      .toThrow(/committed residual seller quantity exceeds (remaining|exact opening) intent budget/);
-    expect(denied).toEqual(deniedBefore);
-    expect({ world, input, reversed }).toEqual(before);
+    // The final prepared lot exceeds the exact remaining 0.25 materially,
+    // so the pre-dispatch sizing guard refuses before residual projection.
+    for (const candidate of [input, reversed]) {
+      const denied = {
+        ...candidate, phase8MainIntents: candidate.phase8MainIntents.map(intent =>
+          intent.id === seller.id ? { ...intent, desiredQuantity: 0.75 } : intent),
+      };
+      const deniedBefore = structuredClone(denied);
+      expect(() => executePreparedCrossCurrencyTradePlan(world, denied))
+        .toThrow("Phase-7 prepared lot materially exceeds exact remaining intent quantity");
+      expect(denied).toEqual(deniedBefore);
+      expect({ world, input, reversed }).toEqual(before);
+    }
+    expect(executePreparedCrossCurrencyTradePlan(world, input)).toEqual(result);
   });
 
   it("does not dispatch a second FX shipment against already used link capacity", () => {
