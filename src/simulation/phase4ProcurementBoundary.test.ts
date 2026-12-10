@@ -4,6 +4,7 @@ import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPac
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { GoodId, ProductionUnitId, RegionId } from "../domain/id";
+import { createMarketAllocationId } from "./marketClearing";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
 import { mainMarketIntents, phase4ProcurementHandler, type M4ClosedEconomyOptions } from "./m4ClosedEconomyOrchestrator";
 import { createPhase8Handler } from "./phase8MainMarketClearing";
@@ -361,4 +362,46 @@ describe("M4 funded single-intent cross-pass BUY authorization (SLP-1319-02)", (
     expect(opening.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(2);
     expect(initial.transactions).toHaveLength(0);
   });
+});
+
+describe("M4 exhausted BUY authorization evidence", () => {
+  it.each([[0.1, 0.9, true], [0.2, 0.8, true], [0.125, 0.875, false], [0.3, 0.7, false]] as const)(
+    "checks a fully filled BUY even when rounded debit %s + %s equals its cap",
+    (first, second, exceeds) => {
+      const f = fixture(1, 2);
+      const currency = f.world.regions.get(f.regionId)!.settlementCurrencyId;
+      const unit = f.world.productionUnits.get(f.buyerId)!;
+      const world: WorldState = {
+        ...f.world, productionUnits: new Map(f.world.productionUnits).set(f.buyerId, {
+          ...unit, wallet: new Map(unit.wallet).set(currency, 2),
+        }),
+      };
+      const original = buy(f, 2, 1);
+      const seller = sell(f, "exhausted", "OUTPUT", 0, 2);
+      // Obtain the native allocation shape, then supply contradictory receipts
+      // directly at the carry boundary; this is not a settlement execution.
+      const funded = { ...original, maxSpend: 2 };
+      const pre = phase4ProcurementHandler(options(world))(
+        world, { ...initializeTickContext(1, 42), phase: 4, productionMarketIntents: [funded, seller] },
+        world.pendingTransitions,
+      );
+      const lot = pre.phase4MarketAllocations![0]!;
+      expect(lot).toBeDefined();
+      const receipts = [first, second].map((price, i) => ({
+        ...lot, id: createMarketAllocationId("ma:exhausted:" + i), quantity: 1, buyerGrossUnitPrice: price, sellerNetUnitPrice: price,
+      }));
+      expect(first + second).toBe(1);
+      expect(exactCashUnits(first) + exactCashUnits(second) > exactCashUnits(1)).toBe(exceeds);
+      for (const phase4MarketAllocations of [receipts, [...receipts].reverse()]) {
+        const context = { ...pre, phase: 8 as const, productionMarketIntents: [original, seller], phase4MarketAllocations };
+        if (exceeds) {
+          expect(() => mainMarketIntents(f.world, context)).toThrow(/exceeds original authorization/);
+        } else {
+          expect(mainMarketIntents(f.world, context)).toEqual([]);
+        }
+        expect(context.phase4MarketAllocations.map(row => row.quantity)).toEqual([1, 1]);
+      }
+      expect(original.maxSpend).toBe(1);
+    },
+  );
 });
