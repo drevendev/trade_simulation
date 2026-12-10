@@ -5,7 +5,9 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { GoodId, ProductionUnitId, RegionId } from "../domain/id";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
-import { phase4ProcurementHandler, type M4ClosedEconomyOptions } from "./m4ClosedEconomyOrchestrator";
+import { mainMarketIntents, phase4ProcurementHandler, type M4ClosedEconomyOptions } from "./m4ClosedEconomyOrchestrator";
+import { createPhase8Handler } from "./phase8MainMarketClearing";
+import { executeMarketSettlement } from "./marketSettlement";
 import { initializeTickContext } from "./tickOrchestrator";
 import { executeAllocation } from "./marketSettlementTransition";
 import { buildInitialWorld, type WorldState } from "./worldState";
@@ -285,6 +287,78 @@ describe("Phase-4 shared-wallet precision characterization (#1318)", () => {
     expect(opening.productionUnits.get(f.sellerId)!.wallet.get(currency)).toBe(0);
     expect(opening.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(first);
     expect(opening.productionUnits.get(f.sellerId)!.outputInventory.get(OTHER)).toBe(second);
+    expect(initial.transactions).toHaveLength(0);
+  });
+});
+
+describe("M4 funded single-intent cross-pass BUY authorization (SLP-1319-02)", () => {
+  it.each([
+    [0.1, 0.8999999999999999],
+    [0.2, 0.7999999999999999],
+    [0.125, 0.875],
+    [0.25, 0.75],
+    [0.3, 0.7],
+  ])("carries Phase-4 debit %s with conservative MAIN cap %s", (first, expected) => {
+    const f = fixture(1, 2);
+    const currency = f.world.regions.get(f.regionId)!.settlementCurrencyId;
+    const buyer = f.world.productionUnits.get(f.buyerId)!;
+    const seller = f.world.productionUnits.get(f.sellerId)!;
+    const opening: WorldState = {
+      ...f.world,
+      productionUnits: new Map(f.world.productionUnits)
+        .set(f.buyerId, {
+          ...buyer, wallet: new Map(buyer.wallet).set(currency, 2),
+          inputInventory: new Map(buyer.inputInventory).set(GOOD, 0),
+        })
+        .set(f.sellerId, { ...seller, wallet: new Map(seller.wallet).set(currency, 0) }),
+    };
+    const original = buy(f, 2, 1);
+    const preSeller = sell(f, "pre", "OUTPUT", 0, first);
+    // New Phase-5 output offer; the remaining physical stock already covers it.
+    const mainSeller = sell(f, "main", "OUTPUT", 0, 1);
+    const initial = { ...initializeTickContext(1, 42), phase: 4 };
+    const run = (reverse: boolean) => {
+      const preIntents = [original, preSeller];
+      const pre = phase4ProcurementHandler(options(opening))(
+        opening, { ...initial, productionMarketIntents: reverse ? [...preIntents].reverse() : preIntents },
+        opening.pendingTransitions,
+      );
+      const preLots = pre.phase4MarketAllocations ?? [];
+      expect(preLots.map(lot => lot.quantity)).toEqual([first]);
+      const afterPre = preLots.reduce((w, lot) => executeAllocation(w, pre, lot), opening);
+      const all = [...preIntents, mainSeller];
+      const main = { ...pre, phase: 8, productionMarketIntents: reverse ? [...all].reverse() : all };
+      const carried = mainMarketIntents(afterPre, main);
+      expect(carried.find(intent => intent.id === original.id)?.maxSpend).toBe(expected);
+      const result = createPhase8Handler({
+        getFixtureIntents: () => carried,
+        enforceLiveWalletBudgets: true,
+        taxPolicy: options(opening).taxPolicy,
+      })(afterPre, main, afterPre.pendingTransitions);
+      expect(result.marketAllocations.map(lot => lot.quantity)).toEqual([expected]);
+      const after = result.marketAllocations.reduce((w, lot) => executeAllocation(w, result, lot), afterPre);
+      const counter = { value: pre.transactions.length };
+      const mainSales = result.marketAllocations.map(lot =>
+        executeMarketSettlement(lot, 1, 8, counter).marketSaleTransaction);
+      const preSales = pre.transactions.filter(tx => tx.phase === 4 && tx.type === "MARKET_SALE");
+      expect(preSales.map(tx => tx.moneyAmount)).toEqual([first]);
+      expect(mainSales.map(tx => tx.moneyAmount)).toEqual([expected]);
+      const debits = [...preSales, ...mainSales].reduce((sum, tx) => sum + exactCashUnits(tx.moneyAmount!), 0n);
+      expect(debits).toBeLessThanOrEqual(exactCashUnits(original.maxSpend!));
+      if (first === 0.125 || first === 0.25) expect(debits).toBe(exactCashUnits(1));
+      else expect(debits).toBeLessThan(exactCashUnits(1));
+      expect(counter.value).toBe(pre.transactions.length + 1);
+      expect(new Set([...preSales, ...mainSales].map(tx => tx.transactionId)).size).toBe(2);
+      expect(after.productionUnits.get(f.buyerId)!.wallet.get(currency)).toBe(2 - first - expected);
+      expect(after.productionUnits.get(f.sellerId)!.wallet.get(currency)).toBe(first + expected);
+      expect(after.productionUnits.get(f.buyerId)!.inputInventory.get(GOOD)).toBe(first + expected);
+      expect(after.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(2 - first - expected);
+      return { preLots, mainLots: result.marketAllocations, preSales, mainSales, units: after.productionUnits };
+    };
+    expect(run(true)).toEqual(run(false));
+    expect(original.maxSpend).toBe(1);
+    expect(opening.productionUnits.get(f.buyerId)!.wallet.get(currency)).toBe(2);
+    expect(opening.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(2);
     expect(initial.transactions).toHaveLength(0);
   });
 });
