@@ -18,6 +18,7 @@ import { createDefaultSimulationConfig, type SimulationConfig } from "../config/
 import type { CurrencyId, GoodId, ProductionUnitId, RegionId } from "../domain/id";
 import { isFiniteCanonicalNumber } from "../domain/numeric";
 import { stableOrderBy } from "../domain/ordering";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 import {
   commitBudget,
   createMarketIntentId,
@@ -675,7 +676,7 @@ export function planProductionUnitPhase2(args: {
   }
 
   const inputIntents: MarketIntent[] = [];
-  let allocatedInputSpend = 0;
+  let remainingInputSpend = scaled(procurementCashEnvelope);
   for (const [goodId, weight] of stableOrderBy(weightEntries, ([goodId]) => String(goodId))) {
     const desiredQuantity = purchaseEntries.find(([candidate]) => candidate === goodId)?.[1] ?? 0;
     if (desiredQuantity <= planning.quantityEpsilon) {
@@ -684,11 +685,13 @@ export function planProductionUnitPhase2(args: {
     const proportionalSpend = totalWeight > planning.moneyEpsilon
       ? procurementCashEnvelope * weight / totalWeight
       : 0;
-    // Stable residual clamping keeps floating-point proportional allocation inside the
-    // authoritative envelope (e.g. x * w / w may round a few ulps above x).
-    const remainingProcurementBudget = Math.max(0, procurementCashEnvelope - allocatedInputSpend);
+    // Floor the exact residual to a representable Number before issuing authority.
+    // A rounded sum or nearest-rounded subtraction can hide a cumulative excess.
+    const shift = Math.max(0, remainingInputSpend.toString(2).length - 53);
+    const remainingProcurementBudget =
+      Number(remainingInputSpend >> BigInt(shift)) * 2 ** (shift - 1074);
     const maxSpend = Math.min(proportionalSpend, remainingProcurementBudget);
-    allocatedInputSpend += maxSpend;
+    remainingInputSpend -= scaled(maxSpend);
     const intent: MarketIntent = {
       id: createMarketIntentId(`mi:${tick}:${String(unit.productionUnitId)}:INPUT:${String(goodId)}`),
       actor: { type: "PRODUCTION_UNIT", productionUnitId: unit.productionUnitId },
