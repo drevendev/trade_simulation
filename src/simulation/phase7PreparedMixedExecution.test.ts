@@ -1066,7 +1066,9 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       cohorts.set(owner.cohortId, {
         ...owner, householdInventory: new Map(owner.householdInventory).set(GOOD, 10),
       });
-      transportLinks.set(link.linkId, { ...link, feeReceiver: f.fxRoute.link.feeReceiver });
+      transportLinks.set(link.linkId, {
+        ...link, feeReceiver: { type: "COHORT", cohortId: f.fxRoute.receiver.cohortId },
+      });
       return {
         ...f.fx.selling, actor: { type: "COHORT", cohortId: owner.cohortId },
         regionId: region.regionId, id: createMarketIntentId("mi:7:cross-plan:" + ordinal),
