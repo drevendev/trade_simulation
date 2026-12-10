@@ -251,3 +251,60 @@ describe("REQ-MARKET-003 clearing to stock and journal (#1318)", () => {
     });
   }
 });
+
+describe("REQ-MARKET-003 independent BUY intent envelopes for one actor (#1318)", () => {
+  for (const pass of ["MAIN", "PRE_PRODUCTION"] as const) {
+    it(`saturates two separate same-actor authorizations at different gross prices in ${pass}`, () => {
+      // The materializer owns per-intent authorization, not the actor wallet.
+      // An actor-keyed debit accumulator would exhaust the second intent before
+      // its first lot. Phase 8 separately owns the shared physical wallet.
+      const actor = { type: "CLAN", clanId: "c:shared-buyer" as ClanId } as const;
+      const buys: MarketIntent[] = [0.25, 0.5].map((quantity, i) => ({
+        id: createMarketIntentId("mi:shared-buyer-" + i), actor,
+        regionId, goodId, side: "BUY", purpose: "CONSUMPTION",
+        desiredQuantity: quantity, maxSpend: 0.5, sourcePlanId: "plan:shared-buyer-" + i,
+      }));
+      const sells: MarketIntent[] = [0.125, 0.125, 0.25, 0.25].map((quantity, i) => ({
+        id: createMarketIntentId("mi:shared-seller-" + i),
+        actor: { type: "CLAN", clanId: ("c:shared-seller-" + i) as ClanId },
+        regionId, goodId, side: "SELL", purpose: "INVENTORY_REBALANCE",
+        desiredQuantity: quantity, sourcePlanId: "plan:shared-seller-" + i,
+      }));
+      const taxRate = (intent: MarketIntent) => intent.id === buys[0]!.id ? 1 : 0;
+      const run = (reverse: boolean) => {
+        const counter = { value: 17 };
+        const before = JSON.stringify([buys, sells]);
+        const allocations = computeLocalClearing({
+          marketId, regionId, goodId, marketCurrencyId: currencyId, pass,
+          buyerIntents: reverse ? [...buys].reverse() : buys,
+          sellerIntents: reverse ? [...sells].reverse() : sells,
+          computeEffectiveDemand, computeSellableQuantity: intent => intent.desiredQuantity,
+          computeGrossUnitPrice: (intent, price) => price * (1 + taxRate(intent)),
+          getTaxationInfo: intent => ({
+            destinationStateId: treasury, assessedTaxRate: taxRate(intent), collectionEfficiency: 1,
+          }),
+        }, new Map(), 1, 1e-8, counter);
+        expect(counter.value).toBe(21);
+        expect(JSON.stringify([buys, sells])).toBe(before);
+        return allocations;
+      };
+      const lots = run(false);
+      expect(run(true)).toEqual(lots);
+      expect(lots.map(lot => lot.quantity)).toEqual([0.125, 0.125, 0.25, 0.25]);
+      expect(lots.map(lot => lot.buyerIntentId)).toEqual([buys[0]!.id, buys[0]!.id, buys[1]!.id, buys[1]!.id]);
+      expect(lots.map(lot => lot.sellerIntentId)).toEqual(sells.map(intent => intent.id));
+      expect(lots.map(lot => lot.buyerGrossUnitPrice)).toEqual([2, 2, 1, 1]);
+      expect(lots.map(lot => lot.consumptionTaxAmount)).toEqual([0.125, 0.125, 0, 0]);
+      const txCounter = { value: 0 };
+      for (const buy of buys) {
+        const owned = lots.filter(lot => lot.buyerIntentId === buy.id);
+        const exactGross = owned.reduce((sum, lot) => sum + units(lot.quantity * lot.buyerGrossUnitPrice), 0n);
+        expect(exactGross).toBe(units(buy.maxSpend!));
+        const journal = owned.map(lot => executeMarketSettlement(lot, 3, pass === "MAIN" ? 8 : 4, txCounter));
+        expect(journal.reduce((sum, bundle) => sum + units(bundle.marketSaleTransaction.moneyAmount!) +
+          units(bundle.consumptionTaxTransaction?.moneyAmount ?? 0), 0n)).toBe(exactGross);
+      }
+      expect(txCounter.value).toBe(6);
+    });
+  }
+});
