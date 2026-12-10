@@ -448,6 +448,61 @@ describe("M5 #670 committed Phase-7 -> Phase-8 MAIN residual projection", () => 
     });
   });
 
+  it.each([
+    ["exact remainder", 0, true, 0],
+    ["no conservative representation within epsilon", 1, false, 7],
+    ["outward midpoint with admissible floor", 4, true, 4],
+    ["inward nearest with admissible floor", 5, true, 3],
+  ] as const)("checks the final representability boundary: %s", (_name, extra, allowed, gap) => {
+    // At 10M the adjacent residuals are 2^-29 apart. All inputs in this
+    // fixture are exact multiples of 2^-32, so integer arithmetic is an
+    // independent oracle (not the production exact-stock/floor helpers).
+    const opening = 10_000_000;
+    const unit = 2 ** -32;
+    const ulp = 2 ** -29;
+    const debit = 0.25 + extra * unit;
+    const units = (amount: number) => BigInt(amount * 2 ** 32);
+    const exactRemaining = units(opening) - units(debit);
+    const nearest = opening - debit;
+    const nearestError = units(nearest) - exactRemaining;
+    const floor = nearestError > 0n ? nearest - ulp : nearest;
+    const floorGap = exactRemaining - units(floor);
+    expect(floorGap).toBe(BigInt(gap));
+    expect(units(floor)).toBeLessThanOrEqual(exactRemaining);
+    expect(units(floor + ulp)).toBeGreaterThan(exactRemaining);
+    expect(Math.abs(Number(nearestError)) * unit).toBeLessThanOrEqual(precision.moneyEpsilon);
+    expect(Number(floorGap) * unit <= precision.moneyEpsilon).toBe(allowed);
+
+    const intents = [seller, { ...buyer, maxSpend: opening }];
+    const lots = [{
+      ...committed("sh:representability", 1, debit),
+      buyerDebitAmountsDest: extra === 0 ? [0.25] : [0.25, extra * unit],
+    }];
+    const before = structuredClone({ intents, lots });
+    const run = (reverse: boolean) => projectPhase8CommittedTradeResiduals(
+      reverse ? [...intents].reverse() : intents,
+      reverse ? [...lots].reverse() : lots,
+    );
+    if (allowed) {
+      const result = run(false);
+      expect(byId(result, buyer.id).maxSpend).toBe(floor);
+      expect(byId(result, buyer.id).desiredQuantity).toBe(5);
+      expect(byId(result, seller.id).desiredQuantity).toBe(7);
+      expect(run(true)).toEqual(result);
+    } else {
+      // The nearest value passes reconciliation but over-authorizes; even
+      // the greatest conservative value would lose more than epsilon.
+      // Refusing is required regardless of the sequential-vs-final policy.
+      expect(nearestError).toBeGreaterThan(0n);
+      for (const reverse of [false, true]) {
+        expect(() => run(reverse)).toThrow(
+          /buyer destination-currency spend cumulative binary64 debit precision/,
+        );
+      }
+    }
+    expect({ intents, lots }).toEqual(before);
+  });
+
   it("retains legitimate repeated decimal receipts, canonical order and unchanged inputs", () => {
     const regularSeller = { ...seller, desiredQuantity: 2 };
     const regularBuyer = { ...buyer, desiredQuantity: 2, maxSpend: 2 };
