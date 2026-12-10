@@ -650,15 +650,17 @@ export function planProductionUnitPhase2(args: {
   }
 
   const investmentIntents: MarketIntent[] = [];
-  let allocatedInvestmentSpend = 0;
+  let remainingInvestmentSpend = scaled(investmentBudget);
   for (const [goodId, requiredCost] of stableOrderBy(investmentCostEntries, ([candidate]) => String(candidate))) {
     const desiredQuantity = investmentPurchaseEntries.find(([candidate]) => candidate === goodId)?.[1] ?? 0;
     const proportionalSpend = totalRequiredInvestmentCost > planning.moneyEpsilon
       ? investmentBudget * requiredCost / totalRequiredInvestmentCost
       : 0;
-    const remainingInvestmentBudget = Math.max(0, investmentBudget - allocatedInvestmentSpend);
+    const shift = Math.max(0, remainingInvestmentSpend.toString(2).length - 53);
+    const remainingInvestmentBudget =
+      Number(remainingInvestmentSpend >> BigInt(shift)) * 2 ** (shift - 1074);
     const maxSpend = Math.min(proportionalSpend, remainingInvestmentBudget);
-    allocatedInvestmentSpend += maxSpend;
+    remainingInvestmentSpend -= scaled(maxSpend);
     const intent: MarketIntent = {
       id: createMarketIntentId(`mi:${tick}:${String(unit.productionUnitId)}:INVESTMENT:${String(goodId)}`),
       actor: { type: "PRODUCTION_UNIT", productionUnitId: unit.productionUnitId },
