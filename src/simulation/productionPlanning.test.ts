@@ -685,10 +685,14 @@ describe("Phase-2 exact INPUT funding envelope (SLP-1319-03)", () => {
     { prices: [0.125, 0.875], cash: 10, mandatory: 0 },
     { prices: [small, large], cash: 1, mandatory: 0 },
     { prices: [0.125], cash: 10, mandatory: 0 },
+    { prices: [0.4, 0.9, 0.1], cash: 10, mandatory: 0 },
   ])("conserves the exact envelope with prices $prices and cash $cash", (row) => {
     const base = fixture();
-    const goods = (Object.keys(base.recipe.inputsPerBatch) as GoodId[])
-      .sort().slice(0, row.prices.length);
+    const candidates = row.prices.length === 3
+      ? Object.keys(base.world.definitionRegistry.goods).filter((id) => id !== base.recipe.outputGoodId)
+      : Object.keys(base.recipe.inputsPerBatch);
+    const goods = (candidates as GoodId[]).sort().slice(0, row.prices.length);
+    expect(goods).toHaveLength(row.prices.length);
     const unit: ProductionUnitState = {
       ...base.unit,
       seed: { ...base.unit.seed, condition: 1 },
@@ -747,6 +751,12 @@ describe("Phase-2 exact INPUT funding envelope (SLP-1319-03)", () => {
         expect(spends).toEqual(row.prices);
         expect(spends.reduce((sum, spend) => sum + exact(spend), 0n)).toBe(exact(cap));
       }
+      if (row.prices.length === 3) {
+        expect(cap).toBe(1.4000000000000001);
+        expect(spends).toEqual([0.4, 0.9000000000000001, 0.09999999999999998]);
+        expect(spends.reduce((sum, spend) => sum + spend, 0)).toBeGreaterThan(cap);
+        expect(spends.reduce((sum, spend) => sum + exact(spend), 0n)).toBe(exact(cap));
+      }
       const world: WorldState = {
         ...base.world,
         productionUnits: new Map([[unit.productionUnitId, unit]]),
@@ -763,6 +773,9 @@ describe("Phase-2 exact INPUT funding envelope (SLP-1319-03)", () => {
       expect(planned.productionMarketIntents).toEqual(result.inputIntents);
       expect(planned.productionPlans).toEqual([result.productionPlan]);
       expect(context.budgetLedger.commitmentsByEnvelope.size).toBe(0);
+      expect([...planned.budgetLedger.commitmentsByEnvelope.values()]).toEqual([
+        spends.reduce((sum, spend) => sum + exact(spend), 0n),
+      ]);
       expect(planned.transactions).toEqual([]);
       return result;
     };
