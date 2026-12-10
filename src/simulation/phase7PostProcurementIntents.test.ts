@@ -329,10 +329,10 @@ describe("M5 exhausted BUY authorization evidence", () => {
       expect(exact(first) + exact(second) > exact(1)).toBe(exceeds);
       for (const phase of [6, 7] as const) {
         for (const phase4MarketAllocations of [receipts, [...receipts].reverse()]) {
-          const context: TickContext = {
+          const context = {
             ...f.context, phase, productionMarketIntents: [buyer, f.seller, f.output],
             phase4MarketAllocations,
-          };
+          } satisfies TickContext;
           if (exceeds) {
             expect(() => derivePhase7PostProcurementIntents(f.world, context, phase))
               .toThrow(/exceeds committed envelope/);
