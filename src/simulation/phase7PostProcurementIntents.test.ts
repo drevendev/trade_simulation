@@ -243,4 +243,66 @@ describe("M5 #673 authoritative Phase-2/4/5 residual intake", () => {
     expect(result.phase8MainIntents.find(x => x.id === f.seller.id)?.desiredQuantity).toBe(10);
     expect(f.world.shipments?.size).toBe(0);
   });
+
+  it.each([
+    [0.1, 0.8999999999999999],
+    [0.2, 0.7999999999999999],
+    [0.125, 0.875],
+    [0.25, 0.75],
+    [0.3, 0.7],
+  ])("conservatively carries original BUY authorization after gross debit %s", (debit, expected) => {
+    const f = fixture();
+    const buyer = { ...f.buyer, maxSpend: 1 };
+    const allocation = {
+      ...f.allocation("funded", 1), sellerNetUnitPrice: debit, buyerGrossUnitPrice: debit,
+    };
+    const context: TickContext = {
+      ...f.context, productionMarketIntents: [buyer, f.seller, f.output],
+      phase4MarketAllocations: [allocation],
+    };
+    // Independent integer oracle using the two 32-bit words of binary64.
+    const exact = (n: number): bigint => {
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, n, false);
+      const high = view.getUint32(0, false);
+      const low = view.getUint32(4, false);
+      const exp = (high >>> 20) & 0x7ff;
+      const frac = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+      return exp === 0 ? frac : ((1n << 52n) | frac) << BigInt(exp - 1);
+    };
+    for (const phase of [6, 7] as const) {
+      const result = derivePhase7PostProcurementIntents(f.world, { ...context, phase }, phase);
+      const carried = result.residualIntents.find(row => row.intent.id === buyer.id)!;
+      const main = result.phase8MainIntents.find(row => row.id === buyer.id)!;
+      expect(carried.remainingBuyerSpend).toBe(expected);
+      expect(main.maxSpend).toBe(expected);
+      expect(exact(debit) + exact(main.maxSpend!)).toBeLessThanOrEqual(exact(1));
+      expect(main.desiredQuantity).toBe(7);
+      expect(result.phase8MainIntents.find(row => row.id === f.consumption.id)?.maxSpend).toBe(20);
+      expect(derivePhase7PostProcurementIntents(f.world, {
+        ...context, phase, productionMarketIntents: [...context.productionMarketIntents!].reverse(),
+      }, phase)).toEqual(result);
+    }
+    expect(buyer.maxSpend).toBe(1);
+    expect(allocation.quantity).toBe(1);
+  });
+
+  it("refuses exact cumulative BUY overdraw even when Number addition equals the cap", () => {
+    const f = fixture();
+    const context: TickContext = {
+      ...f.context,
+      productionMarketIntents: [{ ...f.buyer, maxSpend: 1 }, f.seller, f.output],
+      phase4MarketAllocations: [
+        { ...f.allocation("a", 1), sellerNetUnitPrice: 0.1, buyerGrossUnitPrice: 0.1 },
+        { ...f.allocation("b", 1), sellerNetUnitPrice: 0.9, buyerGrossUnitPrice: 0.9 },
+      ],
+    };
+    expect(0.1 + 0.9).toBe(1);
+    for (const allocations of [context.phase4MarketAllocations!, [...context.phase4MarketAllocations!].reverse()]) {
+      expect(() => derivePhase7PostProcurementIntents(f.world, {
+        ...context, phase4MarketAllocations: allocations,
+      })).toThrow(/exceeds committed envelope/);
+    }
+    expect(context.productionMarketIntents![0]!.maxSpend).toBe(1);
+  });
 });
