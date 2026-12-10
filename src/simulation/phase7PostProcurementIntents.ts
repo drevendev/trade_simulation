@@ -217,7 +217,14 @@ export function derivePhase7PostProcurementIntents(
       intent.desiredQuantity, filledQuantity.get(intent.id),
       quantityEpsilon, "remaining quantity",
     );
-    if (residualQuantity <= quantityEpsilon) continue;
+    if (residualQuantity <= quantityEpsilon) {
+      // Discarding an exhausted quantity does not excuse invalid committed spend.
+      // No residual is published here, so no Number projection is needed.
+      if (intent.side === "BUY" && (spentGross.get(intent.id) ?? 0n) > scaled(intent.maxSpend!)) {
+        throw new Error("Phase-7 intake remaining buyer spend exceeds committed envelope");
+      }
+      continue;
+    }
     if (intent.side === "BUY") {
       const remainingBuyerSpend = exactMoneyResidual(
         intent.maxSpend!, spentGross.get(intent.id),
