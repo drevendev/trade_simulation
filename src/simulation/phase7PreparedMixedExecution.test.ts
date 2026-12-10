@@ -1028,7 +1028,10 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     [0.2, 0.3, 0.5, false],
     [0.25, 0.25, 0.5, false],
     [0.2, 0.3, 0.5, true],
-  ] as const)("reconciles one BUY across three distinct FX plans (%s, %s, %s), varied fees=%s", (q0, q1, q2, variedFees) => {
+    [0.2, 0.3, 0.5, "named-authorized"],
+  ] as const)("reconciles one BUY across three distinct FX plans (%s, %s, %s), quote variant=%s", (q0, q1, q2, variant) => {
+    const variedFees = variant === true;
+    const namedAuthorized = variant === "named-authorized";
     const original = fixture();
     const source = original.fxRoute.source;
     const destination = original.fxRoute.destination;
@@ -1084,8 +1087,14 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     // selected these fees in dispatch order b/a/c (canonical a/b/c).
     // Only actual native journal evidence can establish reachability.
     const fees = variedFees ? [0.6, 0.01, 0.5] : [0.5, 0.5, 0.5];
-    const planTerms = fees.map(transportFeePerUnitDest => ({
-      ...terms, transportFeePerUnitDest,
+    // SLOPSTER's complementary witness: only plan b's unit tax changes.
+    // The tight named-leg total is predicted to fit exactly while the final
+    // rounded scalar is above the exact remainder. Do not prescribe policy here.
+    const taxes = namedAuthorized
+      ? [0.2500000000000022, 0.25, 0.25]
+      : Array(3).fill(terms.consumptionTaxPerUnitDest);
+    const planTerms = fees.map((transportFeePerUnitDest, ordinal) => ({
+      ...terms, transportFeePerUnitDest, consumptionTaxPerUnitDest: taxes[ordinal]!,
     }));
     const fxUnit = quoteFx(world, f.fxRoute.pair,
       f.fxRoute.destination.settlementCurrencyId,
@@ -1200,6 +1209,7 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       const dispatchOrdinal = ids.indexOf(lot.shipmentId);
       expect(dispatchOrdinal).toBeGreaterThanOrEqual(0);
       expect(amounts[1]).toBe(lot.dispatchedQuantity * fees[dispatchOrdinal]!);
+      expect(amounts[3]).toBe(lot.dispatchedQuantity * taxes[dispatchOrdinal]!);
       expect(lot.buyerDebitAmountsDest).toEqual(amounts);
       expect(lot.buyerTotalDebitDest).toBe(amounts.reduce((sum, amount) => sum + amount, 0));
       const cash = amounts.reduce((sum, amount) => sum + units(amount), 0n);
@@ -1283,7 +1293,7 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       return observation;
     });
     console.info("SLP-1295-03 distinct-plan tight cash prefixes", JSON.stringify({
-      requested: quantities, tightCap, insufficientCap, prefixes: tightPrefixes,
+      requested: quantities, variant, tightCap, insufficientCap, prefixes: tightPrefixes,
     }));
     if (variedFees) {
       // The exact journal-leg sum and the rounded scalar must BOTH fit the
@@ -1291,6 +1301,33 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       expect(tightPrefixes.filter(prefix => prefix.crossing).map(prefix => prefix.shipmentId))
         .toEqual([ids[2]]);
       expect(tightPrefixes.every(prefix => prefix.grossWithinExact)).toBe(true);
+    }
+    if (namedAuthorized) {
+      // Characterization of current draft behavior, NOT an acceptance criterion
+      // or a decision that rounded scalar gross owns spending authority.
+      expect(tightCap).toBe(4.003);
+      expect(exactTight).toBe(0n);
+      expect(tightPrefixes.filter(prefix => prefix.crossing).map(prefix => prefix.shipmentId))
+        .toEqual([ids[2]]);
+      expect(tightPrefixes.filter(prefix => !prefix.grossWithinExact).map(prefix => prefix.shipmentId))
+        .toEqual([ids[2]]);
+      const currentRefusal = /committed residual buyer destination-currency spend exceeds remaining intent budget/;
+      const reversedTight = {
+        ...reversed, phase8MainIntents: [...tight.phase8MainIntents].reverse(),
+      };
+      const reversedInsufficient = {
+        ...reversed, phase8MainIntents: [...insufficient.phase8MainIntents].reverse(),
+      };
+      const refusedBefore = structuredClone({ reversedTight, reversedInsufficient });
+      for (const candidate of [tight, reversedTight, insufficient, reversedInsufficient]) {
+        expect(() => executePreparedCrossCurrencyTradePlan(world, candidate)).toThrow(currentRefusal);
+      }
+      expect({ reversedTight, reversedInsufficient }).toEqual(refusedBefore);
+      expect(tight).toEqual(tightBefore);
+      expect(insufficient).toEqual(insufficientBefore);
+      expect({ world, input, reversed }).toEqual(before);
+      expect(executePreparedCrossCurrencyTradePlan(world, input)).toEqual(result);
+      return;
     }
     const tightlyAuthorized = executePreparedCrossCurrencyTradePlan(world, tight);
     expect(tightlyAuthorized.committedLots).toEqual(result.committedLots);
