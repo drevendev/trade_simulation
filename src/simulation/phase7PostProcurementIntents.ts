@@ -221,7 +221,7 @@ export function derivePhase7PostProcurementIntents(
     if (intent.side === "BUY") {
       const remainingBuyerSpend = exactMoneyResidual(
         intent.maxSpend!, spentGross.get(intent.id),
-        moneyEpsilon, "remaining buyer spend",
+        moneyEpsilon,
       );
       if (remainingBuyerSpend <= moneyEpsilon) continue;
       residualIntents.push({ intent, residualQuantity, remainingBuyerSpend });
