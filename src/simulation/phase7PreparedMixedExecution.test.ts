@@ -1343,6 +1343,56 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     expect(tight).toEqual(tightBefore);
     expect(insufficient).toEqual(insufficientBefore);
 
+    if (variedFees) {
+      // SLP-1295-03: isolate representability at the MAIN projection boundary.
+      // These deliberately oversized MAIN envelopes are diagnostic inputs,
+      // not claims that the autonomous planner would allocate such budgets.
+      // Prepared matches, live wallets and all actual FX journal legs stay
+      // identical to the already executed nonbinding case above.
+      const epsilon = world.simulationConfig.numeric.moneyEpsilon!;
+      expect(epsilon).toBe(1e-9);
+      const tolerance = units(epsilon);
+      const abs = (value: bigint) => value < 0n ? -value : value;
+      for (const opening of [2 ** 22, 10_000_000]) {
+        let rounded = opening;
+        for (const lot of canonical) {
+          const next = rounded - lot.buyerTotalDebitDest;
+          expect(next).toBeLessThan(rounded);
+          expect(abs(units(rounded) - units(next) - units(lot.buyerTotalDebitDest)))
+            .toBeLessThanOrEqual(tolerance);
+          rounded = next;
+        }
+        const cumulativeError = units(opening) - units(rounded) - committedCash;
+        const candidate = withMainCap(opening);
+        const reverseCandidate = {
+          ...reversed, phase8MainIntents: [...candidate.phase8MainIntents].reverse(),
+        };
+        const candidatesBefore = structuredClone({ candidate, reverseCandidate });
+        if (opening === 10_000_000) {
+          // Each receipt fits the absolute tolerance, but their cumulative
+          // signed drift exceeds it. Neither input ordering may publish carry.
+          expect(abs(cumulativeError)).toBeGreaterThan(tolerance);
+          for (const ordered of [candidate, reverseCandidate]) {
+            expect(() => executePreparedCrossCurrencyTradePlan(world, ordered))
+              .toThrow(/committed residual buyer destination-currency spend cumulative binary64 debit precision/);
+          }
+        } else {
+          expect(abs(cumulativeError)).toBeLessThanOrEqual(tolerance);
+          const control = executePreparedCrossCurrencyTradePlan(world, candidate);
+          expect(control.committedLots).toEqual(result.committedLots);
+          expect(control.transactions).toEqual(result.transactions);
+          expect(control.world.shipments).toEqual(result.world.shipments);
+          const controlCarry = control.phase8MainIntents.find(intent => intent.id === buyer.id)!;
+          const spentAndCarry = committedCash + units(controlCarry.maxSpend!);
+          expect(spentAndCarry).toBeLessThanOrEqual(units(opening));
+          expect(units(opening) - spentAndCarry).toBeLessThanOrEqual(tolerance);
+          expect(executePreparedCrossCurrencyTradePlan(world, reverseCandidate)).toEqual(control);
+        }
+        expect({ candidate, reverseCandidate }).toEqual(candidatesBefore);
+      }
+      expect({ world, input, reversed }).toEqual(before);
+    }
+
     // Same prepared matches and physical wallet; only MAIN cash authority is
     // lowered. Refuse atomically at the residual projector, not at the matcher.
     const denied = {
