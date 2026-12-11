@@ -10,6 +10,7 @@ import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { GoodId, MarketId, ProductionUnitId, RegionId, StateId } from "../domain/id";
 import { stableOrderBy } from "../domain/ordering";
 import { actorRefKey } from "../domain/genesisLedger";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 import { addLedgerRecord } from "./ledger";
 import {
   computeLocalClearing,
@@ -290,10 +291,10 @@ export function phase4ProcurementHandler(
 
 function phase4FillByIntent(context: TickContext): {
   readonly quantity: ReadonlyMap<string, number>;
-  readonly grossSpend: ReadonlyMap<string, number>;
+  readonly grossSpend: ReadonlyMap<string, bigint>;
 } {
   const quantity = new Map<string, number>();
-  const grossSpend = new Map<string, number>();
+  const grossSpend = new Map<string, bigint>();
   for (const allocation of context.phase4MarketAllocations ?? []) {
     quantity.set(
       String(allocation.buyerIntentId),
@@ -301,7 +302,7 @@ function phase4FillByIntent(context: TickContext): {
     );
     grossSpend.set(
       String(allocation.buyerIntentId),
-      (grossSpend.get(String(allocation.buyerIntentId)) ?? 0) + allocation.quantity * allocation.buyerGrossUnitPrice,
+      (grossSpend.get(String(allocation.buyerIntentId)) ?? 0n) + scaled(allocation.quantity * allocation.buyerGrossUnitPrice),
     );
     quantity.set(
       String(allocation.sellerIntentId),
@@ -312,7 +313,7 @@ function phase4FillByIntent(context: TickContext): {
 }
 
 /** Residual MAIN intents after Phase-4 fills. Phase-5 output offers arrive on the same list later. */
-function mainMarketIntents(world: WorldState, context: TickContext): MarketIntent[] {
+export function mainMarketIntents(world: WorldState, context: TickContext): MarketIntent[] {
   const fills = phase4FillByIntent(context);
   const quantityEpsilon = world.simulationConfig.numeric.quantityEpsilon ?? 1e-9;
   const moneyEpsilon = world.simulationConfig.numeric.moneyEpsilon ?? 1e-9;
@@ -322,12 +323,19 @@ function mainMarketIntents(world: WorldState, context: TickContext): MarketInten
   for (const intent of all) {
     const filled = fills.quantity.get(String(intent.id)) ?? 0;
     const desiredQuantity = Math.max(0, intent.desiredQuantity - filled);
-    if (desiredQuantity <= quantityEpsilon) continue;
     if (intent.side === "BUY") {
-      const maxSpend = Math.max(0, (intent.maxSpend ?? 0) - (fills.grossSpend.get(String(intent.id)) ?? 0));
+      // Carry the original hard authorization, not a nearest-rounded subtraction.
+      const remaining = scaled(intent.maxSpend ?? 0) - (fills.grossSpend.get(String(intent.id)) ?? 0n);
+      if (remaining < 0n) throw new Error("Phase-4 BUY spend exceeds original authorization");
+      // Even a quantity-exhausted BUY must have stayed within its original cap.
+      if (desiredQuantity <= quantityEpsilon) continue;
+      // Same finite binary64 floor as the Phase-8 wallet reservation. The exact
+      // remainder is bounded by the original finite maxSpend (units of 2^-1074).
+      const shift = Math.max(0, remaining.toString(2).length - 53);
+      const maxSpend = Number(remaining >> BigInt(shift)) * 2 ** (shift - 1074);
       if (maxSpend <= moneyEpsilon) continue;
       residual.push({ ...intent, desiredQuantity, maxSpend });
-    } else {
+    } else if (desiredQuantity > quantityEpsilon) {
       residual.push({ ...intent, desiredQuantity });
     }
   }

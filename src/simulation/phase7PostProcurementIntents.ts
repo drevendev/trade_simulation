@@ -10,6 +10,7 @@
  * externally supplied allocations were committed. No stock or money moves.
  */
 import { actorRefKey } from "../domain/genesisLedger";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 import type { MarketIntent, MarketIntentId } from "./marketIntent";
 import { validateMarketIntent } from "./marketIntent";
 import type { MarketAllocation } from "./marketClearing";
@@ -82,6 +83,22 @@ function exactResidual(
     throw new Error("Phase-7 intake " + label + " lost observable debit precision");
   }
   return remaining;
+}
+
+/** Money authorization is a hard bound; the precision tolerance only limits
+ * projection loss, never permits spending above the exact original envelope. */
+function exactMoneyResidual(initial: number, debit: bigint | undefined, epsilon: number): number {
+  if (debit === undefined || debit === 0n) return initial;
+  const remaining = scaled(initial) - debit;
+  if (remaining < 0n) {
+    throw new Error("Phase-7 intake remaining buyer spend exceeds committed envelope");
+  }
+  const shift = Math.max(0, remaining.toString(2).length - 53);
+  const projected = Number(remaining >> BigInt(shift)) * 2 ** (shift - 1074);
+  if (remaining - scaled(projected) > scaled(epsilon)) {
+    throw new Error("Phase-7 intake remaining buyer spend lost observable debit precision");
+  }
+  return projected;
 }
 
 function assertActorAtRegion(world: WorldState, intent: MarketIntent): void {
@@ -172,7 +189,7 @@ export function derivePhase7PostProcurementIntents(
   }
 
   const filledQuantity = new Map<MarketIntentId, Compensated>();
-  const spentGross = new Map<MarketIntentId, Compensated>();
+  const spentGross = new Map<MarketIntentId, bigint>();
   const seenAllocations = new Set<string>();
   const allocations = [...context.phase4MarketAllocations]
     .sort((a, b) => compare(a.id, b.id));
@@ -189,7 +206,8 @@ export function derivePhase7PostProcurementIntents(
     }
     addDebit(filledQuantity, allocation.sellerIntentId, allocation.quantity);
     addDebit(filledQuantity, allocation.buyerIntentId, allocation.quantity);
-    addDebit(spentGross, allocation.buyerIntentId, grossSpend);
+    spentGross.set(allocation.buyerIntentId,
+      (spentGross.get(allocation.buyerIntentId) ?? 0n) + scaled(grossSpend));
   }
 
   const residualIntents: Phase7ActorResidualIntent[] = [];
@@ -199,11 +217,18 @@ export function derivePhase7PostProcurementIntents(
       intent.desiredQuantity, filledQuantity.get(intent.id),
       quantityEpsilon, "remaining quantity",
     );
-    if (residualQuantity <= quantityEpsilon) continue;
+    if (residualQuantity <= quantityEpsilon) {
+      // Discarding an exhausted quantity does not excuse invalid committed spend.
+      // No residual is published here, so no Number projection is needed.
+      if (intent.side === "BUY" && (spentGross.get(intent.id) ?? 0n) > scaled(intent.maxSpend!)) {
+        throw new Error("Phase-7 intake remaining buyer spend exceeds committed envelope");
+      }
+      continue;
+    }
     if (intent.side === "BUY") {
-      const remainingBuyerSpend = exactResidual(
+      const remainingBuyerSpend = exactMoneyResidual(
         intent.maxSpend!, spentGross.get(intent.id),
-        moneyEpsilon, "remaining buyer spend",
+        moneyEpsilon,
       );
       if (remainingBuyerSpend <= moneyEpsilon) continue;
       residualIntents.push({ intent, residualQuantity, remainingBuyerSpend });
