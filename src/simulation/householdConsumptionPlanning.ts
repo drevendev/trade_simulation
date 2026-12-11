@@ -12,6 +12,7 @@ import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { CohortId, CurrencyId, GoodId } from "../domain/id";
 import { isFiniteCanonicalNumber } from "../domain/numeric";
 import { stableOrderBy } from "../domain/ordering";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 import {
   commitBudget,
   createMarketIntentId,
@@ -26,6 +27,12 @@ import type { PhaseHandler, TickContext } from "./tickOrchestrator";
 import type { CohortState, LocalMarketState, PendingTransitions, RegionState, WorldState } from "./worldState";
 
 const HOUSEHOLD_BUDGET_ENVELOPE = "HOUSEHOLD_CONSUMPTION";
+
+/** Largest binary64 authorization not exceeding the exact nonnegative residual. */
+function floorBudgetResidual(residual: bigint): number {
+  const shift = Math.max(0, residual.toString(2).length - 53);
+  return Number(residual >> BigInt(shift)) * 2 ** (shift - 1074);
+}
 
 export interface HouseholdSubstitutionShare {
   readonly goodId: GoodId;
@@ -393,7 +400,7 @@ function buildCohortPlan(args: {
   const actor = { type: "COHORT" as const, cohortId: cohort.cohortId };
 
   let budgetLedger = args.startingBudgetLedger;
-  let committedAcrossCategories = 0;
+  let remainingPlanningSpend = scaled(planningCashEnvelope);
   const intents: MarketIntent[] = [];
   const categoryBudgets: Record<string, number> = {};
   const intendedUsefulConsumption: Record<string, number> = {};
@@ -409,16 +416,16 @@ function buildCohortPlan(args: {
         : category.targetUsefulConsumption * (budget / category.targetCost);
     const intentIds: MarketIntentId[] = [];
 
-    let committedWithinCategory = 0;
+    let remainingCategorySpend = scaled(budget);
     category.substitutionShares.forEach((candidate, index) => {
       const isLast = index === category.substitutionShares.length - 1;
-      const nominalDemand = isLast
-        ? Math.max(0, budget - committedWithinCategory)
-        : budget * candidate.share;
-      committedWithinCategory += nominalDemand;
-      const remainingPlanningBudget = Math.max(0, planningCashEnvelope - committedAcrossCategories);
-      const maxSpend = Math.min(nominalDemand, remainingPlanningBudget);
-      committedAcrossCategories += maxSpend;
+      const categoryCap = floorBudgetResidual(remainingCategorySpend);
+      const nominalDemand = isLast ? categoryCap : budget * candidate.share;
+      // Category and cohort caps are hard bounds on the exact issued amounts.
+      const maxSpend = Math.min(nominalDemand, categoryCap, floorBudgetResidual(remainingPlanningSpend));
+      const issued = scaled(maxSpend);
+      remainingCategorySpend -= issued;
+      remainingPlanningSpend -= issued;
       if (maxSpend <= 0) return;
 
       const desiredQuantity = requireNonNegative(

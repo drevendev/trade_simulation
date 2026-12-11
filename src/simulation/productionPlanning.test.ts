@@ -574,6 +574,109 @@ describe("REQ-PRODUCTION-002 Phase-2 production planning slice", () => {
     expect(committed).toBeLessThanOrEqual(productionPlan.investmentBudget);
   });
 
+  it("keeps ACTIVE and startup multi-good investment authority exact through Phase 2", () => {
+    const base = fixture();
+    const bits = new DataView(new ArrayBuffer(8));
+    // Independent split-word oracle, in units of 2^-1074.
+    const exact = (value: number): bigint => {
+      bits.setFloat64(0, value, false);
+      const hi = bits.getUint32(0, false);
+      const exponent = (hi >>> 20) & 0x7ff;
+      const fraction = (BigInt(hi & 0xfffff) << 32n) | BigInt(bits.getUint32(4, false));
+      return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+    };
+    const config = {
+      ...base.config,
+      production: {
+        ...base.config.production,
+        minOperatingCash: 0,
+        liquidityBufferShare: 0,
+        investmentReviewCadenceTicks: 3,
+        investmentUtilizationThreshold: 0,
+        minimumInvestmentMargin: 0,
+        targetSellThrough: 0,
+        investmentPropensity: 1,
+        maxInvestmentShareOfExcessCash: 1,
+        maxCapitalGrowthPerReview: 1,
+        reactivateMarginThreshold: 0,
+      },
+    };
+    const fullInputs = new Map<GoodId, number>();
+    for (const goodId of Object.keys(base.recipe.inputsPerBatch) as GoodId[]) {
+      fullInputs.set(goodId, 1_000_000);
+    }
+    const goods = ["good:stone", "good:tools"] as GoodId[];
+    for (const status of ["ACTIVE", "PLANNED", "MOTHBALLED"] as const) {
+      for (const prices of [[0.1, 0.9], [0.2, 0.8], [0.125, 0.875], [1]]) {
+        const unit: ProductionUnitState = {
+          ...base.unit,
+          status,
+          installedCapital: status === "ACTIVE" ? 1 : 0,
+          wallet: new Map([[base.region.settlementCurrencyId, 1]]),
+          inputInventory: fullInputs,
+          investmentInventory: new Map(),
+          signals: { ...base.unit.signals, utilizationEma: 1, marginSignalEma: 1, sellThroughEma: 1 },
+        };
+        const beforeWallet = [...unit.wallet];
+        const run = (reverse: boolean) => {
+          const entries = prices.map((price, i) => [goods[i]!, price] as const);
+          if (reverse) entries.reverse();
+          const recipe = {
+            ...base.recipe,
+            laborPerBatch: 0,
+            minimumStartupCapital: 1,
+            depreciationRatePerTick: 0,
+            investmentGoodsPerCapitalUnit: Object.fromEntries(entries.map(([id]) => [id, 1])),
+          };
+          const evidence: ProductionPlanningEvidence = {
+            ...base.evidence,
+            priorCloseGrossInvestmentPriceByGood: Object.fromEntries(entries) as Record<GoodId, number>,
+          };
+          const world: WorldState = {
+            ...base.world,
+            simulationConfig: config,
+            productionUnits: new Map([[unit.productionUnitId, unit]]),
+            definitionRegistry: {
+              ...base.world.definitionRegistry,
+              recipes: { ...base.world.definitionRegistry.recipes, [recipe.id]: recipe },
+            },
+          };
+          const result = planProductionUnitPhase2({
+            tick: 3, unit, regionId: base.region.regionId,
+            settlementCurrencyId: base.region.settlementCurrencyId, recipe, config, evidence,
+          });
+          expect(result.productionPlan.investmentBudget).toBe(1);
+          expect(result.investmentIntents).toHaveLength(prices.length);
+          const spends = result.investmentIntents.map((intent) => intent.maxSpend!);
+          const total = spends.reduce((sum, spend) => sum + exact(spend), 0n);
+          expect(total).toBeLessThanOrEqual(exact(1));
+          if (prices[0] === 0.1 || prices[0] === 0.2) {
+            expect(exact(prices[0]!) + exact(prices[1]!)).toBeGreaterThan(exact(1));
+            expect(spends[0]).toBe(prices[0]);
+            expect(spends[1]).toBeLessThan(prices[1]!);
+          } else {
+            expect(spends).toEqual(prices);
+            expect(total).toBe(exact(1));
+          }
+          const handler = createPhase2ProductionPlanningHandler({
+            evidenceByUnit: new Map([[unit.productionUnitId, evidence]]),
+          });
+          const context = { ...initializeTickContext(3, 42), phase: 2 };
+          const planned = handler(world, context, world.pendingTransitions);
+          expect(planned.productionMarketIntents!.filter((intent) => intent.purpose === "INVESTMENT"))
+            .toEqual(result.investmentIntents);
+          expect(planned.productionPlans).toEqual([result.productionPlan]);
+          expect(context.budgetLedger.commitmentsByEnvelope.size).toBe(0);
+          expect(planned.transactions).toEqual([]);
+          return result.investmentIntents;
+        };
+        expect(run(true)).toEqual(run(false));
+        expect([...unit.wallet]).toEqual(beforeWallet);
+        expect(unit.investmentInventory.size).toBe(0);
+      }
+    }
+  });
+
   it("is investment-order invariant, ignores same-tick financing context, and mutates no capital or INVESTMENT stock", () => {
     const base = fixture();
     const investmentGoods = {
@@ -658,5 +761,129 @@ describe("REQ-PRODUCTION-002 Phase-2 production planning slice", () => {
       evidence: { ...base.evidence, legalMinimumWageFloor: 0 },
     });
     expect(result.laborDemandPlan.grossWageOffer).toBe(17);
+  });
+});
+
+describe("Phase-2 exact INPUT funding envelope (SLP-1319-03)", () => {
+  // Independent split-word oracle in units of 2^-1074.
+  function exact(value: number): bigint {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value);
+    const high = view.getUint32(0);
+    const low = view.getUint32(4);
+    const exponent = (high >>> 20) & 0x7ff;
+    const fraction = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+    return exponent === 0
+      ? fraction
+      : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+  }
+
+  const small = 0.17578124999999983;
+  const large = 0.8242187499999993;
+
+  it.each([
+    { prices: [small, large], cash: 10, mandatory: 0 },
+    { prices: [large, small], cash: 10, mandatory: 0 },
+    { prices: [small, large], cash: 2, mandatory: 0.3 },
+    { prices: [0.125, 0.875], cash: 10, mandatory: 0 },
+    { prices: [small, large], cash: 1, mandatory: 0 },
+    { prices: [0.125], cash: 10, mandatory: 0 },
+    { prices: [0.4, 0.9, 0.1], cash: 10, mandatory: 0 },
+  ])("conserves the exact envelope with prices $prices and cash $cash", (row) => {
+    const base = fixture();
+    const candidates = row.prices.length === 3
+      ? Object.keys(base.world.definitionRegistry.goods).filter((id) => id !== base.recipe.outputGoodId)
+      : Object.keys(base.recipe.inputsPerBatch);
+    const goods = (candidates as GoodId[]).sort().slice(0, row.prices.length);
+    expect(goods).toHaveLength(row.prices.length);
+    const unit: ProductionUnitState = {
+      ...base.unit,
+      seed: { ...base.unit.seed, condition: 1 },
+      installedCapital: 1 / 0.7 / 2,
+      wageOffer: 1,
+      wallet: new Map([[base.region.settlementCurrencyId, row.cash]]),
+      inputInventory: new Map(),
+      investmentInventory: new Map(),
+      outputInventory: new Map([[base.recipe.outputGoodId, 1]]),
+      signals: {
+        ...base.unit.signals,
+        outputSalesEma: 0,
+        marginSignalEma: 0,
+        sellThroughEma: 0.8,
+        utilizationEma: 0.7,
+        inputUseEma: {},
+      },
+    };
+    const inputs = goods.map((goodId) => [goodId, 1] as const);
+    const prices = goods.map((goodId, index) => [goodId, row.prices[index]!] as const);
+    const opening = [...unit.wallet];
+    const run = (reverse: boolean) => {
+      const recipe = {
+        ...base.recipe,
+        batchesPerCapitalUnit: 1,
+        baseThroughputFactor: 1,
+        outputPerBatch: 1,
+        laborPerBatch: 1,
+        inputsPerBatch: Object.fromEntries(reverse ? [...inputs].reverse() : inputs),
+        investmentGoodsPerCapitalUnit: {},
+      };
+      const evidence = {
+        ...base.evidence,
+        mandatoryKnownCash: row.mandatory,
+        priorCloseGrossInputPriceByGood: Object.fromEntries(
+          reverse ? [...prices].reverse() : prices,
+        ) as Record<GoodId, number>,
+      };
+      const result = planProductionUnitPhase2({
+        tick: 1, unit, regionId: base.region.regionId,
+        settlementCurrencyId: base.region.settlementCurrencyId,
+        recipe, config: base.config, evidence,
+      });
+      const cap = result.productionPlan.procurementCashEnvelope;
+      expect(result.inputIntents).toHaveLength(goods.length);
+      expect(result.inputIntents.every((intent) => intent.desiredQuantity === 1)).toBe(true);
+      const spends = result.inputIntents.map((intent) => intent.maxSpend!);
+      expect(spends.reduce((sum, spend) => sum + exact(spend), 0n))
+        .toBeLessThanOrEqual(exact(cap));
+      if (row.cash === 10 && row.prices[0] === small) {
+        expect(cap).toBe(1 - 2 ** -50);
+        expect(exact(small) + exact(large) - exact(cap)).toBe(exact(2 ** -54));
+        expect(spends).toEqual([small, 0.8242187499999992]);
+      }
+      if (row.prices[0] === 0.125 && row.cash === 10) {
+        expect(spends).toEqual(row.prices);
+        expect(spends.reduce((sum, spend) => sum + exact(spend), 0n)).toBe(exact(cap));
+      }
+      if (row.prices.length === 3) {
+        expect(cap).toBe(1.4000000000000001);
+        expect(spends).toEqual([0.4, 0.9000000000000001, 0.09999999999999998]);
+        expect(spends.reduce((sum, spend) => sum + spend, 0)).toBeGreaterThan(cap);
+        expect(spends.reduce((sum, spend) => sum + exact(spend), 0n)).toBe(exact(cap));
+      }
+      const world: WorldState = {
+        ...base.world,
+        productionUnits: new Map([[unit.productionUnitId, unit]]),
+        definitionRegistry: {
+          ...base.world.definitionRegistry,
+          recipes: { ...base.world.definitionRegistry.recipes, [recipe.id]: recipe },
+        },
+      };
+      const handler = createPhase2ProductionPlanningHandler({
+        evidenceByUnit: new Map([[unit.productionUnitId, evidence]]),
+      });
+      const context = { ...initializeTickContext(1, 42), phase: 2 };
+      const planned = handler(world, context, world.pendingTransitions);
+      expect(planned.productionMarketIntents).toEqual(result.inputIntents);
+      expect(planned.productionPlans).toEqual([result.productionPlan]);
+      expect(context.budgetLedger.commitmentsByEnvelope.size).toBe(0);
+      expect([...planned.budgetLedger.commitmentsByEnvelope.values()]).toEqual([
+        spends.reduce((sum, spend) => sum + exact(spend), 0n),
+      ]);
+      expect(planned.transactions).toEqual([]);
+      return result;
+    };
+    expect(run(true)).toEqual(run(false));
+    expect([...unit.wallet]).toEqual(opening);
+    expect(unit.inputInventory.size).toBe(0);
   });
 });
