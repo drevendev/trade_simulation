@@ -48,7 +48,7 @@ it("proves the exact BUY cap regressions detect independent guard removal (#1318
       { name: "original", source: original, failure: null },
       { name: "clamp removed", source: noClamp, failure: "Local clearing emitted buyer debit exceeds maxSpend" },
       { name: "final guard removed", source: noFinal, failure: null },
-      { name: "both removed", source: neither, failure: "less than or equal" },
+      { name: "both removed", source: neither, failure: "BUY_CAP_EXACT_GROSS_DEBIT" },
     ]) {
       writeFileSync(join(sandbox, matcher), variant.source);
       const report = join(sandbox, "mutation-result.json");
@@ -65,11 +65,19 @@ it("proves the exact BUY cap regressions detect independent guard removal (#1318
       expect(result.testResults, variant.name).toHaveLength(1);
       const cases = result.testResults[0]!.assertionResults
         .filter(test => test.fullName.includes(suite));
-      const witnesses = cases.filter(test => test.fullName.includes("never spends a rounded-away debit"));
-      const controls = cases.filter(test => test.fullName.includes("preserves exact saturation"));
+      console.info(variant.name, cases.map(test => [test.fullName, test.status]));
       expect(cases, variant.name).toHaveLength(6);
-      expect(witnesses, variant.name).toHaveLength(4);
-      expect(controls, variant.name).toHaveLength(2);
+      const exactCase = (name: string) => {
+        const matches = cases.filter(test => test.fullName.endsWith(name));
+        expect(matches, variant.name + ": " + name).toHaveLength(1);
+        return matches[0]!;
+      };
+      const passes = ["MAIN", "PRE_PRODUCTION"] as const;
+      const witnesses = passes.flatMap(pass =>
+        [[3, 0], [2, 0.5]].map(([net, tax]) =>
+          exactCase(`never spends a rounded-away debit in ${pass}, net=${net}, tax=${tax}`)));
+      const controls = passes.map(pass =>
+        exactCase(`preserves exact saturation and under-cap positive lots in ${pass}`));
       for (const control of controls) {
         expect(control.status, variant.name + ": " + control.fullName).toBe("passed");
       }
