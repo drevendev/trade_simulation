@@ -746,4 +746,106 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
     expect(replay.newTransactions).toEqual([]);
   });
 
+  it.each([1, 7] as const)(
+    "isolates named destination buckets and refuses cancelling endpoint drift at Phase %i",
+    (phase) => {
+      const { inTransit, shipment } = fixture(phase === 1 ? 2 : 0);
+      const destinationKey = inTransit.regions.get(shipment.destinationRegionId)!.seed.key;
+      const unit = [...inTransit.productionUnits.values()].find(candidate =>
+        candidate.seed.regionKey === destinationKey);
+      if (!unit) throw new Error("Missing destination ProductionUnit");
+      const buyer: ActorRef = { type: "PRODUCTION_UNIT", productionUnitId: unit.productionUnitId };
+      const epsilon = 1e-9;
+      const priorTransactions: readonly import("./tickOrchestrator").EconomicTransaction[] = [{
+        tick: 5, phase: 7, type: "TRANSPORT_FEE", amount: 2,
+        transactionId: createTransactionId("tx:prior:bucket-precision"),
+        bundleId: createTransactionBundleId("tb:prior:bucket-precision"),
+      }];
+      const request = { tick: shipment.arrivalTick, phase, priorTransactions };
+      const prior = structuredClone(priorTransactions);
+
+      function withBuckets(inputOpening: number, outputOpening: number,
+        inputLots: number[], outputLots: number[], reverse: boolean): WorldState {
+        const cargo: TradeShipmentState[] = [];
+        for (const [bucket, quantities] of [
+          ["INPUT", inputLots], ["OUTPUT", outputLots],
+        ] as const) {
+          for (const quantity of quantities) {
+            const suffix = "bucket-precision:" + cargo.length;
+            cargo.push({
+              ...shipment, id: ("sh:delivery:" + suffix) as ShipmentId,
+              quantity, buyer, beneficialOwner: buyer, destinationInventoryBucket: bucket,
+              ...(shipment.fxSettlementId === undefined ? {}
+                : { fxSettlementId: "fxs:delivery:" + suffix }),
+            });
+          }
+        }
+        if (reverse) cargo.reverse();
+        return {
+          ...inTransit,
+          simulationConfig: {
+            ...inTransit.simulationConfig,
+            numeric: { ...inTransit.simulationConfig.numeric, quantityEpsilon: epsilon },
+          },
+          productionUnits: new Map(inTransit.productionUnits).set(unit!.productionUnitId, {
+            ...unit!,
+            inputInventory: new Map(unit!.inputInventory).set(GOOD, inputOpening),
+            outputInventory: new Map(unit!.outputInventory).set(GOOD, outputOpening),
+          }),
+          shipments: new Map(cargo.map(item => [item.id, item])),
+        };
+      }
+
+      // At this magnitude each individual debit/credit error is exactly
+      // representable as a difference of nearby binary64 values.
+      const drift = (opening: number, quantities: number[]) => {
+        let stock = opening;
+        let error = 0;
+        for (const quantity of quantities) {
+          const closing = stock + quantity;
+          const stepError = (closing - stock) - quantity;
+          expect(Math.abs(stepError)).toBeLessThanOrEqual(epsilon);
+          error += stepError;
+          stock = closing;
+        }
+        return error;
+      };
+      const inputDrift = drift(20_000_000, [0.05, 0.05]);
+      const outputDrift = drift(20_000_000, [0.04, 0.04]);
+      expect(inputDrift).toBeGreaterThan(epsilon);
+      expect(outputDrift).toBeLessThan(-epsilon);
+      expect(Math.abs(inputDrift + outputDrift)).toBeLessThan(epsilon);
+
+      for (const reverse of [false, true]) {
+        // Different initial stocks must not be joined into one endpoint.
+        // Total same-good drift is within epsilon, regardless of aggregate policy.
+        const good = withBuckets(20_000_000, 0, [0.05], [0.25], reverse);
+        const goodBefore = structuredClone(good);
+        const delivered = deliverDueTradeShipments(good, request);
+        const after = delivered.world.productionUnits.get(unit.productionUnitId)!;
+        expect(after.inputInventory.get(GOOD)).toBe(20_000_000 + 0.05);
+        expect(after.outputInventory.get(GOOD)).toBe(0.25);
+        expect(after.investmentInventory).toEqual(unit.investmentInventory);
+        expect(after.wallet).toEqual(unit.wallet);
+        const ids = [...good.shipments!.keys()].sort();
+        expect(delivered.deliveredShipmentIds).toEqual(ids);
+        expect(delivered.newTransactions.map(tx => [tx.transactionId, tx.quantity, tx.phase]))
+          .toEqual(ids.map(id => [createTransactionId("tx:delivery:" + id),
+            good.shipments!.get(id)!.quantity, phase]));
+        expect(delivered.world.shipments?.size).toBe(0);
+        expect(delivered.transactions).toEqual([...prior, ...delivered.newTransactions]);
+        expect(good).toEqual(goodBefore);
+
+        // A per-GoodId aggregate would hide the opposite signed errors.
+        // Endpoint-local refusal must remain even if an aggregate guard is added.
+        const bad = withBuckets(20_000_000, 20_000_000, [0.05, 0.05], [0.04, 0.04], reverse);
+        const badBefore = structuredClone(bad);
+        expect(() => deliverDueTradeShipments(bad, request))
+          .toThrow(/cumulative destination goods credit loses quantity precision/);
+        expect(bad).toEqual(badBefore);
+        expect(priorTransactions).toEqual(prior);
+      }
+    },
+  );
+
 });
