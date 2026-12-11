@@ -133,16 +133,23 @@ describe("Phase-4 aggregate gross wallet guard (#1322)", () => {
   const large = 0.2747395833333331;
 
   it.each([
-    { name: "rounded-away excess", first: small, second: large, cash: cap, over: true, taxed: false },
-    { name: "reverse group excess", first: large, second: small, cash: cap, over: true, taxed: false },
-    { name: "under-cap control", first: small, second: large - 2 ** -53, cash: cap, over: false, taxed: false },
-    { name: "exact saturation", first: 0.125, second: 0.25, cash: 1.125, over: false, taxed: false },
+    // SW01: rounded-away excess.
+    { id: "SW01", first: small, second: large, cash: cap, over: true, taxed: false },
+    // SW02: reverse group excess.
+    { id: "SW02", first: large, second: small, cash: cap, over: true, taxed: false },
+    // SW03: under-cap control.
+    { id: "SW03", first: small, second: large - 2 ** -53, cash: cap, over: false, taxed: false },
+    // SW04: exact saturation.
+    { id: "SW04", first: 0.125, second: 0.25, cash: 1.125, over: false, taxed: false },
     // Net total 1.125; collected tax 0.28125; gross total 1.40625.
     // The negative control fails if the aggregate guard counts net only.
-    { name: "tax makes net-funded orders jointly unfunded", first: 0.125, second: 0.25, cash: 1.125, over: true, taxed: true },
-    { name: "tax-inclusive exact saturation", first: 0.125, second: 0.25, cash: 1.40625, over: false, taxed: true },
-    { name: "tax-inclusive under-cap control", first: 0.125, second: 0.25, cash: 1.5, over: false, taxed: true },
-  ])("$name", ({ first, second, cash, over, taxed }) => {
+    // SW05: tax makes net-funded orders jointly unfunded.
+    { id: "SW05", first: 0.125, second: 0.25, cash: 1.125, over: true, taxed: true },
+    // SW06: tax-inclusive exact saturation.
+    { id: "SW06", first: 0.125, second: 0.25, cash: 1.40625, over: false, taxed: true },
+    // SW07: tax-inclusive under-cap control.
+    { id: "SW07", first: 0.125, second: 0.25, cash: 1.5, over: false, taxed: true },
+  ])("$id", ({ first, second, cash, over, taxed }) => {
     const f = fixture(3, first, 0, taxed);
     // Assessed rate 1/2, collection efficiency 1/2: only 1/4 of net is collected.
     const gross = taxed ? 3.75 : 3;
