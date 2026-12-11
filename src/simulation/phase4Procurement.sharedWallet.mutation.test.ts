@@ -66,11 +66,9 @@ it("detects rounded aggregation and omission of collected tax independently (#13
       "allocation.quantity * allocation.buyerGrossUnitPrice",
       "allocation.quantity * allocation.sellerNetUnitPrice",
     ));
-    const names = [
-      "rounded-away excess", "reverse group excess", "under-cap control",
-      "exact saturation", "tax makes net-funded orders jointly unfunded",
-      "tax-inclusive exact saturation", "tax-inclusive under-cap control",
-    ];
+    // Exact IDs declared in the parameterized shared-wallet regression.
+    const names = ["SW01", "SW02", "SW03", "SW04", "SW05", "SW06", "SW07"];
+    // SW01/SW02: rounded-away excess in either group order; SW05: tax-only shortfall.
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !key.startsWith("VITEST")));
 
@@ -92,10 +90,13 @@ it("detects rounded aggregation and omission of collected tax independently (#13
       const result = JSON.parse(readFileSync(report, "utf8")) as NativeReport;
       expect(result.testResults, variant.name).toHaveLength(1);
       const cases = result.testResults[0]!.assertionResults;
-      expect(cases, variant.name).toHaveLength(names.length);
+      const observed = cases.map(({ fullName, status }) => ({ fullName, status }));
+      const diagnostic = variant.name + ": " + JSON.stringify(observed);
+      console.log("Phase-4 wallet mutation outcomes: " + diagnostic);
+      expect(cases, diagnostic).toHaveLength(names.length);
       for (const name of names) {
         const matches = cases.filter(test => test.fullName === suite + " " + name);
-        expect(matches, variant.name + ": " + name).toHaveLength(1);
+        expect(matches, diagnostic + "; expected exact ID " + name).toHaveLength(1);
         const test = matches[0]!;
         const failure = variant.failures.includes(name);
         expect(test.status, variant.name + ": " + name).toBe(failure ? "failed" : "passed");
