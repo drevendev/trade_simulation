@@ -18,6 +18,7 @@ import type {
 } from "../domain/id";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { assertFiniteCanonicalNumber } from "../domain/numeric";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 
 /** Opaque market intent ID (mi:...) */
 export type MarketIntentId = string & { readonly __brand: "MarketIntentId" };
@@ -180,7 +181,8 @@ export function validateMarketIntent(intent: MarketIntent): void {
  * Resets each tick; accounts for BUY commitments only.
  */
 export interface BudgetCommitmentLedger {
-  readonly commitmentsByEnvelope: ReadonlyMap<string, number>;
+  /** Exact nonnegative commitments in units of 2^-1074 (ephemeral, not WorldState). */
+  readonly commitmentsByEnvelope: ReadonlyMap<string, bigint>;
 }
 
 /** Envelope key format: `${actorRef}|${currencyId}|${envelope}` */
@@ -210,11 +212,14 @@ export function commitBudget(
   envelopeLimit: number,
 ): BudgetCommitmentLedger | string {
   const envelopeKey = buildEnvelopeKey(actor, currencyId, envelope);
-  const currentCommitment = ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0;
-  const newCommitment = currentCommitment + maxSpend;
+  if (!Number.isFinite(maxSpend) || maxSpend < 0 || !Number.isFinite(envelopeLimit) || envelopeLimit < 0) {
+    return "Budget commitment and envelope limit must be finite and nonnegative";
+  }
+  const currentCommitment = ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0n;
+  const newCommitment = currentCommitment + scaled(maxSpend);
 
-  if (newCommitment > envelopeLimit) {
-    return `Budget commitment for ${maxSpend} in envelope ${envelope} would exceed limit ${envelopeLimit} (currently ${currentCommitment} committed)`;
+  if (newCommitment > scaled(envelopeLimit)) {
+    return `Budget commitment for ${maxSpend} in envelope ${envelope} would exceed limit ${envelopeLimit} (currently ${commitmentObservation(currentCommitment)} committed)`;
   }
 
   return {
@@ -239,11 +244,12 @@ export function releaseCommitment(
   }
 
   const envelopeKey = buildEnvelopeKey(actor, currencyId, envelope);
-  const currentCommitment = ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0;
-  const newCommitment = Math.max(0, currentCommitment - releasedAmount);
+  const currentCommitment = ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0n;
+  const released = scaled(releasedAmount);
+  const newCommitment = released >= currentCommitment ? 0n : currentCommitment - released;
 
   const updated = new Map(ledger.commitmentsByEnvelope);
-  if (newCommitment === 0) {
+  if (newCommitment === 0n) {
     updated.delete(envelopeKey);
   } else {
     updated.set(envelopeKey, newCommitment);
@@ -254,8 +260,23 @@ export function releaseCommitment(
   };
 }
 
+/** Nearest binary64 observation (ties to even); never used for authorization. */
+function commitmentObservation(total: bigint): number {
+  const shift = Math.max(0, total.toString(2).length - 53);
+  const bits = BigInt(shift);
+  let significand = total >> bits;
+  if (shift > 0) {
+    const remainder = total - (significand << bits);
+    const half = 1n << (bits - 1n);
+    if (remainder > half || (remainder === half && (significand & 1n) !== 0n)) {
+      significand += 1n;
+    }
+  }
+  return Number(significand) * 2 ** (shift - 1074);
+}
+
 /**
- * Gets current total commitment for an envelope.
+ * Gets a rounded observation of the exact total commitment for an envelope.
  */
 export function getEnvelopeCommitment(
   ledger: BudgetCommitmentLedger,
@@ -264,5 +285,5 @@ export function getEnvelopeCommitment(
   envelope: string,
 ): number {
   const envelopeKey = buildEnvelopeKey(actor, currencyId, envelope);
-  return ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0;
+  return commitmentObservation(ledger.commitmentsByEnvelope.get(envelopeKey) ?? 0n);
 }
