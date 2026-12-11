@@ -18,7 +18,7 @@ interface Phase4Fixture {
   readonly buyerId: ProductionUnitId;
 }
 
-function fixture(price = 1, sellerOutput = 10, sellerInput = 0): Phase4Fixture {
+function fixture(price = 1, sellerOutput = 10, sellerInput = 0, requireController = false): Phase4Fixture {
   const base = buildInitialWorld(
     baselineScenario,
     baselineDefinitionPack,
@@ -26,6 +26,7 @@ function fixture(price = 1, sellerOutput = 10, sellerInput = 0): Phase4Fixture {
     42,
   );
   const region = [...base.regions.values()].find((candidate) =>
+    (!requireController || candidate.controllerStateId !== null) &&
     [...base.markets.values()].some((market) => market.seed.regionKey === candidate.seed.key),
   );
   expect(region).toBeDefined();
@@ -62,10 +63,10 @@ function fixture(price = 1, sellerOutput = 10, sellerInput = 0): Phase4Fixture {
   };
 }
 
-function options(world: WorldState): M4ClosedEconomyOptions {
+function options(world: WorldState, taxRate = 0, efficiency = 1): M4ClosedEconomyOptions {
   const config = world.simulationConfig.markets;
   return {
-    taxPolicy: { getConsumptionTaxRate: () => 0, getCollectionEfficiency: () => 1 },
+    taxPolicy: { getConsumptionTaxRate: () => taxRate, getCollectionEfficiency: () => efficiency },
     wageTaxPolicy: { assessWageIncomeTax: () => 0, getCollectionEfficiency: () => 1 },
     priceConfig: {
       shortageSignalWeight: config.shortageSignalWeight!,
@@ -132,12 +133,20 @@ describe("Phase-4 aggregate gross wallet guard (#1322)", () => {
   const large = 0.2747395833333331;
 
   it.each([
-    { name: "rounded-away excess", first: small, second: large, cash: cap, over: true },
-    { name: "reverse group excess", first: large, second: small, cash: cap, over: true },
-    { name: "under-cap control", first: small, second: large - 2 ** -53, cash: cap, over: false },
-    { name: "exact saturation", first: 0.125, second: 0.25, cash: 1.125, over: false },
-  ])("$name", ({ first, second, cash, over }) => {
-    const f = fixture(3, first);
+    { name: "rounded-away excess", first: small, second: large, cash: cap, over: true, taxed: false },
+    { name: "reverse group excess", first: large, second: small, cash: cap, over: true, taxed: false },
+    { name: "under-cap control", first: small, second: large - 2 ** -53, cash: cap, over: false, taxed: false },
+    { name: "exact saturation", first: 0.125, second: 0.25, cash: 1.125, over: false, taxed: false },
+    // Net total 1.125; collected tax 0.28125; gross total 1.40625.
+    // The negative control fails if the aggregate guard counts net only.
+    { name: "tax makes net-funded orders jointly unfunded", first: 0.125, second: 0.25, cash: 1.125, over: true, taxed: true },
+    { name: "tax-inclusive exact saturation", first: 0.125, second: 0.25, cash: 1.40625, over: false, taxed: true },
+    { name: "tax-inclusive under-cap control", first: 0.125, second: 0.25, cash: 1.5, over: false, taxed: true },
+  ])("$name", ({ first, second, cash, over, taxed }) => {
+    const f = fixture(3, first, 0, taxed);
+    // Assessed rate 1/2, collection efficiency 1/2: only 1/4 of net is collected.
+    const gross = taxed ? 3.75 : 3;
+    if (taxed) expect(f.world.regions.get(f.regionId)!.controllerStateId).not.toBeNull();
     const currency = f.world.regions.get(f.regionId)!.settlementCurrencyId;
     const market = [...f.world.markets.values()][0]!;
     const seller = f.world.productionUnits.get(f.sellerId)!;
@@ -157,10 +166,10 @@ describe("Phase-4 aggregate gross wallet guard (#1322)", () => {
           inputInventory: new Map(buyer.inputInventory).set(GOOD, 0).set(other, 0),
         }),
     };
-    const firstBuy = buy(f, first, first * 3);
+    const firstBuy = buy(f, first, first * gross);
     const secondBuy: MarketIntent = {
       ...firstBuy, id: createMarketIntentId("mi:phase4-buyer-other"),
-      goodId: other, desiredQuantity: second, maxSpend: second * 3,
+      goodId: other, desiredQuantity: second, maxSpend: second * gross,
     };
     const intents = [
       firstBuy, secondBuy,
@@ -168,14 +177,20 @@ describe("Phase-4 aggregate gross wallet guard (#1322)", () => {
       { ...sell(f, "b", "OUTPUT", 0, second), goodId: other },
     ];
     const initial = { ...initializeTickContext(1, 42), phase: 4 as const };
-    const debit = exactCash(first * 3) + exactCash(second * 3);
+    const debit = exactCash(first * gross) + exactCash(second * gross);
     expect(debit > exactCash(cash)).toBe(over);
-    if (over) {
+    if (taxed) {
+      expect(exactCash(first * 3) + exactCash(second * 3)).toBe(exactCash(1.125));
+      expect(debit).toBe(exactCash(1.40625));
+      expect(first * gross).toBeLessThanOrEqual(cash);
+      expect(second * gross).toBeLessThanOrEqual(cash);
+    }
+    if (over && !taxed) {
       expect(first * 3 + second * 3).toBe(cash);
       expect(debit - exactCash(cash)).toBe(exactCash(2 ** -54));
     }
     const clear = (rows: MarketIntent[], scope: "SINGLE_REGION" | "MULTI_REGION") =>
-      phase4ProcurementHandler(options(world), scope)(
+      phase4ProcurementHandler(options(world, taxed ? 0.5 : 0, taxed ? 0.5 : 1), scope)(
         world, { ...initial, productionMarketIntents: rows }, world.pendingTransitions,
       );
     for (const scope of ["SINGLE_REGION", "MULTI_REGION"] as const) {
@@ -187,7 +202,10 @@ describe("Phase-4 aggregate gross wallet guard (#1322)", () => {
           expect(result.phase4MarketAllocations?.map(row => row.quantity)).toEqual([first, second]);
           const sales = result.transactions.filter(tx => tx.phase === 4 && tx.type === "MARKET_SALE");
           expect(sales.map(tx => tx.moneyAmount)).toEqual([first * 3, second * 3]);
-          expect(sales.reduce((sum, tx) => sum + exactCash(tx.moneyAmount!), 0n)).toBe(debit);
+          const taxes = result.transactions.filter(tx => tx.phase === 4 && tx.type === "CONSUMPTION_TAX");
+          expect(taxes.map(tx => tx.moneyAmount)).toEqual(taxed ? [first * 0.75, second * 0.75] : []);
+          expect([...sales, ...taxes].reduce((sum, tx) => sum + exactCash(tx.moneyAmount!), 0n)).toBe(debit);
+          expect(result.phase4MarketAllocations?.map(row => row.buyerGrossUnitPrice)).toEqual([gross, gross]);
           expect(result.phase4MarketAllocations).toEqual(clear(intents, scope).phase4MarketAllocations);
         }
       }
