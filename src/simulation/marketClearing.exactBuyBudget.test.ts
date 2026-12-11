@@ -73,8 +73,8 @@ describe("REQ-MARKET-003 exact local BUY authorization (#1318)", () => {
           const lots = clear(witness, cap, net, tax, reverseIds, false, pass);
           expect(lots).toHaveLength(2);
           expect(lots.every(lot => lot.buyerGrossUnitPrice === 3)).toBe(true);
-          expect(lots.reduce((sum, lot) => sum + units(lot.quantity * lot.buyerGrossUnitPrice), 0n))
-            .toBeLessThanOrEqual(units(cap));
+          expect(lots.reduce((sum, lot) => sum + units(lot.quantity * lot.buyerGrossUnitPrice), 0n),
+            "BUY_CAP_EXACT_GROSS_DEBIT").toBeLessThanOrEqual(units(cap));
           expect(clear(witness, cap, net, tax, reverseIds, true, pass)).toEqual(lots);
         }
       });
