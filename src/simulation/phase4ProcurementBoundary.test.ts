@@ -200,21 +200,30 @@ function exactCashUnits(value: number): bigint {
   return exponent === 0 ? fraction : ((1n << 52n) + fraction) << BigInt(exponent - 1);
 }
 
-describe("Phase-4 shared-wallet precision characterization (#1318)", () => {
-  // Intentionally supplied intents, not a Phase-2-generated budget. Handoff/04
-  // section 6 assigns envelope funding to the planner. These tests establish
-  // the actual handler/settlement boundary, not autonomous reachability or
-  // a new partial-fill policy for an invalid upstream commitment.
+describe("Phase-4 funded shared-wallet settlement (#1318)", () => {
+  // Preserve the funded physical settlement controls regardless of whether
+  // #1322's independent aggregate opening-wallet guard has landed.
+  // The old underfunded handler behavior is historical evidence, not a
+  // required outcome: #1322 / PR #1323 owns the strict refusal regressions.
   const OTHER = "good:iron" as GoodId;
   const cap = 1 - 2 ** -50;
   const small = 0.058593749999999944;
   const large = 0.2747395833333331;
+  it.each([[small, large], [large, small]])(
+    "preserves the historical exact over-budget witness (%s, %s)",
+    (first, second) => {
+      // Arithmetic witness only; never require a handler to publish an
+      // unfunded allocation. Strict handler refusal belongs to #1322.
+      expect(first * 3 + second * 3).toBe(cap);
+      expect(exactCashUnits(first * 3) + exactCashUnits(second * 3) - exactCashUnits(cap))
+        .toBe(exactCashUnits(2 ** -54));
+    },
+  );
+
   it.each([
-    { name: "rounded-away excess", first: small, second: large, over: true, refuses: false },
-    { name: "reverse group excess", first: large, second: small, over: true, refuses: true },
-    { name: "under-cap control", first: small, second: large - 2 ** -53, over: false, refuses: false },
-    { name: "exact saturation", first: 0.125, second: 0.25, over: false, refuses: false },
-  ])("$name", ({ name, first, second, over, refuses }) => {
+    { name: "under-cap control", first: small, second: large - 2 ** -53 },
+    { name: "exact saturation", first: 0.125, second: 0.25 },
+  ])("$name", ({ name, first, second }) => {
     const f = fixture(3, first);
     const openingCash = name === "exact saturation" ? 1.125 : cap;
     const region = f.world.regions.get(f.regionId)!;
@@ -262,26 +271,21 @@ describe("Phase-4 shared-wallet precision characterization (#1318)", () => {
     expect(sales).toHaveLength(2);
     expect(sales.map(tx => tx.moneyAmount)).toEqual([first * 3, second * 3]);
     const exactDebit = sales.reduce((sum, tx) => sum + exactCashUnits(tx.moneyAmount!), 0n);
-    expect(exactDebit > exactCashUnits(openingCash)).toBe(over);
-    if (over) {
-      expect(first * 3 + second * 3).toBe(openingCash);
-      expect(exactDebit - exactCashUnits(openingCash)).toBe(exactCashUnits(2 ** -54));
+    if (name === "exact saturation") {
+      expect(exactDebit).toBe(exactCashUnits(openingCash));
+    } else {
+      expect(exactDebit).toBeLessThan(exactCashUnits(openingCash));
     }
     const settle = (ctx: typeof context) => (ctx.phase4MarketAllocations ?? [])
       .reduce((world, allocation) => executeAllocation(world, ctx, allocation), opening);
-    if (refuses) {
-      expect(() => settle(context)).toThrow(/never drives a wallet negative/);
-      expect(() => settle(replay)).toThrow(/never drives a wallet negative/);
-    } else {
-      const after = settle(context);
-      expect(settle(replay).productionUnits).toEqual(after.productionUnits);
-      expect(after.productionUnits.get(f.buyerId)!.wallet.get(currency))
-        .toBe(openingCash - first * 3 - second * 3);
-      expect(after.productionUnits.get(f.buyerId)!.inputInventory.get(GOOD)).toBe(first);
-      expect(after.productionUnits.get(f.buyerId)!.inputInventory.get(OTHER)).toBe(second);
-      expect(after.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(0);
-      expect(after.productionUnits.get(f.sellerId)!.outputInventory.get(OTHER)).toBe(0);
-    }
+    const after = settle(context);
+    expect(settle(replay).productionUnits).toEqual(after.productionUnits);
+    expect(after.productionUnits.get(f.buyerId)!.wallet.get(currency))
+      .toBe(openingCash - first * 3 - second * 3);
+    expect(after.productionUnits.get(f.buyerId)!.inputInventory.get(GOOD)).toBe(first);
+    expect(after.productionUnits.get(f.buyerId)!.inputInventory.get(OTHER)).toBe(second);
+    expect(after.productionUnits.get(f.sellerId)!.outputInventory.get(GOOD)).toBe(0);
+    expect(after.productionUnits.get(f.sellerId)!.outputInventory.get(OTHER)).toBe(0);
     expect(opening.productionUnits.get(f.buyerId)!.wallet.get(currency)).toBe(openingCash);
     expect(opening.productionUnits.get(f.buyerId)!.inputInventory.get(GOOD)).toBe(0);
     expect(opening.productionUnits.get(f.buyerId)!.inputInventory.get(OTHER)).toBe(0);
