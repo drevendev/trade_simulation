@@ -56,6 +56,26 @@ describe("exact journal leg multiset", () => {
     expect(() => assertExactJournalLegMultiset([net], [net])).not.toThrow();
   });
 
+  it("distinguishes exponent and sign independently in both directions", () => {
+    const one = leg(credit.endpointKey, 1);
+    const two = leg(credit.endpointKey, 2);
+    const negativeOne = leg(credit.endpointKey, -1);
+
+    // Keep the other dyadic dimension fixed so either omitted key field fails.
+    expect(one.delta.coefficient).toBe(two.delta.coefficient);
+    expect(one.delta.exponent).not.toBe(two.delta.exponent);
+    expect(one.delta.exponent).toBe(negativeOne.delta.exponent);
+    expect(one.delta.coefficient).toBe(-negativeOne.delta.coefficient);
+
+    for (const other of [two, negativeOne]) {
+      expect(() => assertExactJournalLegMultiset([one], [other])).toThrow(/Unexpected/);
+      expect(() => assertExactJournalLegMultiset([other], [one])).toThrow(/Unexpected/);
+      expect(() => assertExactJournalLegMultiset([other], [{ ...other,
+        delta: { ...other.delta } }])).not.toThrow();
+    }
+    expect(() => assertExactJournalLegMultiset([one], [leg(one.endpointKey, 1)])).not.toThrow();
+  });
+
   it("fails closed on malformed identity or dyad on either side", () => {
     const invalid: ExactJournalLegIdentity[] = [
       { ...debit, endpointKey: " " }, { ...debit, transactionId: "" },
