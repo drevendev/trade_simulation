@@ -53,6 +53,41 @@ describe("exact local stock opening resolver", () => {
     expect(new Set(currencyKeys).size).toBe(world.currencies.size);
   });
 
+  it("keeps same-type owners and same-bucket goods distinct", () => {
+    const { world, unit, currencyId } = fixture();
+    const other = [...world.productionUnits.values()].find(
+      candidate => candidate.productionUnitId !== unit.productionUnitId)!;
+    const food = "good:food" as GoodId;
+    const wood = "good:wood" as GoodId;
+    const first = { ...unit, wallet: new Map([[currencyId, 11]]),
+      inputInventory: new Map([[food, 0.125], [wood, 0.25]]) };
+    const second = { ...other, wallet: new Map([[currencyId, 23]]),
+      inputInventory: new Map([[food, 0.5]]) };
+    const source = { ...world, productionUnits: new Map(world.productionUnits)
+      .set(first.productionUnitId, first).set(second.productionUnitId, second) };
+    const a = { type: "PRODUCTION_UNIT", productionUnitId: first.productionUnitId } as const;
+    const b = { type: "PRODUCTION_UNIT", productionUnitId: second.productionUnitId } as const;
+    const cases: readonly (readonly [LocalStockEndpoint, number])[] = [
+      [{ kind: "MONEY", owner: a, bucket: "WALLET", currencyId }, 11],
+      [{ kind: "MONEY", owner: b, bucket: "WALLET", currencyId }, 23],
+      [{ kind: "GOOD", owner: a, bucket: "INPUT", goodId: food }, 0.125],
+      [{ kind: "GOOD", owner: a, bucket: "INPUT", goodId: wood }, 0.25],
+      [{ kind: "GOOD", owner: b, bucket: "INPUT", goodId: food }, 0.5],
+    ];
+    const keys = cases.map(([endpoint, value]) => {
+      const resolved = resolveLocalStockOpening(source, endpoint);
+      expect(resolved.opening).toEqual(exactFromNumber(value));
+      expect(resolveLocalStockOpening(source, { ...endpoint, owner: { ...endpoint.owner } }))
+        .toEqual(resolved);
+      return resolved.endpointKey;
+    });
+    expect(new Set(keys).size).toBe(cases.length);
+    expect([...first.wallet]).toEqual([[currencyId, 11]]);
+    expect([...second.wallet]).toEqual([[currencyId, 23]]);
+    expect([...first.inputInventory]).toEqual([[food, 0.125], [wood, 0.25]]);
+    expect([...second.inputInventory]).toEqual([[food, 0.5]]);
+  });
+
   it("does not mistake three distinct physical balances for a single production stock", () => {
     const { world, unit, goodId } = fixture();
     const modified = { ...unit, inputInventory: new Map([[goodId, 0.1]]),
