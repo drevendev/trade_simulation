@@ -94,6 +94,10 @@ export function resolveLocalStockOpening(
         !Object.prototype.hasOwnProperty.call(world.definitionRegistry.goods, endpoint.goodId)) {
       throw new Error("Unknown local good");
     }
+    const good = world.definitionRegistry.goods[endpoint.goodId];
+    if (good === undefined || good.id !== endpoint.goodId) {
+      throw new Error("Mismatched local good definition");
+    }
     unit = endpoint.goodId;
     opening = readOpening(readMarketActorInventory(world, owner, endpoint.bucket), endpoint.goodId);
   } else {
