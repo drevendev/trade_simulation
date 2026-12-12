@@ -78,6 +78,37 @@ describe("exact endpoint delta reconciliation", () => {
     expect(() => audit(badKey, badKey, [])).toThrow(/Missing/);
   });
 
+  it("rejects individually out-of-range cancelling legs even when observed net is zero", () => {
+    const stock = new Map([[buyer, EXACT_ZERO]]);
+    const huge = { coefficient: 1n, exponent: 1024 };
+    const negativeHuge = { coefficient: -1n, exponent: 1024 };
+    const positive = { endpointKey: buyer, delta: huge };
+    const negative = { endpointKey: buyer, delta: negativeHuge };
+    for (const invalid of [[positive, negative], [negative, positive]]) {
+      expect(() => audit(stock, stock, invalid)).toThrow(/outside the finite binary64 storage range/);
+    }
+    expect(() => audit(stock, stock, [leg(buyer, 1), leg(buyer, -1)])).not.toThrow();
+  });
+
+  it("rejects unchanged out-of-range and negative physical stocks with no legs", () => {
+    const oversized = new Map([[buyer, { coefficient: 1n, exponent: 1024 }]]);
+    const negative = new Map([[buyer, n(-1)]]);
+    expect(() => audit(oversized, oversized, [])).toThrow(/outside the finite binary64 storage range/);
+    expect(() => audit(negative, negative, [])).toThrow(/cannot be negative/);
+    const valid = new Map([[buyer, n(Number.MAX_VALUE)]]);
+    expect(() => audit(valid, valid, [])).not.toThrow();
+  });
+
+  it("accepts finite legs with an oversized intermediate net in every distinct ordering", () => {
+    const max = Number.MAX_VALUE;
+    const before = new Map([[buyer, EXACT_ZERO]]);
+    const after = new Map([[buyer, n(max)]]);
+    for (const values of [[max, max, -max], [max, -max, max], [-max, max, max]]) {
+      expect(() => audit(before, after, values.map(value => leg(buyer, value)))).not.toThrow();
+    }
+    expect(() => audit(before, after, [leg(buyer, max), leg(buyer, max)])).toThrow(/delta mismatch/);
+  });
+
   it("does not mutate snapshots or legs on a late refusal or successful retry", () => {
     const before = [...opening];
     const after = [...closing];
