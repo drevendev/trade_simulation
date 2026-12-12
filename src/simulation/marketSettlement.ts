@@ -65,6 +65,62 @@ function assertTransactionCapacity(
   }
 }
 
+type MarketSettlementIdentityInput = Pick<MarketAllocation,
+  "pass" | "marketId" | "regionId" | "goodId" | "marketCurrencyId" |
+  "sellerIntentId" | "buyerIntentId" | "id">;
+
+function marketSettlementBundleId(allocation: MarketSettlementIdentityInput, tick: number, phase: number): TransactionBundleId {
+  return createTransactionBundleId(`tb:${JSON.stringify([
+    tick, phase, allocation.pass, allocation.marketId, allocation.regionId,
+    allocation.goodId, allocation.marketCurrencyId, allocation.sellerIntentId,
+    allocation.buyerIntentId, allocation.id,
+  ])}`);
+}
+
+function marketSettlementTransactionId(tick: number, phase: number, kind: "market-sale" | "consumption-tax", ordinal: number): TransactionId {
+  return createTransactionId(`tx:${tick}:${phase}:${kind}:${ordinal}`);
+}
+
+/** Pure identity reservation, not authorization or an actual counter/journal commit. */
+export interface MarketSettlementIdentityReservation {
+  readonly bundleId: TransactionBundleId;
+  readonly marketSaleTransactionId: TransactionId;
+  readonly consumptionTaxTransactionId: TransactionId | null;
+  readonly nextOrdinal: number;
+}
+
+/**
+ * HANDOFF-REPAIR-M4-009 §5. Call after full posting preflight; publish the
+ * next ordinal only with the eventual atomic stock and receipt commit.
+ * Tax presence must come from the already validated exact collected amount.
+ * The caller owns the current ordinal and collision checks against its journal.
+ */
+export function reserveMarketSettlementIdentity(
+  allocation: MarketSettlementIdentityInput,
+  tick: number,
+  phase: number,
+  firstOrdinal: number,
+  hasCollectedTax: boolean,
+): MarketSettlementIdentityReservation {
+  if (typeof hasCollectedTax !== "boolean") throw new Error("Collected-tax presence must be boolean");
+  const count = hasCollectedTax ? 2 : 1;
+  assertTransactionCapacity({ value: firstOrdinal }, count, tick, phase);
+  if (allocation.pass !== "MAIN" && allocation.pass !== "PRE_PRODUCTION") {
+    throw new Error("Invalid market settlement pass");
+  }
+  for (const id of [allocation.marketId, allocation.regionId, allocation.goodId,
+    allocation.marketCurrencyId, allocation.sellerIntentId, allocation.buyerIntentId, allocation.id]) {
+    if (typeof id !== "string" || id.trim() === "") throw new Error("Missing market settlement identity");
+  }
+  return Object.freeze({
+    bundleId: marketSettlementBundleId(allocation, tick, phase),
+    marketSaleTransactionId: marketSettlementTransactionId(tick, phase, "market-sale", firstOrdinal),
+    consumptionTaxTransactionId: hasCollectedTax
+      ? marketSettlementTransactionId(tick, phase, "consumption-tax", firstOrdinal + 1) : null,
+    nextOrdinal: firstOrdinal + count,
+  });
+}
+
 /**
  * Compute consumption tax details for a buyer purchase.
  * Returns assessed tax rate, collection efficiency, and resulting collected tax.
@@ -220,7 +276,7 @@ export function createMarketSaleTransaction(
   }
   assertTransactionCapacity(transactionIdCounter, 1, tick, phase);
 
-  const transactionId = createTransactionId(`tx:${tick}:${phase}:market-sale:${transactionIdCounter.value++}`);
+  const transactionId = marketSettlementTransactionId(tick, phase, "market-sale", transactionIdCounter.value++);
 
   return {
     tick,
@@ -273,7 +329,7 @@ export function createConsumptionTaxTransaction(
   }
   assertTransactionCapacity(transactionIdCounter, 1, tick, phase);
 
-  const transactionId = createTransactionId(`tx:${tick}:${phase}:consumption-tax:${transactionIdCounter.value++}`);
+  const transactionId = marketSettlementTransactionId(tick, phase, "consumption-tax", transactionIdCounter.value++);
 
   const stateDestination: ActorRef = {
     type: "STATE",
@@ -326,11 +382,7 @@ export function executeMarketSettlement(
 
   // Allocation identity distinguishes split lots for the same two intents. Tuple
   // encoding is injective for string IDs, unlike concatenating colon-delimited keys.
-  const bundleId = createTransactionBundleId(`tb:${JSON.stringify([
-    tick, phase, allocation.pass, allocation.marketId, allocation.regionId,
-    allocation.goodId, allocation.marketCurrencyId, allocation.sellerIntentId,
-    allocation.buyerIntentId, allocation.id,
-  ])}`);
+  const bundleId = marketSettlementBundleId(allocation, tick, phase);
 
   // Create MARKET_SALE transaction
   const marketSaleTransaction = createMarketSaleTransaction(
