@@ -97,6 +97,14 @@ describe("exact local stock opening resolver", () => {
     const wrongCurrency = { ...world, currencies: new Map(world.currencies)
       .set(currencyId, { ...currency, currencyId: "forged" as CurrencyId }) };
     expect(() => resolveLocalStockOpening(wrongCurrency, valid)).toThrow(/mismatched/);
+    const wrongGood = { ...world, definitionRegistry: { ...world.definitionRegistry,
+      goods: { ...world.definitionRegistry.goods, [goodId]: {
+        ...world.definitionRegistry.goods[goodId]!, id: "forged" as GoodId,
+      } },
+    } };
+    expect(() => resolveLocalStockOpening(wrongGood, {
+      kind: "GOOD", owner, bucket: "GENERAL", goodId,
+    })).toThrow(/Mismatched/);
     expect([...state.treasury]).toEqual(before);
   });
 
