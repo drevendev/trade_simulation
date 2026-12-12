@@ -89,4 +89,35 @@ describe("exact paid-sale legacy receipt projection", () => {
     expect(() => projectExactPaidSaleReceipts(legs, metadata, ids, 1, 16)).toThrow(/causal/);
     expect(projectExactPaidSaleReceipts(legs, metadata, ids, 1, 8)).toHaveLength(2);
   });
+
+  it("attributes a distinct beneficiary treasury without changing the sale source or linkage", () => {
+    const { legs, metadata, ids } = fixture();
+    const beneficiary = Object.freeze({ type: "STATE" as const, stateId: "s:2" as StateId });
+    const distinctLegs = Object.freeze(legs.map((leg, i) =>
+      i === 2 ? Object.freeze({ ...leg, owner: beneficiary }) : leg));
+    const distinctMetadata = Object.freeze({ ...metadata, destinationStateId: beneficiary.stateId });
+    const records = projectExactPaidSaleReceipts(distinctLegs, distinctMetadata, ids, 1, 8);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ transactionId: saleId, bundleId, source: buyer, destination: seller });
+    expect(records[1]).toMatchObject({
+      type: "CONSUMPTION_TAX", transactionId: taxId, bundleId,
+      originatingTransactionId: saleId, source: buyer, destination: beneficiary,
+      currencyId: currency, taxAmount: 3, amount: 3,
+    });
+    expect(records[1]?.destination).not.toEqual(buyer);
+    expect(projectExactPaidSaleReceipts(distinctLegs, distinctMetadata, ids, 1, 8)).toEqual(records);
+  });
+
+  it("refuses independent goods identity and money bucket corruption without changing a valid retry", () => {
+    const { legs, metadata, ids } = fixture();
+    const expected = projectExactPaidSaleReceipts(legs, metadata, ids, 1, 8);
+    const wrongGood = legs.map(leg => leg.kind === "GOOD" && leg.bucket === "OUTPUT"
+      ? { ...leg, goodId: "good:2" as GoodId } : leg);
+    const wrongBucket = legs.map(leg => leg.kind === "MONEY" && leg.bucket === "WALLET"
+      ? { ...leg, bucket: "TREASURY" as const } : leg);
+    expect(() => projectExactPaidSaleReceipts(wrongGood, metadata, ids, 1, 8)).toThrow(/endpoint/);
+    expect(projectExactPaidSaleReceipts(legs, metadata, ids, 1, 8)).toEqual(expected);
+    expect(() => projectExactPaidSaleReceipts(wrongBucket, metadata, ids, 1, 8)).toThrow(/endpoint/);
+    expect(projectExactPaidSaleReceipts(legs, metadata, ids, 1, 8)).toEqual(expected);
+  });
 });
