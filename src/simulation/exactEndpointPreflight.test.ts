@@ -55,6 +55,33 @@ describe("exact resolved endpoint preflight", () => {
     ]);
   });
 
+  it("preserves a subnormal residual through a full-range atomic alias cycle", () => {
+    const max = exactFromNumber(Number.MAX_VALUE);
+    const min = exactFromNumber(Number.MIN_VALUE);
+    // Independent integer oracle in units of 2^-1074: MAX_VALUE = (2^53-1)*2^2045.
+    const maxLessMin = { coefficient: (((1n << 53n) - 1n) << 2045n) - 1n, exponent: -1074 };
+    const legs = [
+      posting(output, -Number.MAX_VALUE), posting(input, Number.MAX_VALUE),
+      posting(output, -Number.MIN_VALUE), posting(input, Number.MIN_VALUE),
+      posting(input, -Number.MAX_VALUE), posting(output, Number.MAX_VALUE),
+      posting(input, -Number.MAX_VALUE), posting(output, Number.MAX_VALUE),
+    ];
+    // The ordered cycle crosses both physical limits before netting to legal
+    // endpoints. Reverse order exercises the same bundle without those excursions.
+    for (const ordered of [legs, [...legs].reverse()]) {
+      const openings = new Map([[input, max], [output, EXACT_ZERO]]);
+      const changes = preflightExactEndpointChanges(openings, ordered);
+      expect(changes).toHaveLength(2);
+      expect(new Map(changes.map(change => [change.endpointKey, change]))).toEqual(new Map([
+        [input, { endpointKey: input, opening: max, closing: min,
+          netDelta: { coefficient: -maxLessMin.coefficient, exponent: -1074 } }],
+        [output, { endpointKey: output, opening: EXACT_ZERO, closing: maxLessMin,
+          netDelta: maxLessMin }],
+      ]));
+      expect([...openings.entries()]).toEqual([[input, max], [output, EXACT_ZERO]]);
+    }
+  });
+
   it("does not allow another bucket to mask an overdraft", () => {
     const openings = new Map([[input, EXACT_ZERO], [output, EXACT_ZERO]]);
     expect(() => preflightExactEndpointChanges(openings, [
