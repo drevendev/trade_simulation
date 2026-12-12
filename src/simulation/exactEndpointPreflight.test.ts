@@ -67,8 +67,13 @@ describe("exact resolved endpoint preflight", () => {
       posting(input, -Number.MAX_VALUE), posting(output, Number.MAX_VALUE),
     ];
     // The ordered cycle crosses both physical limits before netting to legal
-    // endpoints. Reverse order exercises the same bundle without those excursions.
-    for (const ordered of [legs, [...legs].reverse()]) {
+    // endpoints. The solvent ordering has the same legs but never crosses
+    // either physical limit, so both orderings must produce identical stocks.
+    const solventOrder = [
+      ...legs.slice(4, 6), ...legs.slice(0, 2),
+      ...legs.slice(6, 8), ...legs.slice(2, 4),
+    ];
+    for (const ordered of [legs, solventOrder]) {
       const openings = new Map([[input, max], [output, EXACT_ZERO]]);
       const changes = preflightExactEndpointChanges(openings, ordered);
       expect(changes).toHaveLength(2);
