@@ -33,6 +33,7 @@ import {
   createMarketSaleTransaction,
   createConsumptionTaxTransaction,
   executeMarketSettlement,
+  reserveMarketSettlementIdentity,
   type TaxPolicyProvider,
   type MarketSettlementBundle,
 } from "./marketSettlement";
@@ -559,5 +560,73 @@ describe("SLP-788-01: distinct tax posting must be funded", () => {
       consumptionTaxAmount: 80,
     });
     expect(preflightMarketSettlement(allocation, 5, 8)).toBeNull();
+  });
+});
+
+describe("Pure paid-sale journal identity reservation (#1334)", () => {
+  it("matches the existing settlement identities for taxed and untaxed allocations", () => {
+    for (const allocation of [
+      createTestAllocation(),
+      createTestAllocation({ consumptionTaxAmount: 0, buyerGrossUnitPrice: 10, destinationStateId: null }),
+    ]) {
+      const counter = { value: 41 };
+      const reservation = reserveMarketSettlementIdentity(allocation, 5, 8, counter.value, allocation.consumptionTaxAmount > 0);
+      expect(counter.value).toBe(41);
+      expect(reservation.marketSaleTransactionId).toBe("tx:5:8:market-sale:41");
+      const legacy = executeMarketSettlement(allocation, 5, 8, counter);
+      expect(reservation.bundleId).toBe(legacy.bundleId);
+      expect(reservation.marketSaleTransactionId).toBe(legacy.marketSaleTransaction.transactionId);
+      expect(reservation.consumptionTaxTransactionId).toBe(legacy.consumptionTaxTransaction?.transactionId ?? null);
+      expect(reservation.nextOrdinal).toBe(counter.value);
+      if (allocation.consumptionTaxAmount > 0) {
+        expect(reservation.consumptionTaxTransactionId).toBe("tx:5:8:consumption-tax:42");
+        expect(legacy.consumptionTaxTransaction?.originatingTransactionId).toBe(reservation.marketSaleTransactionId);
+        expect(counter.value).toBe(43);
+      } else {
+        expect(reservation.consumptionTaxTransactionId).toBeNull();
+        expect(counter.value).toBe(42);
+      }
+    }
+  });
+
+  it("keeps abandoned reservations reusable and immutable; separates split lots and causal phases", () => {
+    const allocation = createTestAllocation();
+    const counter = { value: 7 };
+    const first = reserveMarketSettlementIdentity(allocation, 9, 4, counter.value, true);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(reserveMarketSettlementIdentity(allocation, 9, 4, counter.value, true)).toEqual(first);
+    expect(counter.value).toBe(7);
+    const split = reserveMarketSettlementIdentity(
+      { ...allocation, id: createMarketAllocationId("ma:test-2") }, 9, 4, first.nextOrdinal, true);
+    expect(split.bundleId).not.toBe(first.bundleId);
+    expect(split.marketSaleTransactionId).toBe("tx:9:4:market-sale:9");
+    const later = reserveMarketSettlementIdentity(allocation, 9, 8, counter.value, true);
+    expect(later.bundleId).not.toBe(first.bundleId);
+    expect(later.marketSaleTransactionId).not.toBe(first.marketSaleTransactionId);
+  });
+
+  it("reserves the last safe ordinal range without overflow or partial consumption", () => {
+    const allocation = createTestAllocation();
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(reserveMarketSettlementIdentity(allocation, 5, 8, max - 2, true).nextOrdinal).toBe(max);
+    expect(reserveMarketSettlementIdentity(allocation, 5, 8, max - 1, false).nextOrdinal).toBe(max);
+    const counter = { value: max - 1 };
+    expect(() => reserveMarketSettlementIdentity(allocation, 5, 8, counter.value, true)).toThrow(/cannot reserve/);
+    expect(counter.value).toBe(max - 1);
+    expect(() => reserveMarketSettlementIdentity(allocation, 5, 8, max, false)).toThrow(/cannot reserve/);
+  });
+
+  it("rejects malformed causal coordinates, ordinals and identity inputs", () => {
+    const allocation = createTestAllocation();
+    for (const invalid of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => reserveMarketSettlementIdentity(allocation, invalid, 8, 0, false)).toThrow();
+      expect(() => reserveMarketSettlementIdentity(allocation, 5, 8, invalid, false)).toThrow();
+    }
+    for (const phase of [-1, 16, 2.5, NaN]) {
+      expect(() => reserveMarketSettlementIdentity(allocation, 5, phase, 0, false)).toThrow();
+    }
+    expect(() => reserveMarketSettlementIdentity(allocation, 5, 8, 0, "false" as unknown as boolean)).toThrow(/boolean/);
+    expect(() => reserveMarketSettlementIdentity({ ...allocation, pass: "UNKNOWN" as MarketAllocation["pass"] }, 5, 8, 0, false)).toThrow(/pass/);
+    expect(() => reserveMarketSettlementIdentity({ ...allocation, goodId: "" as GoodId }, 5, 8, 0, false)).toThrow(/identity/);
   });
 });
