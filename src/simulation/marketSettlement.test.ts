@@ -589,6 +589,29 @@ describe("Pure paid-sale journal identity reservation (#1334)", () => {
     }
   });
 
+  it("pins the pre-refactor wire format and distinguishes the two market passes", () => {
+    // Literal historical IDs are independent of the shared production formatter.
+    const mainId = 'tb:[5,8,"MAIN","m:central","r:test-region","good:wheat","cur:gold","mi:seller-1","mi:buyer-1","ma:test-1"]';
+    const preId = 'tb:[5,8,"PRE_PRODUCTION","m:central","r:test-region","good:wheat","cur:gold","mi:seller-1","mi:buyer-1","ma:test-1"]';
+    const main = createTestAllocation();
+    const pre = createTestAllocation({ pass: "PRE_PRODUCTION" });
+    // Hold causal coordinates fixed to isolate pass identity, not phase routing.
+    for (const [allocation, expected] of [[main, mainId], [pre, preId]] as const) {
+      const reservation = reserveMarketSettlementIdentity(allocation, 5, 8, 41, true);
+      const counter = { value: 41 };
+      const legacy = executeMarketSettlement(allocation, 5, 8, counter);
+      expect(reservation.bundleId).toBe(expected);
+      expect(legacy.bundleId).toBe(expected);
+      expect(legacy.marketSaleTransaction.bundleId).toBe(expected);
+      expect(legacy.consumptionTaxTransaction?.bundleId).toBe(expected);
+      expect(reservation.marketSaleTransactionId).toBe(legacy.marketSaleTransaction.transactionId);
+      expect(reservation.consumptionTaxTransactionId).toBe(legacy.consumptionTaxTransaction?.transactionId);
+      expect(reservation.nextOrdinal).toBe(counter.value);
+    }
+    expect(reserveMarketSettlementIdentity(main, 5, 8, 41, true).bundleId)
+      .not.toBe(reserveMarketSettlementIdentity(pre, 5, 8, 41, true).bundleId);
+  });
+
   it("keeps abandoned reservations reusable and immutable; separates split lots and causal phases", () => {
     const allocation = createTestAllocation();
     const counter = { value: 7 };
