@@ -41,6 +41,62 @@ function endpointKey(leg: ExactPaidSaleLeg): string {
     leg.kind === "MONEY" ? leg.currencyId : leg.goodId]);
 }
 
+// Reconcile the compatibility receipts against independently known sale
+// amounts, allocation metadata and reserved identities before any publication.
+// This is a projection check, not an exact stock conservation calculation.
+function assertReceiptRecord(
+  actual: EconomicTransaction | undefined, expected: EconomicTransaction,
+): void {
+  if (!actual?.source || !actual.destination || !expected.source || !expected.destination ||
+      actual.source.type !== expected.source.type ||
+      actual.destination.type !== expected.destination.type ||
+      actorRefKey(actual.source) !== actorRefKey(expected.source) ||
+      actorRefKey(actual.destination) !== actorRefKey(expected.destination)) {
+    throw new Error("Exact candidate receipt owner mismatch");
+  }
+  const { source: _source, destination: _destination, ...observed } = actual;
+  const { source: _expectedSource, destination: _expectedDestination, ...required } = expected;
+  if (Object.keys(observed).length !== Object.keys(required).length ||
+      !Object.entries(required).every(([key, value]) =>
+        Object.prototype.hasOwnProperty.call(observed, key) &&
+        Object.is(observed[key as keyof typeof observed], value))) {
+    throw new Error("Exact candidate receipt field mismatch");
+  }
+}
+
+function assertReceiptView(
+  actual: readonly EconomicTransaction[], allocation: MarketAllocation,
+  amounts: ReturnType<typeof splitExactPaidSale>,
+  ids: ReturnType<typeof reserveMarketSettlementIdentity>, tick: number, phase: number,
+): void {
+  const taxed = amounts.collectedTax.coefficient > 0n;
+  if (actual.length !== (taxed ? 2 : 1) ||
+      taxed !== (ids.consumptionTaxTransactionId !== null)) {
+    throw new Error("Exact candidate receipt count mismatch");
+  }
+  const net = projectExactToNumber(amounts.sellerNet);
+  assertReceiptRecord(actual[0], {
+    tick, phase, type: "MARKET_SALE", transactionId: ids.marketSaleTransactionId,
+    bundleId: ids.bundleId, source: allocation.buyer, destination: allocation.seller,
+    goodId: allocation.goodId, quantity: projectExactToNumber(amounts.quantity),
+    currencyId: allocation.marketCurrencyId, unitPrice: allocation.sellerNetUnitPrice,
+    moneyAmount: net, amount: net, sourceRegionId: allocation.regionId,
+    destinationRegionId: allocation.regionId,
+  });
+  if (taxed) {
+    if (ids.consumptionTaxTransactionId === null || allocation.destinationStateId === null) {
+      throw new Error("Exact candidate receipt tax identity mismatch");
+    }
+    const tax = projectExactToNumber(amounts.collectedTax);
+    assertReceiptRecord(actual[1], {
+      tick, phase, type: "CONSUMPTION_TAX", transactionId: ids.consumptionTaxTransactionId,
+      bundleId: ids.bundleId, originatingTransactionId: ids.marketSaleTransactionId,
+      source: allocation.buyer, destination: { type: "STATE", stateId: allocation.destinationStateId },
+      currencyId: allocation.marketCurrencyId, taxAmount: tax, moneyAmount: tax, amount: tax,
+    });
+  }
+}
+
 export interface ExactLocalSaleCandidate {
   readonly nextOrdinal: number;
   readonly receipts: readonly EconomicTransaction[];
@@ -138,6 +194,7 @@ export function createExactLocalSaleCandidate(
         const ids = reserveMarketSettlementIdentity(allocation, tick, phase, nextOrdinal, taxed);
         assertNewPaidSaleJournalIdentities(receipts, [ids]);
         const additions = projectExactPaidSaleReceipts(legs, allocation, ids, tick, phase);
+        assertReceiptView(additions, allocation, amounts, ids, tick, phase);
         const posted = Object.freeze(resolved.map((leg, index): ExactJournalLegIdentity => {
           const isTax = taxed && index === 2;
           const transactionId = isTax ? ids.consumptionTaxTransactionId : ids.marketSaleTransactionId;
