@@ -573,8 +573,8 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     const a = f.allocation;
     const original = createExactLocalSaleCandidate(f.world, 1, 8, 41);
     const opening = captureLegacyLocalEndpointSnapshot(f.world);
-    const missingBuyer = { type: "COHORT", cohortId: "cohort:missing-candidate-owner" }
-      as MarketAllocation["buyer"];
+    const missingBuyer = { type: "COHORT",
+      cohortId: "cohort:missing-candidate-owner" } as MarketAllocation["buyer"];
     const missingSeller = { type: "PRODUCTION_UNIT",
       productionUnitId: "pu:missing-candidate-owner" } as MarketAllocation["seller"];
     const unchanged = () => {
