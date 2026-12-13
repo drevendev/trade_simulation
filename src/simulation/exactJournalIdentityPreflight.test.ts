@@ -100,6 +100,43 @@ describe("exact paid-sale journal identity preflight", () => {
       .toThrow(/Invalid journal identity/);
   });
 
+  it("registers unbundled transaction IDs before any proposed sale or tax", () => {
+    const wage: EconomicTransaction = Object.freeze({
+      tick: 5, phase: 5, type: "WAGE", amount: 1, transactionId: tx("5:5:wage:2"),
+    });
+    const journal = Object.freeze([wage]);
+    const valid = reservation("new", 9);
+    const saleCollision = Object.freeze({ ...valid, marketSaleTransactionId: wage.transactionId });
+    const taxCollision = Object.freeze({ ...valid, consumptionTaxTransactionId: wage.transactionId });
+    const duplicateJournal = Object.freeze([wage, wage]);
+    const before = JSON.stringify({ journal, duplicateJournal, valid, saleCollision, taxCollision });
+
+    expect(() => assertNewPaidSaleJournalIdentities(journal, [saleCollision]))
+      .toThrow(/Duplicate journal transaction ID/);
+    expect(() => assertNewPaidSaleJournalIdentities(journal, [taxCollision]))
+      .toThrow(/Duplicate journal transaction ID/);
+    expect(() => assertNewPaidSaleJournalIdentities(duplicateJournal, []))
+      .toThrow(/Duplicate journal transaction ID/);
+    expect(() => assertNewPaidSaleJournalIdentities(journal, [valid])).not.toThrow();
+    expect(JSON.stringify({ journal, duplicateJournal, valid, saleCollision, taxCollision })).toBe(before);
+  });
+
+  it("validates existing bundle identity even without any proposed reservations", () => {
+    const valid = reservation("new", 9);
+    const existing = receipts(reservation("old", 0));
+    const malformed = Object.freeze({ ...existing[0]!, bundleId: bundle(" ") });
+    const invalidJournal = Object.freeze([malformed]);
+    const before = JSON.stringify({ invalidJournal, valid });
+
+    expect(() => assertNewPaidSaleJournalIdentities(invalidJournal, []))
+      .toThrow(/Invalid journal identity/);
+    expect(() => assertNewPaidSaleJournalIdentities(invalidJournal, [valid]))
+      .toThrow(/Invalid journal identity/);
+    expect(() => assertNewPaidSaleJournalIdentities(existing, [])).not.toThrow();
+    expect(() => assertNewPaidSaleJournalIdentities(existing, [valid])).not.toThrow();
+    expect(JSON.stringify({ invalidJournal, valid })).toBe(before);
+  });
+
   it("does not mutate the existing journal or consume reservations on late refusal", () => {
     const existing = receipts(reservation("old", 0));
     const valid = reservation("new", 3);
