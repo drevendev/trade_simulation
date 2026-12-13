@@ -51,6 +51,24 @@ function fixture(buyerCash = 16, sellerCash = 1, goods = 4) {
 }
 
 
+function distinctBuyerFixture(buyerCash: number) {
+  const f = fixture(7, 0);
+  const a = f.allocation;
+  const region = f.world.regions.get(a.regionId)!;
+  const [cohortId, cohort] = [...f.world.cohorts].find(([, c]) =>
+    c.seed.regionKey === region.seed.key)!;
+  const cohorts = new Map(f.world.cohorts);
+  cohorts.set(cohortId, { ...cohort,
+    wallet: new Map(cohort.wallet).set(a.marketCurrencyId, buyerCash),
+    householdInventory: new Map(cohort.householdInventory).set(a.goodId, 0) });
+  return { ...f, world: { ...f.world, cohorts },
+    allocation: { ...a, buyer: { type: "COHORT" as const, cohortId } },
+    treasuryMoney: f.buyerMoney,
+    buyerMoney: JSON.stringify(["MONEY", "COHORT:"+cohortId, "WALLET", a.marketCurrencyId]),
+    buyerGoods: JSON.stringify(["GOOD", "COHORT:"+cohortId, "GENERAL", a.goodId]),
+  };
+}
+
 function clearedSale(f: ReturnType<typeof fixture>, price: number, rate: number): MarketAllocation {
   const a = f.allocation;
   const gross = price + price * rate;
@@ -60,7 +78,8 @@ function clearedSale(f: ReturnType<typeof fixture>, price: number, rate: number)
     marketId: a.marketId, regionId: a.regionId, goodId: a.goodId, pass: a.pass,
     marketCurrencyId: a.marketCurrencyId,
     buyerIntents: [{ ...common, id: createMarketIntentId("mi:precision-buy"), actor: a.buyer,
-      side: "BUY", purpose: "PUBLIC_PROCUREMENT", maxSpend: gross, inventoryBucket: "GENERAL" }],
+      side: "BUY", purpose: a.buyer.type === "COHORT" ? "CONSUMPTION" : "PUBLIC_PROCUREMENT",
+      maxSpend: gross, inventoryBucket: "GENERAL" }],
     sellerIntents: [{ ...common, id: createMarketIntentId("mi:precision-sell"), actor: a.seller,
       side: "SELL", purpose: "INVENTORY_REBALANCE", inventoryBucket: "OUTPUT" }],
     computeEffectiveDemand: (intent, grossPrice) => computeEffectiveDemand(intent, grossPrice),
@@ -117,6 +136,83 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(original.journal).toHaveLength(0);
     expect(original.nextOrdinal).toBe(0);
     expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(before);
+  });
+
+  it("settles a half-ULP tax between three distinct owners without losing the tax", () => {
+    const f = distinctBuyerFixture(1e15);
+    const a = clearedSale(f, 1e15, 6.25e-17);
+    expect(a.buyerGrossUnitPrice).toBe(1e15);
+    expect(a.consumptionTaxAmount).toBe(0.0625);
+    expect(new Set([f.buyerMoney, f.sellerMoney, f.treasuryMoney]).size).toBe(3);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8);
+    const before = captureLegacyLocalEndpointSnapshot(f.world);
+    expect(before.get(f.buyerMoney)).toEqual(exactFromNumber(1e15));
+    expect(before.get(f.sellerMoney)).toEqual(exactFromNumber(0));
+    expect(before.get(f.treasuryMoney)).toEqual(exactFromNumber(7));
+    expect(before.get(f.buyerGoods)).toEqual(exactFromNumber(0));
+    expect(before.get(f.sellerGoods)).toEqual(exactFromNumber(4));
+    const next = original.settle(a);
+    const gross = exactFromNumber(1e15);
+    const tax = exactFromNumber(0.0625);
+    const net = exactSubtract(gross, tax);
+    const expected = new Map(before);
+    expected.set(f.buyerMoney, exactFromNumber(0));
+    expected.set(f.sellerMoney, net);
+    expected.set(f.treasuryMoney, exactAdd(exactFromNumber(7), tax));
+    expected.set(f.buyerGoods, exactFromNumber(1));
+    expected.set(f.sellerGoods, exactFromNumber(3));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.nextOrdinal).toBe(2);
+    expect(next.receipts).toHaveLength(2);
+    const [sale, taxReceipt] = next.receipts;
+    expect(sale).toMatchObject({ type: "MARKET_SALE", source: a.buyer,
+      destination: a.seller, moneyAmount: 1e15, quantity: 1 });
+    expect(taxReceipt).toMatchObject({ type: "CONSUMPTION_TAX", source: a.buyer,
+      destination: { type: "STATE", stateId: a.destinationStateId },
+      moneyAmount: 0.0625, originatingTransactionId: sale!.transactionId, bundleId: sale!.bundleId });
+    expect(taxReceipt!.transactionId).not.toBe(sale!.transactionId);
+    const legs = [
+      { endpointKey: f.buyerMoney, delta: exactNegate(gross) },
+      { endpointKey: f.sellerMoney, delta: net },
+      { endpointKey: f.treasuryMoney, delta: tax },
+      { endpointKey: f.sellerGoods, delta: exactFromNumber(-1) },
+      { endpointKey: f.buyerGoods, delta: exactFromNumber(1) },
+    ];
+    expect(next.journal).toHaveLength(5);
+    assertExactJournalLegMultiset(legs.map((leg, index) => ({
+      ...leg, tick: 1, phase: 8, bundleId: sale!.bundleId!,
+      transactionId: index === 2 ? taxReceipt!.transactionId : sale!.transactionId,
+      reason: index === 2 ? "CONSUMPTION_TAX" : "MARKET_SALE",
+    })), next.journal);
+    expect(original.snapshot()).toEqual(before);
+    expect(original.nextOrdinal).toBe(0);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.journal).toHaveLength(0);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(before);
+  });
+
+  it("rejects a distinct buyer's insufficient gross and preserves the candidate for retry", () => {
+    const f = distinctBuyerFixture(1e15 - 0.125);
+    const a = clearedSale(f, 1e15, 6.25e-17);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8);
+    const before = original.snapshot();
+    expect(() => original.settle(a)).toThrow(/Insufficient exact gross opening stock/);
+    expect(original.snapshot()).toEqual(before);
+    expect(original.nextOrdinal).toBe(0);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.journal).toHaveLength(0);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(before);
+    // Retry the same allocation identity with an affordable, actually cleared sale.
+    const retry = clearedSale(f, 1e12, 6.25e-14);
+    expect(retry.id).toBe(a.id);
+    const next = original.settle(retry);
+    expect(next.nextOrdinal).toBe(2);
+    expect(next.snapshot().get(f.buyerMoney)).toEqual(exactSubtract(
+      before.get(f.buyerMoney)!, exactFromNumber(1e12 + 0.0625)));
+    expect(next.snapshot().get(f.sellerMoney)).toEqual(exactFromNumber(1e12));
+    expect(next.snapshot().get(f.treasuryMoney)).toEqual(exactAdd(
+      before.get(f.treasuryMoney)!, exactFromNumber(0.0625)));
+    expect(original.snapshot()).toEqual(before);
   });
 
   it("does not mistake an incompatible nominal net or unfunded gross for display rounding", () => {
