@@ -12,7 +12,7 @@ import type { ActorRef } from "../domain/genesisLedger";
 import { actorRefKey } from "../domain/genesisLedger";
 import {
   EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate,
-  exactSubtract, type ExactStockAmount,
+  exactSubtract, projectExactToNumber, type ExactStockAmount,
 } from "../domain/exactStockAmount";
 import type { WorldState } from "./worldState";
 import type { MarketAllocation } from "./marketClearing";
@@ -102,7 +102,12 @@ export function createExactLocalSaleCandidate(
         const amounts = splitExactPaidSale(gross, allocation.consumptionTaxAmount, allocation.quantity);
         const difference = exactSubtract(exactFromNumber(nominalNet), amounts.sellerNet);
         const magnitude = difference.coefficient < 0n ? exactNegate(difference) : difference;
-        if (exactCompare(magnitude, exactFromNumber(1e-8)) > 0) {
+        // A nominal Number can be the nearest binary64 view of the exact net
+        // while their exact residual is large (e.g. half an ULP at 1e15).
+        // Keep the existing absolute tolerance for nonidentical projections;
+        // never use the projected value as a stock or journal amount.
+        if (exactCompare(magnitude, exactFromNumber(1e-8)) > 0 &&
+            nominalNet !== projectExactToNumber(amounts.sellerNet)) {
           throw new Error("Nominal seller receipt incompatible with exact gross minus tax");
         }
         const legs = stageExactPaidSalePostings({
