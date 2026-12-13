@@ -519,6 +519,55 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     assertUnchanged();
   });
 
+  it("nets a same-owner same-bucket goods alias only after gross funding and stock authorization", () => {
+    const f = fixture(16, 10, 4);
+    const a: MarketAllocation = { ...f.allocation, buyer: f.allocation.seller,
+      buyerInventoryBucket: "OUTPUT" };
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 31);
+    const opening = original.snapshot();
+    expect(opening.get(f.sellerMoney)).toEqual(exactFromNumber(10));
+    expect(opening.get(f.sellerGoods)).toEqual(exactFromNumber(4));
+    expect(opening.get(f.buyerMoney)).toEqual(exactFromNumber(16));
+    const unchanged = () => {
+      expect(original.snapshot()).toEqual(opening);
+      expect(original.receipts).toHaveLength(0);
+      expect(original.journal).toHaveLength(0);
+      expect(original.nextOrdinal).toBe(31);
+      expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+    };
+    // Net-zero wallet movement does not authorize an unfunded gross debit.
+    expect(() => original.settle({ ...a, buyerGrossUnitPrice: 6,
+      sellerNetUnitPrice: 6, consumptionTaxAmount: 0 }))
+      .toThrow(/Insufficient exact gross opening stock/);
+    unchanged();
+    // Likewise net-zero inventory movement does not authorize five units
+    // when the same physical endpoint contains only four.
+    expect(() => original.settle({ ...a, quantity: 5, buyerGrossUnitPrice: 1,
+      sellerNetUnitPrice: 1, consumptionTaxAmount: 0 }))
+      .toThrow(/Insufficient exact gross opening stock/);
+    unchanged();
+
+    // Retry the same allocation identity with funded gross and goods.
+    const next = original.settle(a);
+    const expected = new Map(opening);
+    expected.set(f.sellerMoney, exactFromNumber(7));
+    expected.set(f.buyerMoney, exactFromNumber(19));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.nextOrdinal).toBe(33);
+    expect(next.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:31", 7], ["tx:1:8:consumption-tax:32", 3],
+    ]);
+    // Do not collapse the alias legs even when their net is zero.
+    expect(next.journal.map(l => [l.endpointKey, l.delta, l.transactionId])).toEqual([
+      [f.sellerMoney, exactFromNumber(-10), "tx:1:8:market-sale:31"],
+      [f.sellerMoney, exactFromNumber(7), "tx:1:8:market-sale:31"],
+      [f.buyerMoney, exactFromNumber(3), "tx:1:8:consumption-tax:32"],
+      [f.sellerGoods, exactFromNumber(-2), "tx:1:8:market-sale:31"],
+      [f.sellerGoods, exactFromNumber(2), "tx:1:8:market-sale:31"],
+    ]);
+    unchanged();
+  });
+
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
     const f = fixture();
     const first = createExactLocalSaleCandidate(f.world, 1, 8).settle(f.allocation);
