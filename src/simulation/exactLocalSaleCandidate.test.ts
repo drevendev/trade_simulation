@@ -309,6 +309,59 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(first.journal).toHaveLength(4);
   });
 
+  it("conserves the required 1000 micro-payments with actual candidate stocks and receipts", () => {
+    const count = 1000;
+    const f = fixture(1e7, 0, count);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8);
+    const opening = original.snapshot();
+    let candidate = original;
+    let legacyBuyer = 1e7;
+    let legacySeller = 0;
+    for (let i = 0; i < count; i++) {
+      candidate = candidate.settle({
+        ...f.allocation, id: `micro-sale-${i}` as MarketAllocation["id"],
+        quantity: 1, buyerGrossUnitPrice: 1e-9,
+        sellerNetUnitPrice: 1e-9, consumptionTaxAmount: 0,
+      });
+      legacyBuyer -= 1e-9;
+      legacySeller += 1e-9;
+    }
+    // Independent integer oracle: binary64(1e-9) = 4835703278458517 * 2^-82.
+    // Normalize 1000 such transfers without using the production arithmetic.
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, { coefficient: 6044629098072541410621072685375n, exponent: -79 });
+    expected.set(f.sellerMoney, { coefficient: 604462909807314625n, exponent: -79 });
+    expected.set(f.buyerGoods, exactFromNumber(count));
+    expected.set(f.sellerGoods, exactFromNumber(0));
+    expect(candidate.snapshot()).toEqual(expected);
+    expect(exactAdd(candidate.snapshot().get(f.buyerMoney)!,
+      candidate.snapshot().get(f.sellerMoney)!)).toEqual(exactFromNumber(1e7));
+    // Decode the legacy results separately so Number addition cannot hide drift.
+    const legacyResidual = exactSubtract(exactAdd(exactFromNumber(legacyBuyer),
+      exactFromNumber(legacySeller)), exactFromNumber(1e7));
+    expect(legacyResidual.coefficient).not.toBe(0n);
+    expect(candidate.nextOrdinal).toBe(count);
+    expect(candidate.receipts).toHaveLength(count);
+    expect(new Set(candidate.receipts.map(r => r.transactionId)).size).toBe(count);
+    expect(new Set(candidate.receipts.map(r => r.bundleId)).size).toBe(count);
+    const expectedLegs = candidate.receipts.flatMap(receipt => [
+      { endpointKey: f.buyerMoney, delta: exactFromNumber(-1e-9) },
+      { endpointKey: f.sellerMoney, delta: exactFromNumber(1e-9) },
+      { endpointKey: f.sellerGoods, delta: exactFromNumber(-1) },
+      { endpointKey: f.buyerGoods, delta: exactFromNumber(1) },
+    ].map(leg => ({
+      ...leg, transactionId: receipt.transactionId, bundleId: receipt.bundleId!,
+      tick: 1, phase: 8, reason: "MARKET_SALE" as const,
+    })));
+    expect(candidate.journal).toHaveLength(count * 4);
+    assertExactJournalLegMultiset(expectedLegs, candidate.journal);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.nextOrdinal).toBe(0);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.journal).toHaveLength(0);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+  }, 30_000);
+
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
     const f = fixture();
     const first = createExactLocalSaleCandidate(f.world, 1, 8).settle(f.allocation);
