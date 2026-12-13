@@ -25,7 +25,7 @@ import { reserveMarketSettlementIdentity } from "./marketSettlement";
 import { assertNewPaidSaleJournalIdentities } from "./exactJournalIdentityPreflight";
 import { projectExactPaidSaleReceipts } from "./exactPaidSaleReceiptProjection";
 import { assertExactEndpointDeltaReconciliation } from "./exactEndpointDeltaReconciliation";
-import type { ExactJournalLegIdentity } from "./exactJournalLegMultiset";
+import { assertExactJournalLegMultiset, type ExactJournalLegIdentity } from "./exactJournalLegMultiset";
 
 type SaleActor = Extract<ActorRef, { type: "STATE" | "COHORT" | "PRODUCTION_UNIT" }>;
 
@@ -202,6 +202,41 @@ export function createExactLocalSaleCandidate(
           return Object.freeze({ ...leg, transactionId, bundleId: ids.bundleId, tick, phase,
             reason: isTax ? "CONSUMPTION_TAX" : "MARKET_SALE" });
         }));
+
+        // Net reconciliation alone cannot detect a balanced but forged exact
+        // pair; Number receipts can also hide a sub-ULP change. Derive the
+        // expected attributed legs from the admitted amounts, not the stager.
+        const expectedLeg = (
+          kind: "MONEY" | "GOOD", owner: ActorRef, bucket: string, asset: string,
+          delta: ExactStockAmount, isTax = false,
+        ): ExactJournalLegIdentity => {
+          const transactionId = isTax ? ids.consumptionTaxTransactionId : ids.marketSaleTransactionId;
+          if (transactionId === null) throw new Error("Missing exact tax identity");
+          return {
+            endpointKey: JSON.stringify([kind, actorRefKey(owner), bucket, asset]),
+            delta, transactionId, bundleId: ids.bundleId, tick, phase,
+            reason: isTax ? "CONSUMPTION_TAX" : "MARKET_SALE",
+          };
+        };
+        const moneyBucket = (owner: ActorRef) => owner.type === "STATE" ? "TREASURY" : "WALLET";
+        const expected = [
+          expectedLeg("MONEY", allocation.buyer, moneyBucket(allocation.buyer),
+            allocation.marketCurrencyId, exactNegate(amounts.gross)),
+          expectedLeg("MONEY", allocation.seller, moneyBucket(allocation.seller),
+            allocation.marketCurrencyId, amounts.sellerNet),
+        ];
+        if (taxed) {
+          if (region.controller === null) throw new Error("Missing exact tax beneficiary");
+          expected.push(expectedLeg("MONEY", { type: "STATE", stateId: region.controller },
+            "TREASURY", allocation.marketCurrencyId, amounts.collectedTax, true));
+        }
+        expected.push(
+          expectedLeg("GOOD", allocation.seller, allocation.sellerInventoryBucket,
+            allocation.goodId, exactNegate(amounts.quantity)),
+          expectedLeg("GOOD", allocation.buyer, allocation.buyerInventoryBucket,
+            allocation.goodId, amounts.quantity),
+        );
+        assertExactJournalLegMultiset(expected, posted);
 
         // Apply the actual ordered legs to a private successor, not the
         // preflight closings. Validate actual resulting balances and all
