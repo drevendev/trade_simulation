@@ -568,6 +568,77 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     unchanged();
   });
 
+  it("refuses unknown physical owners and invalid buckets before reserving IDs", () => {
+    const f = distinctBuyerFixture(16);
+    const a = f.allocation;
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 41);
+    const opening = captureLegacyLocalEndpointSnapshot(f.world);
+    const missingBuyer = { type: "COHORT", cohortId: "cohort:missing-candidate-owner" }
+      as MarketAllocation["buyer"];
+    const missingSeller = { type: "PRODUCTION_UNIT",
+      productionUnitId: "pu:missing-candidate-owner" } as MarketAllocation["seller"];
+    const unchanged = () => {
+      expect(original.snapshot()).toEqual(opening);
+      expect(original.journal).toHaveLength(0);
+      expect(original.receipts).toHaveLength(0);
+      expect(original.nextOrdinal).toBe(41);
+      expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+    };
+    // Valid amounts and topology, but a debit from an absent physical owner.
+    expect(() => original.settle({ ...a, buyer: missingBuyer }))
+      .toThrow(/Insufficient exact gross opening stock/);
+    unchanged();
+    // Independently validate owner/bucket compatibility, not just funds.
+    expect(() => original.settle({ ...a, buyerInventoryBucket: "OUTPUT" }))
+      .toThrow(/Invalid paid-sale inventory bucket/);
+    unchanged();
+    expect(() => original.settle({ ...a, sellerInventoryBucket: "GENERAL" }))
+      .toThrow(/Invalid paid-sale inventory bucket/);
+    unchanged();
+    expect(() => original.settle({ ...a, seller: missingSeller }))
+      .toThrow(/Insufficient exact gross opening stock/);
+    unchanged();
+
+    // All rejected proposals reuse a.id. The valid retry still gets IDs 41–42.
+    const next = original.settle(a);
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, exactFromNumber(6));
+    expected.set(f.sellerMoney, exactFromNumber(7));
+    expected.set(f.treasuryMoney, exactFromNumber(10));
+    expected.set(f.buyerGoods, exactFromNumber(2));
+    expected.set(f.sellerGoods, exactFromNumber(2));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:41", 7], ["tx:1:8:consumption-tax:42", 3],
+    ]);
+    expect(next.journal).toHaveLength(5);
+    expect(next.nextOrdinal).toBe(43);
+    unchanged();
+  });
+
+  it("refuses a tax credit to an absent treasury despite matching frozen jurisdiction", () => {
+    const f = distinctBuyerFixture(16);
+    const a = f.allocation;
+    const states = new Map(f.world.states);
+    expect(states.delete(a.destinationStateId!)).toBe(true);
+    const world = { ...f.world, states };
+    // The Region still names the beneficiary, but no physical treasury exists.
+    expect(world.regions.get(a.regionId)!.controllerStateId).toBe(a.destinationStateId);
+    const opening = captureLegacyLocalEndpointSnapshot(world);
+    expect(opening.has(f.treasuryMoney)).toBe(false);
+    expect(opening.get(f.buyerMoney)).toEqual(exactFromNumber(16));
+    expect(opening.get(f.sellerGoods)).toEqual(exactFromNumber(4));
+    const original = createExactLocalSaleCandidate(world, 1, 8, 51);
+    // Buyer and seller endpoints are funded; only the positive tax credit
+    // targets an absent physical endpoint. Gross-debit checks cannot catch it.
+    expect(() => original.settle(a)).toThrow("Unknown exact posting endpoint: " + f.treasuryMoney);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.journal).toHaveLength(0);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.nextOrdinal).toBe(51);
+    expect(captureLegacyLocalEndpointSnapshot(world)).toEqual(opening);
+  });
+
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
     const f = fixture();
     const first = createExactLocalSaleCandidate(f.world, 1, 8).settle(f.allocation);
