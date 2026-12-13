@@ -362,6 +362,77 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
   }, 30_000);
 
+  it("preserves the smallest positive binary64 payment and rejects positive product underflow", () => {
+    const f = fixture(Number.MIN_VALUE, 0);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 7);
+    const opening = original.snapshot();
+    const a = { ...f.allocation, quantity: 1, buyerGrossUnitPrice: Number.MIN_VALUE,
+      sellerNetUnitPrice: Number.MIN_VALUE, consumptionTaxAmount: 0 };
+    // A positive nominal product below the representable range must not become
+    // a free goods transfer, even though its rounded Number result is zero.
+    expect(() => original.settle({ ...a, quantity: 0.5 })).toThrow();
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.journal).toHaveLength(0);
+    expect(original.nextOrdinal).toBe(7);
+
+    const next = original.settle(a);
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, { coefficient: 0n, exponent: 0 });
+    expected.set(f.sellerMoney, { coefficient: 1n, exponent: -1074 });
+    expected.set(f.buyerGoods, exactFromNumber(1));
+    expected.set(f.sellerGoods, exactFromNumber(3));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.nextOrdinal).toBe(8);
+    expect(next.receipts).toHaveLength(1);
+    expect(next.receipts[0]).toMatchObject({
+      transactionId: "tx:1:8:market-sale:7", moneyAmount: Number.MIN_VALUE, quantity: 1,
+    });
+    expect(next.journal.map(leg => [leg.endpointKey, leg.delta])).toEqual([
+      [f.buyerMoney, { coefficient: -1n, exponent: -1074 }],
+      [f.sellerMoney, { coefficient: 1n, exponent: -1074 }],
+      [f.sellerGoods, exactFromNumber(-1)],
+      [f.buyerGoods, exactFromNumber(1)],
+    ]);
+    expect(original.snapshot()).toEqual(opening);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+  });
+
+  it("rejects nominal product overflow and exact closing overflow without consuming identities", () => {
+    const f = fixture(2, Number.MAX_VALUE);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 11);
+    const opening = original.snapshot();
+    // Finite operands can still produce a nonfinite nominal transfer.
+    expect(() => original.settle({ ...f.allocation, quantity: 2,
+      buyerGrossUnitPrice: Number.MAX_VALUE, sellerNetUnitPrice: Number.MAX_VALUE,
+      consumptionTaxAmount: 0 })).toThrow();
+    const a = { ...f.allocation, quantity: 1, buyerGrossUnitPrice: 1,
+      sellerNetUnitPrice: 1, consumptionTaxAmount: 0 };
+    // The rounded Number view would hide this strictly out-of-range closing.
+    expect(Number.MAX_VALUE + 1).toBe(Number.MAX_VALUE);
+    expect(() => original.settle(a)).toThrow(/outside the finite binary64 storage range/);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.receipts).toHaveLength(0);
+    expect(original.journal).toHaveLength(0);
+    expect(original.nextOrdinal).toBe(11);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+
+    // Reuse the same allocation identity with a valid seller closing at the
+    // exact maximum: full tax credits the distinct treasury endpoint instead.
+    const next = original.settle({ ...a, sellerNetUnitPrice: 0, consumptionTaxAmount: 1 });
+    const expected = new Map(opening);
+    expected.set(f.buyerGoods, exactFromNumber(1));
+    expected.set(f.sellerGoods, exactFromNumber(3));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.nextOrdinal).toBe(13);
+    expect(next.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:11", 0], ["tx:1:8:consumption-tax:12", 1],
+    ]);
+    expect(next.journal).toHaveLength(5);
+    expect(original.snapshot()).toEqual(opening);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+  });
+
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
     const f = fixture();
     const first = createExactLocalSaleCandidate(f.world, 1, 8).settle(f.allocation);
