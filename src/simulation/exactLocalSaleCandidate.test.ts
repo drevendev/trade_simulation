@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as receiptProjection from "./exactPaidSaleReceiptProjection";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
@@ -637,6 +638,52 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(original.receipts).toHaveLength(0);
     expect(original.nextOrdinal).toBe(51);
     expect(captureLegacyLocalEndpointSnapshot(world)).toEqual(opening);
+  });
+
+  it("refuses missing, duplicate and altered projected receipts before publishing a successor", () => {
+    const f = distinctBuyerFixture(16);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 61);
+    const opening = captureLegacyLocalEndpointSnapshot(f.world);
+    const valid = original.settle(f.allocation);
+    const [sale, tax] = valid.receipts;
+    expect(sale).toBeDefined();
+    expect(tax).toBeDefined();
+    const corruptions = [
+      { records: [sale!], error: /receipt count mismatch/ },
+      { records: [sale!, tax!, tax!], error: /receipt count mismatch/ },
+      { records: [sale!, sale!], error: /receipt (owner|field) mismatch/ },
+      { records: [sale!, { ...tax!, destination: f.allocation.seller }], error: /receipt owner mismatch/ },
+      { records: [sale!, { ...tax!, originatingTransactionId: tax!.transactionId }], error: /receipt field mismatch/ },
+      { records: [{ ...sale!, moneyAmount: 8, amount: 8 }, tax!], error: /receipt field mismatch/ },
+      { records: [{ ...sale!, quantity: 3 }, tax!], error: /receipt field mismatch/ },
+      { records: [sale!, { ...tax!, taxAmount: 2 }], error: /receipt field mismatch/ },
+      { records: [{ ...sale!, phase: 4 }, tax!], error: /receipt field mismatch/ },
+    ];
+    const projector = vi.spyOn(receiptProjection, "projectExactPaidSaleReceipts");
+    try {
+      for (const { records, error } of corruptions) {
+        projector.mockReturnValueOnce(records);
+        expect(() => original.settle(f.allocation)).toThrow(error);
+        expect(original.snapshot()).toEqual(opening);
+        expect(original.journal).toHaveLength(0);
+        expect(original.receipts).toHaveLength(0);
+        expect(original.nextOrdinal).toBe(61);
+        expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+      }
+      expect(projector).toHaveBeenCalledTimes(corruptions.length);
+    } finally {
+      projector.mockRestore();
+    }
+    const retry = original.settle(f.allocation);
+    expect(retry.snapshot()).toEqual(valid.snapshot());
+    expect(retry.journal).toEqual(valid.journal);
+    expect(retry.receipts).toEqual(valid.receipts);
+    expect(retry.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:61", 7], ["tx:1:8:consumption-tax:62", 3],
+    ]);
+    expect(retry.nextOrdinal).toBe(63);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.nextOrdinal).toBe(61);
   });
 
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
