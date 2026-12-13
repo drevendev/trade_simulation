@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as receiptProjection from "./exactPaidSaleReceiptProjection";
+import * as postingStage from "./exactPaidSalePostings";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
@@ -684,6 +685,48 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(retry.nextOrdinal).toBe(63);
     expect(original.snapshot()).toEqual(opening);
     expect(original.nextOrdinal).toBe(61);
+  });
+
+  it("refuses balanced sub-ULP journal forgeries invisible in Number receipts", () => {
+    const f = distinctBuyerFixture(16);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 71);
+    const opening = captureLegacyLocalEndpointSnapshot(f.world);
+    const valid = original.settle(f.allocation);
+    const tiny = exactFromNumber(2 ** -60);
+    const stage = postingStage.stageExactPaidSalePostings;
+    const stager = vi.spyOn(postingStage, "stageExactPaidSalePostings");
+    try {
+      // Preserve exact net conservation, ownership, order and all Number
+      // receipt fields, but forge the admitted money or goods transfer size.
+      for (const [debit, credit] of [[0, 1], [3, 4]] as const) {
+        stager.mockImplementationOnce(input => {
+          const legs = stage(input);
+          expect(legs).toHaveLength(5);
+          return legs.map((leg, index) => index === debit
+            ? { ...leg, delta: exactSubtract(leg.delta, tiny) }
+            : index === credit ? { ...leg, delta: exactAdd(leg.delta, tiny) } : leg);
+        });
+        expect(() => original.settle(f.allocation)).toThrow(/Unexpected exact journal leg/);
+        expect(original.snapshot()).toEqual(opening);
+        expect(original.journal).toHaveLength(0);
+        expect(original.receipts).toHaveLength(0);
+        expect(original.nextOrdinal).toBe(71);
+        expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+      }
+      expect(stager).toHaveBeenCalledTimes(2);
+    } finally {
+      stager.mockRestore();
+    }
+    const retry = original.settle(f.allocation);
+    expect(retry.snapshot()).toEqual(valid.snapshot());
+    expect(retry.journal).toEqual(valid.journal);
+    expect(retry.receipts).toEqual(valid.receipts);
+    expect(retry.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:71", 7], ["tx:1:8:consumption-tax:72", 3],
+    ]);
+    expect(retry.nextOrdinal).toBe(73);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.nextOrdinal).toBe(71);
   });
 
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
