@@ -433,6 +433,92 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
   });
 
+  it("conserves a half-ULP payment at 1e12 and preserves ordering across shuffled registries", () => {
+    const f = distinctBuyerFixture(1e12);
+    const reverse = <K, V>(map: ReadonlyMap<K, V>) => new Map([...map].reverse());
+    const shuffled = { ...f.world, regions: reverse(f.world.regions),
+      markets: reverse(f.world.markets), currencies: reverse(f.world.currencies),
+      cohorts: reverse(f.world.cohorts), clans: reverse(f.world.clans),
+      states: reverse(f.world.states), productionUnits: reverse(f.world.productionUnits) };
+    // Negative control: verify that this is a genuinely different insertion order.
+    expect([...shuffled.cohorts.keys()]).not.toEqual([...f.world.cohorts.keys()]);
+    const payment = 2 ** -14;
+    expect(1e12 - payment).toBe(1e12);
+    const a = { ...f.allocation, quantity: 1, buyerGrossUnitPrice: payment,
+      sellerNetUnitPrice: payment, consumptionTaxAmount: 0 };
+    const b = { ...a, id: "half-ulp-second-sale" as MarketAllocation["id"] };
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 17);
+    const reordered = createExactLocalSaleCandidate(shuffled, 1, 8, 17);
+    const opening = original.snapshot();
+    expect([...reordered.snapshot()]).toEqual([...opening]);
+    const first = original.settle(a);
+    const expected = new Map(opening);
+    // Independent integer oracle: 10^12 * 2^14 - 1, no Number debit.
+    expected.set(f.buyerMoney, { coefficient: 16383999999999999n, exponent: -14 });
+    expected.set(f.sellerMoney, { coefficient: 1n, exponent: -14 });
+    expected.set(f.buyerGoods, exactFromNumber(1));
+    expected.set(f.sellerGoods, exactFromNumber(3));
+    expect(first.snapshot()).toEqual(expected);
+    expect(first.nextOrdinal).toBe(18);
+    const second = first.settle(b);
+    expected.set(f.buyerMoney, { coefficient: 8191999999999999n, exponent: -13 });
+    expected.set(f.sellerMoney, { coefficient: 1n, exponent: -13 });
+    expected.set(f.buyerGoods, exactFromNumber(2));
+    expected.set(f.sellerGoods, exactFromNumber(2));
+    expect(second.snapshot()).toEqual(expected);
+    const replay = reordered.settle(a).settle(b);
+    expect([...replay.snapshot()]).toEqual([...second.snapshot()]);
+    expect(replay.journal).toEqual(second.journal);
+    expect(replay.receipts).toEqual(second.receipts);
+    expect(second.receipts.map(r => r.transactionId)).toEqual([
+      "tx:1:8:market-sale:17", "tx:1:8:market-sale:18",
+    ]);
+    expect(second.nextOrdinal).toBe(19);
+    expect(second.journal).toHaveLength(8);
+    expect(original.snapshot()).toEqual(opening);
+    expect(reordered.snapshot()).toEqual(opening);
+    expect(original.nextOrdinal).toBe(17);
+    expect(reordered.nextOrdinal).toBe(17);
+    expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+    expect(captureLegacyLocalEndpointSnapshot(shuffled)).toEqual(opening);
+  });
+
+  it("rejects gross-only product underflow and overflow before publishing any effect", () => {
+    const f = distinctBuyerFixture(2);
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 23);
+    const opening = original.snapshot();
+    // Net is exactly zero in both cases; the seller-net guard cannot mask
+    // either gross validation failure (SLOPSTER boundary sensitivity).
+    const a = { ...f.allocation, sellerNetUnitPrice: 0, consumptionTaxAmount: 0 };
+    const assertUnchanged = () => {
+      expect(original.snapshot()).toEqual(opening);
+      expect(original.journal).toHaveLength(0);
+      expect(original.receipts).toHaveLength(0);
+      expect(original.nextOrdinal).toBe(23);
+      expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+    };
+    expect(() => original.settle({ ...a, quantity: 0.5,
+      buyerGrossUnitPrice: Number.MIN_VALUE })).toThrow(/requires positive gross and quantity/);
+    assertUnchanged();
+    expect(() => original.settle({ ...a, quantity: 2,
+      buyerGrossUnitPrice: Number.MAX_VALUE })).toThrow(/input must be a finite number/);
+    assertUnchanged();
+    const next = original.settle({ ...a, quantity: 1,
+      buyerGrossUnitPrice: 1, consumptionTaxAmount: 1 });
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, exactFromNumber(1));
+    expected.set(f.treasuryMoney, exactFromNumber(8));
+    expected.set(f.buyerGoods, exactFromNumber(1));
+    expected.set(f.sellerGoods, exactFromNumber(3));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:23", 0], ["tx:1:8:consumption-tax:24", 1],
+    ]);
+    expect(next.nextOrdinal).toBe(25);
+    expect(next.journal).toHaveLength(5);
+    assertUnchanged();
+  });
+
   it("refuses duplicate identities, bad jurisdiction and exhausted ordinals atomically", () => {
     const f = fixture();
     const first = createExactLocalSaleCandidate(f.world, 1, 8).settle(f.allocation);
