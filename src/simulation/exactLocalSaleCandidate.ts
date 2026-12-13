@@ -1,0 +1,167 @@
+/**
+ * HANDOFF-REPAIR-M4-009 §§3–5: isolated exact local paid-sale transition.
+ *
+ * This draft candidate has one private exact stock map, exact journal and
+ * ordinal. It does NOT attach a second stock store to WorldState, write back
+ * Number projections, resume a v1 run, or activate stockEncodingVersion=2.
+ * The legacy snapshot is imported once for development fixtures only.
+ * Live intent authorization, all-domain adoption and endpoint-local storage
+ * (#800) are prerequisites of any eventual runtime publication.
+ */
+import type { ActorRef } from "../domain/genesisLedger";
+import { actorRefKey } from "../domain/genesisLedger";
+import {
+  EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate,
+  exactSubtract, type ExactStockAmount,
+} from "../domain/exactStockAmount";
+import type { WorldState } from "./worldState";
+import type { MarketAllocation } from "./marketClearing";
+import type { EconomicTransaction } from "./tickOrchestrator";
+import { captureLegacyLocalEndpointSnapshot } from "./captureLegacyLocalEndpointSnapshot";
+import { splitExactPaidSale } from "./exactPaidSaleAmounts";
+import { stageExactPaidSalePostings, type ExactPaidSaleLeg } from "./exactPaidSalePostings";
+import { preflightExactEndpointChanges } from "./exactEndpointPreflight";
+import { reserveMarketSettlementIdentity } from "./marketSettlement";
+import { assertNewPaidSaleJournalIdentities } from "./exactJournalIdentityPreflight";
+import { projectExactPaidSaleReceipts } from "./exactPaidSaleReceiptProjection";
+import { assertExactEndpointDeltaReconciliation } from "./exactEndpointDeltaReconciliation";
+import type { ExactJournalLegIdentity } from "./exactJournalLegMultiset";
+
+type SaleActor = Extract<ActorRef, { type: "STATE" | "COHORT" | "PRODUCTION_UNIT" }>;
+
+function saleActor(actor: ActorRef): SaleActor {
+  if (actor.type === "STATE" || actor.type === "COHORT" || actor.type === "PRODUCTION_UNIT") {
+    return actor;
+  }
+  throw new Error("Unsupported exact local sale actor");
+}
+
+function endpointKey(leg: ExactPaidSaleLeg): string {
+  return JSON.stringify([leg.kind, actorRefKey(leg.owner), leg.bucket,
+    leg.kind === "MONEY" ? leg.currencyId : leg.goodId]);
+}
+
+export interface ExactLocalSaleCandidate {
+  readonly nextOrdinal: number;
+  readonly receipts: readonly EconomicTransaction[];
+  readonly journal: readonly ExactJournalLegIdentity[];
+  /** A detached observation, never a mutable reference to the candidate stock. */
+  snapshot(): ReadonlyMap<string, ExactStockAmount>;
+  /** Return all successor state together, or throw without changing this candidate. */
+  settle(allocation: MarketAllocation): ExactLocalSaleCandidate;
+}
+
+/** Diagnostic import of one frozen local topology; not a save/resume API. */
+export function createExactLocalSaleCandidate(
+  world: WorldState, tick: number, phase: 4 | 8, firstOrdinal = 0,
+): ExactLocalSaleCandidate {
+  if (!Number.isSafeInteger(tick) || tick < 0 ||
+      (phase !== 4 && phase !== 8) ||
+      !Number.isSafeInteger(firstOrdinal) || firstOrdinal < 0) {
+    throw new Error("Invalid exact local candidate causality or ordinal");
+  }
+  const regions = new Map([...world.regions].map(([id, region]) => [id, {
+    id: region.regionId, key: region.seed.key, currency: region.settlementCurrencyId,
+    controller: region.controllerStateId,
+  }] as const));
+  const markets = new Map([...world.markets].map(([id, market]) => [id, {
+    id: market.marketId, regionKey: market.seed.regionKey,
+  }] as const));
+
+  function build(
+    stock: ReadonlyMap<string, ExactStockAmount>,
+    receipts: readonly EconomicTransaction[],
+    journal: readonly ExactJournalLegIdentity[],
+    nextOrdinal: number,
+  ): ExactLocalSaleCandidate {
+    return Object.freeze({
+      nextOrdinal, receipts, journal,
+      snapshot: () => new Map(stock),
+      settle(allocation: MarketAllocation): ExactLocalSaleCandidate {
+        const region = regions.get(allocation.regionId);
+        const market = markets.get(allocation.marketId);
+        if (!region || region.id !== allocation.regionId ||
+            !market || market.id !== allocation.marketId || market.regionKey !== region.key ||
+            allocation.marketCurrencyId !== region.currency ||
+            allocation.destinationStateId !== region.controller ||
+            allocation.pass !== (phase === 4 ? "PRE_PRODUCTION" : "MAIN")) {
+          throw new Error("Exact local sale topology or phase mismatch");
+        }
+        // Keep the existing nominal price formulas and compatibility tolerance,
+        // but do not use the legacy rounded seller receipt as posting authority.
+        for (const value of [allocation.quantity, allocation.sellerNetUnitPrice,
+          allocation.buyerGrossUnitPrice, allocation.consumptionTaxAmount]) {
+          if (!Number.isFinite(value) || value < 0) throw new Error("Invalid nominal exact local sale");
+        }
+        const gross = allocation.quantity * allocation.buyerGrossUnitPrice;
+        const nominalNet = allocation.quantity * allocation.sellerNetUnitPrice;
+        if (!Number.isFinite(nominalNet) ||
+            (allocation.quantity > 0 && allocation.sellerNetUnitPrice > 0 && nominalNet === 0)) {
+          throw new Error("Invalid nominal seller receipt");
+        }
+        const amounts = splitExactPaidSale(gross, allocation.consumptionTaxAmount, allocation.quantity);
+        const difference = exactSubtract(exactFromNumber(nominalNet), amounts.sellerNet);
+        const magnitude = difference.coefficient < 0n ? exactNegate(difference) : difference;
+        if (exactCompare(magnitude, exactFromNumber(1e-8)) > 0) {
+          throw new Error("Nominal seller receipt incompatible with exact gross minus tax");
+        }
+        const legs = stageExactPaidSalePostings({
+          buyer: saleActor(allocation.buyer), seller: saleActor(allocation.seller),
+          buyerBucket: allocation.buyerInventoryBucket, sellerBucket: allocation.sellerInventoryBucket,
+          currencyId: allocation.marketCurrencyId, goodId: allocation.goodId, amounts,
+          taxBeneficiaryStateId: allocation.destinationStateId,
+          resolvedDestinationStateId: region.controller,
+        });
+        const resolved = legs.map(leg => ({ endpointKey: endpointKey(leg), delta: leg.delta }));
+        // Gross authorization is independent of net alias closure: incoming
+        // proceeds or a tax refund in the same bundle cannot fund its debit.
+        const debits = new Map<string, ExactStockAmount>();
+        for (const leg of resolved) {
+          if (leg.delta.coefficient < 0n) {
+            debits.set(leg.endpointKey, exactAdd(debits.get(leg.endpointKey) ?? EXACT_ZERO,
+              exactNegate(leg.delta)));
+          }
+        }
+        for (const [key, debit] of debits) {
+          const opening = stock.get(key);
+          if (!opening || exactCompare(opening, debit) < 0) {
+            throw new Error("Insufficient exact gross opening stock: " + key);
+          }
+        }
+        const changes = preflightExactEndpointChanges(stock, resolved);
+        const taxed = amounts.collectedTax.coefficient > 0n;
+        const ids = reserveMarketSettlementIdentity(allocation, tick, phase, nextOrdinal, taxed);
+        assertNewPaidSaleJournalIdentities(receipts, [ids]);
+        const additions = projectExactPaidSaleReceipts(legs, allocation, ids, tick, phase);
+        const posted = Object.freeze(resolved.map((leg, index): ExactJournalLegIdentity => {
+          const isTax = taxed && index === 2;
+          const transactionId = isTax ? ids.consumptionTaxTransactionId : ids.marketSaleTransactionId;
+          if (transactionId === null) throw new Error("Missing exact tax identity");
+          return Object.freeze({ ...leg, transactionId, bundleId: ids.bundleId, tick, phase,
+            reason: isTax ? "CONSUMPTION_TAX" : "MARKET_SALE" });
+        }));
+
+        // Apply the actual ordered legs to a private successor, not the
+        // preflight closings. Validate actual resulting balances and all
+        // untouched endpoints against the attributed posting set.
+        const successor = new Map(stock);
+        for (const leg of posted) {
+          const before = successor.get(leg.endpointKey);
+          if (!before) throw new Error("Unknown exact candidate endpoint");
+          successor.set(leg.endpointKey, exactAdd(before, leg.delta));
+        }
+        for (const change of changes) {
+          const actual = successor.get(change.endpointKey);
+          if (!actual || exactCompare(actual, change.closing) !== 0) {
+            throw new Error("Exact candidate preflight/commit mismatch");
+          }
+        }
+        assertExactEndpointDeltaReconciliation(stock, successor, posted);
+        return build(successor, Object.freeze([...receipts, ...additions]),
+          Object.freeze([...journal, ...posted]), ids.nextOrdinal);
+      },
+    });
+  }
+  return build(captureLegacyLocalEndpointSnapshot(world), Object.freeze([]),
+    Object.freeze([]), firstOrdinal);
+}
