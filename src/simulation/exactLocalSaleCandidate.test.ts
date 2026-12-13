@@ -649,7 +649,13 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     const [sale, tax] = valid.receipts;
     expect(sale).toBeDefined();
     expect(tax).toBeDefined();
+    const { amount: _missingAmount, ...missingAmount } = sale!;
     const corruptions = [
+      { records: [tax!, sale!], error: /receipt (owner|field) mismatch/ },
+      { records: [{ ...sale!, transactionId: tax!.transactionId }, tax!], error: /receipt field mismatch/ },
+      { records: [sale!, { ...tax!, bundleId: String(tax!.bundleId) + ":forged" } as NonNullable<typeof tax>], error: /receipt field mismatch/ },
+      { records: [missingAmount as NonNullable<typeof sale>, tax!], error: /receipt field mismatch/ },
+      { records: [{ ...sale!, unexpectedScalar: 1 }, tax!], error: /receipt field mismatch/ },
       { records: [sale!], error: /receipt count mismatch/ },
       { records: [sale!, tax!, tax!], error: /receipt count mismatch/ },
       { records: [sale!, sale!], error: /receipt (owner|field) mismatch/ },
@@ -685,6 +691,49 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     expect(retry.nextOrdinal).toBe(63);
     expect(original.snapshot()).toEqual(opening);
     expect(original.nextOrdinal).toBe(61);
+  });
+
+  it("refuses missing or extra receipts for an untaxed sale without consuming its identity", () => {
+    const f = distinctBuyerFixture(16);
+    const allocation = { ...f.allocation, sellerNetUnitPrice: 5, consumptionTaxAmount: 0 };
+    const original = createExactLocalSaleCandidate(f.world, 1, 8, 67);
+    const opening = captureLegacyLocalEndpointSnapshot(f.world);
+    const valid = original.settle(allocation);
+    expect(valid.receipts).toHaveLength(1);
+    expect(valid.receipts[0]!.type).toBe("MARKET_SALE");
+    const taxed = original.settle(f.allocation);
+    expect(taxed.receipts).toHaveLength(2);
+    const projector = vi.spyOn(receiptProjection, "projectExactPaidSaleReceipts");
+    try {
+      for (const records of [[], [valid.receipts[0]!, taxed.receipts[1]!]]) {
+        projector.mockReturnValueOnce(records);
+        expect(() => original.settle(allocation)).toThrow(/receipt count mismatch/);
+        expect(original.snapshot()).toEqual(opening);
+        expect(original.journal).toHaveLength(0);
+        expect(original.receipts).toHaveLength(0);
+        expect(original.nextOrdinal).toBe(67);
+        expect(captureLegacyLocalEndpointSnapshot(f.world)).toEqual(opening);
+      }
+      expect(projector).toHaveBeenCalledTimes(2);
+    } finally {
+      projector.mockRestore();
+    }
+    const retry = original.settle(allocation);
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, exactFromNumber(6));
+    expected.set(f.sellerMoney, exactFromNumber(10));
+    expected.set(f.buyerGoods, exactFromNumber(2));
+    expected.set(f.sellerGoods, exactFromNumber(2));
+    expect(retry.snapshot()).toEqual(expected);
+    expect(retry.journal).toEqual(valid.journal);
+    expect(retry.journal).toHaveLength(4);
+    expect(retry.receipts).toEqual(valid.receipts);
+    expect(retry.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:67", 10],
+    ]);
+    expect(retry.nextOrdinal).toBe(68);
+    expect(original.snapshot()).toEqual(opening);
+    expect(original.nextOrdinal).toBe(67);
   });
 
   it("refuses balanced sub-ULP journal forgeries invisible in Number receipts", () => {
