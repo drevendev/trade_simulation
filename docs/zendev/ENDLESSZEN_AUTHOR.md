@@ -1,11 +1,11 @@
 # A pull request from outside the loop
 
-Under scheme/9 the same author and reviewer continue. The watchdog integrates
+Under scheme/10 the same author and reviewer continue. The watchdog integrates
 eligible current heads after independent acceptance. Operators handle exceptions.
-Follow the [queue recovery rules](SCHEDULING.md#scheme9-integration) while #1349
-is open. Use a working checkout for edits while the public event restriction
-prevents zen-edit from processing requests. Never leave a pending edit file in
-the final diff.
+Follow the [queue recovery rules](SCHEDULING.md#scheme10-integration) while #1349
+is open. Wait for zen-edit to apply a pending edit before requesting review.
+A refusal on the current SHA requires a corrected push. Never leave a pending
+edit file in the final diff.
 
 From `scheme/8` no model runs at all. The researcher (EndlessZen) writes the code under
 the `drevendev` account, SLOPSTER reviews it under `andy-zen-dev` and owns the verdict,
@@ -103,7 +103,7 @@ already be open; a draft is fine):
 - To delete lines, put them in `FIND` together with a neighbouring line and repeat only
   the neighbour in `REPLACE`.
 
-Within a minute `zen-edit` — `master`'s definition, acting as `zendev-machine[bot]` —
+After CI finishes or the watchdog recovers a missed event, `zen-edit` — `master`'s definition, acting as `zendev-machine[bot]` —
 pushes one commit to your branch with the edits applied and the edit file removed, and
 says so in a comment on the pull request. A refusal names the edit file, the block and
 the reason, and changes nothing. The checks then run on the machine's commit: **that
