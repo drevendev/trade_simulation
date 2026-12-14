@@ -12,7 +12,10 @@ the classification they pin is still correct — what is added is the coverage t
 classification is *reachable* from what the API actually returns.
 """
 
+import json
 import pathlib
+import tempfile
+from unittest.mock import patch
 import sys
 import unittest
 
@@ -541,6 +544,27 @@ class RecheckTests(unittest.TestCase):
 
         self.assertIs(mergeable, False)
         self.assertEqual(mergeability.classify(mergeable, state, None, base)[0], "failure")
+
+
+class SweepTests(unittest.TestCase):
+    def test_after_a_silent_base_update_only_new_heads_are_measured_again(self):
+        def pages(*heads):
+            return json.dumps([[dict(number=i, head=dict(sha=sha))] for i, sha in enumerate(heads, 1)])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mergeability, "_gh") as api, \
+                patch.object(mergeability, "settle") as settle, patch.object(mergeability, "post_status") as post:
+            snapshot = str(pathlib.Path(tmp) / "heads.json")
+            api.side_effect = [pages("a", "b"), pages("a", "c", "d")]
+            settle.side_effect = [mergeability.Verdict(sha, state, "detail", "master", "base")
+                                  for sha, state in [("a", "success"), ("b", "failure"),
+                                                     ("c", "success"), ("d", "failure")]]
+            for flag in ("--snapshot", "--changed-since"):
+                with patch.object(sys, "argv", ["test", "--repo", "o/r", "--all-open", flag, snapshot]):
+                    self.assertEqual(mergeability.main(), 0)
+            self.assertEqual([call.args[1] for call in settle.call_args_list], [1, 2, 2, 3])
+            self.assertEqual([call.args[1:3] for call in post.call_args_list],
+                             [("a", "success"), ("b", "failure"), ("c", "success"), ("d", "failure")])
+            self.assertIn("--paginate", api.call_args.args[0])
 
 
 if __name__ == "__main__":
