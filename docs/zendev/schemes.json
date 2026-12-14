@@ -13,7 +13,7 @@
     "descriptor in the tag message, and every telemetry record carries {id, digest} so",
     "a measurement window can be sliced by scheme without knowing any dates."
   ],
-  "active": "scheme/9",
+  "active": "scheme/10",
   "schemes": [
     {
       "id": "scheme/1",
@@ -169,8 +169,8 @@
     },
     {
       "id": "scheme/9",
-      "in_force_from": "",
-      "commit": "",
+      "in_force_from": "2026-12-14T09:34:30Z",
+      "commit": "e100070f77833c5ebf19c454dc0b0bc7a1843f25",
       "summary": "The external author and independent reviewer keep their roles. The trusted master watchdog reconciles missing measurements and closure records. Only the scheduled integrator may land an eligible, independently accepted current head.",
       "roles": {
         "author": {"identity": "drevendev (EndlessZen)", "model": null},
@@ -188,6 +188,28 @@
       "rework_limit": 3,
       "cadence_minutes": 15,
       "note": "Effective on the reviewed master merge. SLOPSTER comments headed ## Verdict: name the full head SHA. See SCHEDULING.md and #1350. The operator retains control of policy changes and recovery exceptions."
+    },
+    {
+      "id": "scheme/10",
+      "in_force_from": "",
+      "commit": "",
+      "summary": "Trusted master workflows measure CI heads, process zen edits and reconcile closure records. The watchdog retries missed events and integrates only independently accepted current heads.",
+      "roles": {
+        "author": {"identity": "drevendev (EndlessZen)", "model": null},
+        "acceptor": {"identity": "andy-zen-dev (SLOPSTER)", "model": null},
+        "machine": {"identity": "zendev-machine[bot]", "model": null},
+        "integrator": {"identity": "zendev-acceptor[bot]", "model": null}
+      },
+      "verdict_owner": "andy-zen-dev",
+      "voices": [
+        "EndlessZen owns the specification and authors changes",
+        "SLOPSTER owns the independent exact-head decision",
+        "The integrator performs one guarded merge, never a review"
+      ],
+      "required_checks": ["build-and-test", "typescript", "policy-guard", "mergeability"],
+      "rework_limit": 3,
+      "cadence_minutes": 15,
+      "note": "Effective on the reviewed master merge. See SCHEDULING.md and #1355. No pull_request_target exception. SLOPSTER comments headed ## Verdict: name the full head SHA. The scheme/9 check and integration rules continue unchanged."
     }
   ]
 }
