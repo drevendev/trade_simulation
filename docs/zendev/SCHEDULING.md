@@ -18,7 +18,8 @@ missing results using the trusted master dispatches.
    with the PR number. A truncated index needs operator inspection.
 3. Wait for successful push CI on the current master. Inspect the oldest
    eligible PR first. Require an open same-repository zen/ or claude/ branch,
-   current base ancestry, a clean GitHub merge state and no unresolved review.
+   current base ancestry, a clean GitHub merge state, exactly one closing issue
+   in this repository as reported by GitHub and no unresolved review.
    A fresh, unedited comment by the verdict owner must start with
    `## Verdict: ACCEPT` followed by a line starting with Head and the full SHA.
    A later refusal, finding or block stops automation. All three native jobs

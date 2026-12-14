@@ -114,6 +114,7 @@ class Queue:
     def clear_reviews(self, n):
         query = """query($owner:String!, $name:String!, $n:Int!) {
           repository(owner:$owner, name:$name) { pullRequest(number:$n) {
+            closingIssuesReferences(first:2) { totalCount nodes { repository { nameWithOwner } } }
             reviewDecision reviewThreads(first:100) {
               pageInfo { hasNextPage } nodes { isResolved }
             }
@@ -124,7 +125,11 @@ class Queue:
                       "-f", "name=" + name, "-F", f"n={n}")
         pr = response["data"]["repository"]["pullRequest"]
         threads = pr["reviewThreads"]
+        # GitHub can interpret even a negated closing keyword as an extra closure.
+        links = pr["closingIssuesReferences"]
         return (not response.get("errors") and pr["reviewDecision"] in (None, "APPROVED")
+                and links["totalCount"] == 1 and len(links["nodes"]) == 1
+                and links["nodes"][0]["repository"]["nameWithOwner"] == self.repo
                 and not threads["pageInfo"]["hasNextPage"]
                 and all(t["isResolved"] for t in threads["nodes"])
                 and not any(r["state"] == "CHANGES_REQUESTED"

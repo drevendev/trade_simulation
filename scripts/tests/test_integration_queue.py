@@ -99,9 +99,21 @@ class WorkflowTests(unittest.TestCase):
     def test_unresolved_or_truncated_threads(self, gh):
         for more, resolved in ((True, True), (False, False)):
             threads = {"pageInfo": {"hasNextPage": more}, "nodes": [{"isResolved": resolved}]}
-            pr = {"reviewDecision": None, "reviewThreads": threads}
+            pr = {"reviewDecision": None, "reviewThreads": threads, "closingIssuesReferences": {
+                "totalCount": 1, "nodes": [{"repository": {"nameWithOwner": REPO}}]}}
             gh.return_value = {"data": {"repository": {"pullRequest": pr}}}
             self.assertFalse(self.queue.clear_reviews(7))
+
+    @patch.object(queue, "gh")
+    def test_require_one_real_closure_in_this_repository(self, gh):
+        threads = {"pageInfo": {"hasNextPage": False}, "nodes": []}
+        with patch.object(self.queue, "pages", return_value=[]):
+            for repos in ([], [REPO, REPO], ["elsewhere/repo"], [REPO]):
+                links = {"totalCount": len(repos), "nodes": [
+                    {"repository": {"nameWithOwner": repo}} for repo in repos]}
+                pr = {"reviewDecision": None, "reviewThreads": threads, "closingIssuesReferences": links}
+                gh.return_value = {"data": {"repository": {"pullRequest": pr}}}
+                self.assertEqual(self.queue.clear_reviews(7), repos == [REPO])
 
     @patch.object(queue, "gh")
     def test_second_check_and_sha_pin(self, gh):
