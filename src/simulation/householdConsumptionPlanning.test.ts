@@ -265,6 +265,45 @@ describe("REQ-POPULATION-001 household consumption planning", () => {
     expect(result.intents.every((intent) => Number.isFinite(intent.desiredQuantity) && Number.isFinite(intent.maxSpend))).toBe(true);
   });
 
+  it("keeps the exact issued amounts within each cohort and category envelope", () => {
+    // Independent binary64 oracle: decode two 32-bit words into units of 2^-1074.
+    const bits = new DataView(new ArrayBuffer(8));
+    const exact = (value: number): bigint => {
+      bits.setFloat64(0, value, false);
+      const hi = bits.getUint32(0, false);
+      const lo = bits.getUint32(4, false);
+      const exponent = (hi >>> 20) & 0x7ff;
+      const fraction = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+      return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+    };
+    const fixtures = [
+      makeWorld({ cohorts: [makeCohort("cohort:a", 60)] }),
+      makeWorld({ market: makeMarket({ "food-a": 0, "food-b": Number.MIN_VALUE }) }),
+      makeWorld({ cohorts: [makeCohort("cohort:a", 30), makeCohort("cohort:b", 100)] }),
+    ];
+    for (const world of fixtures) {
+      const result = planHouseholdConsumptionPhase2(world, 7);
+      expect(result.intents.length).toBeGreaterThan(0);
+      for (const plan of result.plans) {
+        const issued = result.intents.filter((intent) => intent.sourcePlanId === plan.planId);
+        const sum = (intents: typeof issued): bigint =>
+          intents.reduce((total, intent) => total + exact(intent.maxSpend!), 0n);
+        expect(sum(issued)).toBeLessThanOrEqual(exact(plan.planningCashEnvelope));
+        for (const category of plan.categoryDetails) {
+          const matching = issued.filter((intent) =>
+            String(intent.id).startsWith(`mi:household:7:${String(plan.cohortId)}:${category.categoryId}:`),
+          );
+          expect(sum(matching)).toBeLessThanOrEqual(exact(category.budget));
+        }
+      }
+      expect(planHouseholdConsumptionPhase2(world, 7)).toEqual(result);
+    }
+    // The old rounded sum of these two actual household authorizations equals 35.
+    // The independent oracle must detect that the exact sum is above it.
+    expect(11.666666666666666 + 23.333333333333336).toBe(35);
+    expect(exact(11.666666666666666) + exact(23.333333333333336)).toBeGreaterThan(exact(35));
+  });
+
   it("uses the Phase-8 collected-tax semantics for expected gross buyer prices in controlled Regions", () => {
     const controlledWorld = makeWorld({ region: makeRegion(stateId("state:1")) });
 
