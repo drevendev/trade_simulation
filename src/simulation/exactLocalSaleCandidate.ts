@@ -124,6 +124,24 @@ export function createExactLocalSaleCandidate(
     id: market.marketId, regionKey: market.seed.regionKey,
   }] as const));
 
+  // Region membership is part of the frozen local topology, not a balance
+  // property: owning a wallet in the market currency does not make a remote
+  // cohort or production unit a local participant. States own stock without
+  // a canonical Region; their jurisdiction/tax checks remain separate.
+  const cohortRegions = new Map([...world.cohorts].map(([id, cohort]) =>
+    [id, cohort.seed.regionKey] as const));
+  const unitRegions = new Map([...world.productionUnits].map(([id, unit]) =>
+    [id, unit.seed.regionKey] as const));
+  function assertLocalOwner(actor: ActorRef, regionKey: string): void {
+    // Unknown owners retain the physical-endpoint refusal below.
+    if ((actor.type === "COHORT" && cohortRegions.has(actor.cohortId) &&
+         cohortRegions.get(actor.cohortId) !== regionKey) ||
+        (actor.type === "PRODUCTION_UNIT" && unitRegions.has(actor.productionUnitId) &&
+         unitRegions.get(actor.productionUnitId) !== regionKey)) {
+      throw new Error("Exact local sale owner/Region mismatch");
+    }
+  }
+
   function build(
     stock: ReadonlyMap<string, ExactStockAmount>,
     receipts: readonly EconomicTransaction[],
@@ -143,6 +161,8 @@ export function createExactLocalSaleCandidate(
             allocation.pass !== (phase === 4 ? "PRE_PRODUCTION" : "MAIN")) {
           throw new Error("Exact local sale topology or phase mismatch");
         }
+        assertLocalOwner(allocation.buyer, region.key);
+        assertLocalOwner(allocation.seller, region.key);
         // Keep the existing nominal price formulas and compatibility tolerance,
         // but do not use the legacy rounded seller receipt as posting authority.
         for (const value of [allocation.quantity, allocation.sellerNetUnitPrice,

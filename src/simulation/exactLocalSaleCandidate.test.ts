@@ -22,7 +22,8 @@ function fixture(buyerCash = 16, sellerCash = 1, goods = 4) {
   const market = [...base.markets.values()].find(m => m.seed.regionKey === region.seed.key)!;
   const stateId = region.controllerStateId!;
   const state = base.states.get(stateId)!;
-  const [productionUnitId, unit] = [...base.productionUnits][0]!;
+  const [productionUnitId, unit] = [...base.productionUnits].find(([, u]) =>
+    u.seed.regionKey === region.seed.key)!;
   const currency = region.settlementCurrencyId;
   const good = Object.keys(base.definitionRegistry.goods)[0]! as GoodId;
   const states = new Map(base.states);
@@ -616,6 +617,69 @@ describe("isolated exact local paid-sale candidate (#798)", () => {
     ]);
     expect(next.journal).toHaveLength(5);
     expect(next.nextOrdinal).toBe(43);
+    unchanged();
+  });
+
+  it("refuses funded nonlocal cohort and production-unit owners on both sides", () => {
+    const f = distinctBuyerFixture(16);
+    const a = f.allocation;
+    const region = f.world.regions.get(a.regionId)!;
+    const [remoteUnitId, remoteUnit] = [...f.world.productionUnits].find(([, u]) =>
+      u.seed.regionKey !== region.seed.key)!;
+    const [remoteCohortId, remoteCohort] = [...f.world.cohorts].find(([, c]) =>
+      c.seed.regionKey !== region.seed.key)!;
+    const productionUnits = new Map(f.world.productionUnits);
+    productionUnits.set(remoteUnitId, { ...remoteUnit,
+      wallet: new Map(remoteUnit.wallet).set(a.marketCurrencyId, 16),
+      outputInventory: new Map(remoteUnit.outputInventory).set(a.goodId, 4) });
+    const cohorts = new Map(f.world.cohorts);
+    cohorts.set(remoteCohortId, { ...remoteCohort,
+      wallet: new Map(remoteCohort.wallet).set(a.marketCurrencyId, 16),
+      householdInventory: new Map(remoteCohort.householdInventory).set(a.goodId, 4) });
+    const world = { ...f.world, productionUnits, cohorts };
+    const remoteProducer = { type: "PRODUCTION_UNIT" as const, productionUnitId: remoteUnitId };
+    const remoteHousehold = { type: "COHORT" as const, cohortId: remoteCohortId };
+    const opening = captureLegacyLocalEndpointSnapshot(world);
+    for (const [owner, bucket] of [
+      ["PU:" + remoteUnitId, "OUTPUT"], ["COHORT:" + remoteCohortId, "GENERAL"],
+    ] as const) {
+      expect(opening.get(JSON.stringify(["MONEY", owner, "WALLET", a.marketCurrencyId])))
+        .toEqual(exactFromNumber(16));
+      expect(opening.get(JSON.stringify(["GOOD", owner, bucket, a.goodId])))
+        .toEqual(exactFromNumber(4));
+    }
+    const original = createExactLocalSaleCandidate(world, 1, 8, 91);
+    const proposals: MarketAllocation[] = [
+      { ...a, buyer: remoteProducer, buyerInventoryBucket: "INPUT" },
+      { ...a, seller: remoteProducer, sellerInventoryBucket: "OUTPUT" },
+      { ...a, buyer: remoteHousehold, buyerInventoryBucket: "GENERAL" },
+      { ...a, seller: remoteHousehold, sellerInventoryBucket: "GENERAL" },
+    ];
+    const unchanged = () => {
+      expect(original.snapshot()).toEqual(opening);
+      expect(original.nextOrdinal).toBe(91);
+      expect(original.receipts).toHaveLength(0);
+      expect(original.journal).toHaveLength(0);
+      expect(captureLegacyLocalEndpointSnapshot(world)).toEqual(opening);
+    };
+    for (const proposal of proposals) {
+      expect(() => original.settle(proposal)).toThrow(/Exact local sale owner\/Region mismatch/);
+      unchanged();
+    }
+    // A real local cohort and production unit still settle the same allocation
+    // using the same ordinal; no new restriction is imposed on State stock.
+    const next = original.settle(a);
+    const expected = new Map(opening);
+    expected.set(f.buyerMoney, exactFromNumber(6));
+    expected.set(f.sellerMoney, exactFromNumber(7));
+    expected.set(f.treasuryMoney, exactFromNumber(10));
+    expected.set(f.buyerGoods, exactFromNumber(2));
+    expected.set(f.sellerGoods, exactFromNumber(2));
+    expect(next.snapshot()).toEqual(expected);
+    expect(next.receipts.map(r => [r.transactionId, r.moneyAmount])).toEqual([
+      ["tx:1:8:market-sale:91", 7], ["tx:1:8:consumption-tax:92", 3],
+    ]);
+    expect(next.nextOrdinal).toBe(93);
     unchanged();
   });
 
