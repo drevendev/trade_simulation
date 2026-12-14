@@ -222,7 +222,7 @@ class WorkflowTests(unittest.TestCase):
     def test_only_trusted_watchdog_completion_with_separate_credentials(self):
         root = Path(__file__).resolve().parents[2]
         text = (root / ".github/workflows/integration-queue.yml").read_text(encoding="utf-8")
-        self.assertIn('workflows: ["ZenDev scheduling watchdog"]', text)
+        self.assertIn('workflows: ["ZenDev scheduling watchdog", "CI"]', text)
         self.assertNotIn("pull_request_target:", text)
         self.assertNotIn("pull_request:", text)
         job = text.split("  reconcile:", 1)[1]
@@ -352,3 +352,29 @@ class WorkflowTests(unittest.TestCase):
             verify.return_value = True
             self.assertEqual(self.queue.candidate(BASE, True), (7, SHA))
             verify.assert_called_once_with(7, SHA, BASE)
+
+    @patch.object(queue.Queue, "base", return_value=BASE)
+    @patch.object(queue.Queue, "reconcile")
+    @patch.object(queue.Queue, "candidate")
+    @patch.object(queue.Queue, "integrate")
+    @patch.object(queue.schemes, "load", return_value=queue.schemes.load())
+    @patch.object(Path, "read_text")
+    def test_only_current_master_ci_can_repair_during_a_schedule_gap(self, read, load, merge, pick, scan, base):
+        source = dict(event="push", path=".github/workflows/ci.yml", head_branch="master",
+                      head_sha=BASE, conclusion="failure")
+        with patch.object(sys, "argv", ["test", "--catch-up"]), patch.dict(
+                os.environ, GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME="workflow_run",
+                GITHUB_REF="refs/heads/master", GITHUB_SHA=BASE, GITHUB_EVENT_PATH="event.json"):
+            for change in (dict(event="pull_request"), dict(head_branch="other"), dict(head_sha=SHA),
+                           dict(path="other.yml")):
+                read.return_value = queue.json.dumps({"workflow_run": dict(source, **change)})
+                with self.assertRaises(RuntimeError):
+                    queue.main()
+            read.return_value = queue.json.dumps({"workflow_run": source})
+            queue.main()
+            scan.assert_called_once_with(BASE, True)
+            for args in (["--repair"], ["--merge", "7"]):
+                with patch.object(sys, "argv", ["test", *args]), self.assertRaises(RuntimeError):
+                    queue.main()
+            pick.assert_not_called()
+            merge.assert_not_called()

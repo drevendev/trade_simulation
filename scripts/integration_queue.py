@@ -314,7 +314,7 @@ class Queue:
                 self.dispatch("pr-ledger", number=n)
         return not missing
 
-    def candidate(self, base, repair=False):
+    def reconcile(self, base, repair):
         pulls = self.pages("pulls?state=open&base=master&sort=created&direction=asc&per_page=100")
         now = dt.datetime.now(dt.timezone.utc)
         base_time = self.get(f"git/commits/{base}")["committer"]["date"]
@@ -335,6 +335,10 @@ class Queue:
                 report(f"{name} unavailable ({type(error).__name__}). Retry on next pass.")
         if failures:
             raise RuntimeError("incomplete queue scan: " + ", ".join(failures))
+        return pulls, complete
+
+    def candidate(self, base, repair=False):
+        pulls, complete = self.reconcile(base, repair)
         if not complete or not self.master_passed(base):
             report("Waiting for status, ledger or master CI")
             return None
@@ -366,12 +370,15 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--repair", action="store_true")
     modes.add_argument("--closures", action="store_true", help="master push, repair ledger only")
+    modes.add_argument("--catch-up", action="store_true", help="repair after master CI without integrating")
     modes.add_argument("--merge", type=int)
     args = parser.parse_args()
     queue = Queue(args.repo)
     base = queue.base()
-    if args.closures or args.repair or args.merge is not None:
+    if args.closures or args.catch_up or args.repair or args.merge is not None:
         allowed = {"push"} if args.closures else {"workflow_run", "workflow_dispatch"}
+        if args.catch_up:
+            allowed = {"workflow_run"}
         if (os.environ.get("GITHUB_REF") != "refs/heads/master"
                 or os.environ.get("GITHUB_SHA") != base
                 or os.environ.get("GITHUB_REPOSITORY") != args.repo
@@ -379,6 +386,12 @@ def main():
             raise RuntimeError("unexpected event or stale master")
         if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
             source = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
+            if args.catch_up:
+                if (source["event"] != "push" or source["head_branch"] != TARGET
+                        or source["path"] != ".github/workflows/ci.yml" or source["head_sha"] != base):
+                    raise RuntimeError("expected push CI on the current master")
+                queue.reconcile(base, True)
+                return
             if (source["event"] != "schedule" or source["head_branch"] != TARGET
                     or source["path"] != ".github/workflows/zendev-watchdog.yml"
                     or source["conclusion"] != "success"):

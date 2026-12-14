@@ -5,7 +5,10 @@
 Only reviewed code on master drives repairs. No exception to the public
 target-event policy is required. Model roles stay off. The watchdog holds
 no App key. One successful scheduled watchdog run starts one queue pass.
-A manual pass or a push cannot mint an integrator token.
+A manual pass or a push cannot mint an integrator token. Completion of
+push CI on the current master runs a second, repair-only scan even if CI
+failed or no schedule was delivered. It never selects a merge candidate.
+PR CI and downstream repair workflows cannot trigger this scan.
 
 1. When PR CI starts, Mergeability validates the workflow, PR, source and
    live SHA. A master push measures all open master PRs before updating
