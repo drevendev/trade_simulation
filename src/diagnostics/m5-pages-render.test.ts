@@ -7,6 +7,8 @@ import { chromium, type Browser, type Page } from "playwright";
 import type { M5TradeTickPreview } from "./m5TradePreview";
 
 const htmlSource = readFileSync(fileURLToPath(new URL("../../docs/m5.html", import.meta.url)), "utf8");
+const stylesheet = readFileSync(new URL("../../docs/recorded-runs.css", import.meta.url), "utf8");
+const illustration = readFileSync(new URL("../../docs/river-port.svg", import.meta.url), "utf8");
 const dashboardSource = readFileSync(fileURLToPath(new URL("../../docs/index.html", import.meta.url)), "utf8");
 const publishedM5Source = readFileSync(fileURLToPath(new URL("../../docs/m5-preview.json", import.meta.url)), "utf8");
 const publishedM5Arrival = readFileSync(fileURLToPath(new URL("../../docs/m5-arrival.json", import.meta.url)), "utf8");
@@ -45,6 +47,12 @@ beforeAll(async () => {
     if (path === "/" || path === "/index.html") {
       reply.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       reply.end(dashboardSource);
+    } else if (path === "/recorded-runs.css") {
+      reply.writeHead(200, { "Content-Type": "text/css" });
+      reply.end(stylesheet);
+    } else if (path === "/river-port.svg") {
+      reply.writeHead(200, { "Content-Type": "image/svg+xml" });
+      reply.end(illustration);
     } else if (path === "/m5.html") {
       reply.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       reply.end(htmlSource);
@@ -817,6 +825,12 @@ describe("M5 Pages source-backed shell", () => {
       expect(await page.locator("#routes").innerText()).toContain("Border → Chokepoint");
       expect(await page.locator("#routes").innerText()).toContain("buyer paid 18 BET");
       expect(await page.locator("#routes").innerText()).toContain("tariff 1 BET");
+      const receipt = page.locator("#routes li").first();
+      expect(await receipt.locator("strong").innerText()).toContain("Iron · 2 tonnes");
+      expect(await receipt.locator("span").last().innerText()).toContain(
+        "transport 2 BET · tariff 1 BET · consumption tax 0.5 BET",
+      );
+      expect(await receipt.locator("small").innerText()).toContain("fx:example");
       expect(await page.locator("#routes").innerText()).toContain("Arrivals (1)");
       expect(await page.locator("#routes").innerText()).toContain("Capacity used");
       expect(await page.locator("#routes").innerText()).toContain("20.0%");

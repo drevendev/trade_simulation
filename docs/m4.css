@@ -1,3 +1,5 @@
+@import url("./recorded-runs.css");
+
 /* REQ-VISUALIZATION-009 — compact M4 one-region observatory. */
 #m4-preview { margin-bottom: 3rem; }
 #m4-preview h1 { margin-bottom: .35rem; }
