@@ -1,22 +1,40 @@
 # Hourly scheduling and recovery
 
-## Scheme/9 integration
+## Scheme/10 integration
 
-Successful scheduled watchdog runs wake a separate workflow on master. The
-watchdog holds no App key. Model roles remain off. The queue serializes runs and never
-checks out a candidate. No exception to the public event policy is required.
-Blocked target events can still appear in Actions. The watchdog repairs the
-missing results using the trusted master dispatches.
+Only reviewed code on master drives repairs. No exception to the public
+target-event policy is required. Model roles stay off. The watchdog holds
+no App key. One successful scheduled watchdog run starts one queue pass.
+A manual pass or a push cannot mint an integrator token. Completion of
+push CI on the current master runs a second, repair-only scan even if CI
+failed or no schedule was delivered. It never selects a merge candidate.
+PR CI and downstream repair workflows cannot trigger this scan.
 
-1. Inspect open PRs targeting master. If a mergeability status is missing or
-   a pending calculation has resolved, dispatch one master sweep when idle.
-   The next pass checks the resulting heads again. A GitHub calculation still
-   returning unknown cannot authorize its PR. An actual conflict stays red.
-2. Compare closures in the last seven days with paths in the private ledger.
-   Dispatch up to three missing records per pass and wait for readback. The
-   index token is read-only. For older gaps use the existing pr-ledger dispatch
-   with the PR number. A truncated index needs operator inspection.
-3. Wait for successful push CI on the current master. Inspect the oldest
+1. When PR CI starts, Mergeability validates the workflow, PR, source and
+   live SHA. A master push measures all open master PRs before updating
+   branches, then compares the measured heads with a fresh listing. It
+   measures replacements again, even if their CI notifications were lost.
+   The ledger resolver uses a separate working tree.
+2. After CI completes, including failed CI, zen-edit processes current local
+   zen/ heads with pending edit files. The reviewed script reads the pinned
+   checkout as data. It rechecks the branch before a normal push. A MACHINE
+   refusal marked for that SHA waits for the author to correct the input.
+3. The watchdog compares current heads with Actions statuses. It requests
+   one master sweep for missing or stale results, resolved pending states
+   and interrupted branch updates. A sweep older than 25 minutes can be
+   retried under the same concurrency group. Unknown stays pending and a
+   conflict stays red. CI may never start on a conflicting PR.
+4. A push to master reconciles recent closures immediately. Scheduled passes
+   catch missed pushes and closures without a merge. Compare the last seven
+   days against actual record paths using read-only ledger access. A successful
+   dispatch alone proves nothing. Older gaps require pr-ledger dispatch by
+   number. A truncated index or failed scan prevents integration.
+5. Per pass, rotate through up to three missing closure records, three
+   pending zen edits and three missing Head evidence comments on green
+   heads. A later pass checks actual results. Read the queue job summary
+   for unresolved PR numbers, refusals and counts. No workflow retries
+   indefinitely inside a run. Repeated failures need investigation.
+6. Wait for successful push CI on the current master. Inspect the oldest
    eligible PR first. Require an open same-repository zen/ or claude/ branch,
    current base ancestry, a clean GitHub merge state, exactly one closing issue
    in this repository as reported by GitHub and no unresolved review.
@@ -27,19 +45,27 @@ missing results using the trusted master dispatches.
    come from GitHub Actions. Only src/, docs/ outside the mirror and runbooks,
    and root package manifests qualify. Operators review all policy changes,
    historical-verdict exceptions and the #1348 stack separately.
-4. Only a scheduled run can mint the integrator credential. A second process
+7. Only a scheduled run can mint the integrator credential. A second process
    reloads the checks, verdict, reviews, branch and base before the SHA-pinned
    merge. GitHub's merge API pins the head only. Avoid simultaneous operator
    merges. The next cycle waits for the new base to pass CI and its closure to
    reach the ledger. A failed request never triggers a fallback merge.
 
 Run `gh workflow run integration-queue.yml --ref master -f dispatch=false` for
-read-only diagnostics. With dispatch=true the queue may repair records and
-checks but a manual invocation cannot merge. Set `ZENDEV_AUTO_MERGE=false` to
+read-only diagnostics. With dispatch=true the queue may update branches,
+apply pending edits and repair checks, comments and records. Manual
+invocations cannot merge. Set `ZENDEV_AUTO_MERGE=false` to
 pause integration while keeping repairs active, or `ZENDEV_ENABLED=false`
 to stop the watchdog. Cancel an already running job separately. For local
 diagnostics use `python scripts/integration_queue.py --repo OWNER/REPO` with
 gh read access to both repositories.
+
+To verify activation, compare the push sweep's old and replacement SHAs,
+then inspect the next scheduled summary. Confirm the new closure path,
+CI and mergeability results on replacement heads and one comment per
+green head. A refused edit must stay untouched on a second pass. If Actions
+or scheduled deliveries stop entirely, recovery resumes when they return.
+Independent refusals, product failures and author conflicts need a decision.
 
 During #1349 recovery the author works on repairs, reviews and M5 evidence
 only. Reuse an existing PR when files overlap. After three successful cycles
