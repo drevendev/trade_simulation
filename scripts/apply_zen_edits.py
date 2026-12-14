@@ -162,6 +162,8 @@ def plan(work: pathlib.Path):
     Computed entirely in memory: the caller writes only when the whole plan succeeded.
     """
     directory = work / EDITS_DIR
+    if directory.parent.is_symlink() or directory.is_symlink():
+        raise Refusal("the edit directory must not follow symlinks")
     edit_files = sorted(p for p in directory.glob(f"*{EDIT_SUFFIX}") if p.is_file()) if directory.is_dir() else []
     if not edit_files:
         return [], {}
@@ -171,6 +173,8 @@ def plan(work: pathlib.Path):
     root = work.resolve()
     for edit_file in edit_files:
         name = edit_file.relative_to(work).as_posix()
+        if "\r" in name or "\n" in name:
+            raise Refusal("invalid edit file name")
         if edit_file.is_symlink() or edit_file.stat().st_size > MAX_EDIT_BYTES:
             raise Refusal(f"`{name}`: not a regular file under {MAX_EDIT_BYTES} bytes")
         try:
@@ -189,8 +193,8 @@ def plan(work: pathlib.Path):
             if target.is_symlink() or not target.is_file():
                 raise Refusal(f"`{name}`: `{path}` is not an existing regular file; zen-edit "
                               "changes files, the contents API creates them")
-            if root not in target.resolve().parents:
-                raise Refusal(f"`{name}`: `{path}` resolves outside the repository")
+            if target.resolve() != root / path:
+                raise Refusal(f"invalid target path through a symlink: {path}")
             if target.stat().st_size > MAX_TARGET_BYTES:
                 raise Refusal(f"`{name}`: `{path}` is larger than {MAX_TARGET_BYTES} bytes")
             if path not in texts:

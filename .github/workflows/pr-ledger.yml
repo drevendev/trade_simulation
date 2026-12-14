@@ -6,18 +6,8 @@ name: Pull-request ledger
 # identifiers it names. The run ledger measures what a model run cost; this measures
 # how fast and how well requirements land, whoever the author is — which is the
 # question from scheme/7 on, where the author is not a run.
-#
-# `pull_request_target`, not `pull_request`: the definition and `scripts/` are
-# `master`'s, the checkout is the base, and the pull request's own code never runs with
-# the ledger credential in the environment. Same rule as mergeability.yml, tested the
-# same way (scripts/tests/test_record_pull_request.py). `closed` fires for a merge and
-# for a close alike; the record says which.
-#
-# A record is never the reason a pull request fails to close: a missing or refused
-# ledger is a warning, and the recorder exits 0 whatever happened.
+# The queue discovers closures on master push and scheduled scans, then dispatches here.
 on:
-  pull_request_target:
-    types: [closed]
   workflow_dispatch:
     inputs:
       number:
@@ -32,7 +22,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: pr-ledger-${{ github.event.pull_request.number || inputs.number }}
+  group: pr-ledger-${{ inputs.number }}
   cancel-in-progress: false
 
 jobs:
@@ -70,11 +60,12 @@ jobs:
       - name: Record the pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.number }}
           TELEMETRY_TOKEN: ${{ steps.ledger.outputs.token }}
           ZENDEV_QA_LOGIN: ${{ vars.ZENDEV_QA_LOGIN }}
         run: |
           python scripts/record_pull_request.py \
             --repo "${{ github.repository }}" \
-            --pull "${{ github.event.pull_request.number || inputs.number }}" \
+            --pull "${PR_NUMBER}" \
             --ledger-repo "${{ github.repository_owner }}/zen-telemetry" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

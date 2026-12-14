@@ -200,7 +200,7 @@ class SinglePullRequestTests(unittest.TestCase):
     asserted is every request the run would have made.
     """
 
-    def run_main(self, pull_object, behind_by):
+    def run_main(self, pull_object, behind_by, *options):
         calls = []
 
         def gh(args):
@@ -214,13 +214,18 @@ class SinglePullRequestTests(unittest.TestCase):
         saved = (ub._gh, ub.mergeability.compare_to_base, sys.argv)
         ub._gh = gh
         ub.mergeability.compare_to_base = lambda *a: ub.mergeability.Comparison(behind_by, "tip")
-        sys.argv = ["update_branches.py", "--repo", REPO, "--pull", "7"]
+        sys.argv = ["update_branches.py", "--repo", REPO, "--pull", "7", *options]
         try:
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 code = ub.main()
         finally:
             ub._gh, ub.mergeability.compare_to_base, sys.argv = saved
         return code, calls, out.getvalue()
+
+    def test_a_stale_ci_event_cannot_update_a_new_head(self):
+        code, calls, out = self.run_main(pull(), 1, "--expected-sha", "other")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("superseded", out)
 
     def test_a_branch_born_behind_gets_the_base_merge_pinned_to_the_head_it_read(self):
         code, calls, out = self.run_main(pull(), 1)
@@ -276,7 +281,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(text.index(sweep), fan_out, "statuses must be written before branches are updated")
         self.assertIn("refs/heads/master", sweep)
         # A pull request event's `github.ref` is `master` too, so the ref alone is no guard.
-        self.assertIn("github.event_name != 'pull_request_target'", sweep)
+        self.assertIn("github.event_name != 'workflow_run'", sweep)
         self.assertIn("scripts/update_branches.py", sweep)
         self.assertIn("--all-open", sweep)
 
@@ -297,7 +302,7 @@ class WorkflowTests(unittest.TestCase):
         # #769: #767 opened one commit behind `master` and waited fifteen hours for the
         # sweep. The same script, on the pull request event, for that pull request only.
         body = step(self.text(), ONE_PULL)
-        self.assertIn("        if: github.event_name == 'pull_request_target'\n", body)
+        self.assertIn("        if: github.event_name == 'workflow_run' && steps.target.outputs.number != ''\n", body)
         self.assertIn('python scripts/update_branches.py --repo "${REPOSITORY}" --pull "${PR_NUMBER}"', body)
         self.assertNotIn("--all-open", body)
 
@@ -308,7 +313,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_number_and_the_repository_reach_the_shell_through_the_environment(self):
         body = step(self.text(), ONE_PULL)
-        self.assertIn("          PR_NUMBER: ${{ github.event.pull_request.number }}\n", body)
+        self.assertIn("          PR_NUMBER: ${{ steps.target.outputs.number }}\n", body)
         self.assertIn("          REPOSITORY: ${{ github.repository }}\n", body)
         self.assertNotIn("${{", body[body.index("        run: |"):])
 
@@ -322,7 +327,7 @@ class WorkflowTests(unittest.TestCase):
         mint = step(text, ONE_PULL_IDENTITY)
         self.assertLess(text.index(mint), text.index(body))
         self.assertIn("id: pull_identity\n", mint)
-        self.assertIn("        if: github.event_name == 'pull_request_target'\n", mint)
+        self.assertIn("        if: github.event_name == 'workflow_run' && steps.target.outputs.number != ''\n", mint)
         self.assertIn("uses: actions/create-github-app-token@", mint)
         for needle in ("client-id: ${{ vars.ZENDEV_MACHINE_APP_CLIENT_ID }}",
                        "private-key: ${{ secrets.ZENDEV_MACHINE_APP_PRIVATE_KEY }}",

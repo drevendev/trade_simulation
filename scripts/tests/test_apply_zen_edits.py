@@ -117,6 +117,18 @@ class ExecuteTests(unittest.TestCase):
     def edit(self, name, text):
         (self.work / ".zen" / "edits" / name).write_text(text, encoding="utf-8")
 
+    def test_symlink_parents_cannot_redirect_edits_to_control_files(self):
+        (self.work / "scripts").mkdir()
+        guard = self.work / "scripts" / "guard.py"
+        guard.write_text("before", encoding="utf-8")
+        try:
+            (self.work / "src" / "alias").symlink_to(self.work / "scripts", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this platform does not let the test create a symlink")
+        self.edit("001.edit", "### FILE: src/alias/guard.py\n" + block("before", "after"))
+        self.assertEqual(zen.execute(self.work)[0], "refused")
+        self.assertEqual(guard.read_text(encoding="utf-8"), "before")
+
     def test_edits_are_applied_and_the_edit_file_is_removed(self):
         self.edit("001.edit", "### FILE: src/config/a.ts\n" + block("    population: {\n    },", "    population: make(),"))
         outcome, report, names = zen.execute(self.work)
@@ -219,13 +231,20 @@ class WorkflowTests(unittest.TestCase):
 
     def test_it_runs_master_s_definition_on_edit_files_only(self):
         block_ = re.search(r"^on:\n((?:(?:[ ]+\S.*)?\n)*)", self.body, re.MULTILINE).group(1)
-        self.assertEqual(set(re.findall(r"^  ([\w]+):", block_, re.MULTILINE)), {"pull_request_target"})
-        self.assertIn("types: [opened, reopened, synchronize]", block_)
-        self.assertIn("- '.zen/edits/**'", block_)
+        self.assertEqual(set(re.findall(r"^  ([\w]+):", block_, re.MULTILINE)), {"workflow_run", "workflow_dispatch"})
+        self.assertIn("types: [completed]", block_)
+        self.assertIn("workflows: [CI]", block_)
 
     def test_only_this_repository_s_zen_branches(self):
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.body)
-        self.assertIn("startsWith(github.event.pull_request.head.ref, 'zen/')", self.body)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", self.body)
+        self.assertIn("startsWith(github.event.workflow_run.head_branch, 'zen/')", self.body)
+
+    def test_only_validated_heads_reach_the_app(self):
+        self.assertIn("github.ref == 'refs/heads/master'", self.body)
+        self.assertLess(self.body.index("pr_target.py --edit"), self.body.index("path: work"))
+        self.assertLess(self.body.index("apply_zen_edits.py \\"), self.body.index("create-github-app-token"))
+        self.assertLess(self.body.index("ls-remote"), self.body.index("git -C work push"))
+        self.assertIn("steps.target.outputs.marker", self.body)
 
     def test_the_workflow_token_reads_and_the_machine_writes(self):
         block_ = re.search(r"^permissions:\n((?:  .*\n)*)", self.body, re.MULTILINE).group(1)
@@ -245,7 +264,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("path: control", control)
         self.assertNotIn("ref:", control, "the definition that runs is master's, the event's default")
         self.assertIn("path: work", work)
-        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", work)
+        self.assertIn("ref: ${{ steps.target.outputs.sha }}", work)
 
     def test_nothing_from_the_branch_is_ever_executed(self):
         lines = run_lines(self.body)
@@ -262,7 +281,7 @@ class WorkflowTests(unittest.TestCase):
         for line in run_lines(self.body):
             with self.subTest(line=line):
                 self.assertNotIn("${{", line, "an expression inside a run line interpolates untrusted text")
-        self.assertIn("HEAD_REF: ${{ github.event.pull_request.head.ref }}", self.body)
+        self.assertIn("HEAD_REF: ${{ steps.target.outputs.ref }}", self.body)
         self.assertIn('"HEAD:refs/heads/${HEAD_REF}"', self.body)
 
     def test_the_push_is_never_forced(self):
