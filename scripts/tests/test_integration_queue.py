@@ -186,6 +186,7 @@ class WorkflowTests(unittest.TestCase):
         with patch.object(sys, "argv", ["test", "--merge", "7"]):
             for event, ref, sha in (("workflow_run", "refs/heads/other", BASE),
                                     ("workflow_dispatch", "refs/heads/master", BASE),
+                                    ("push", "refs/heads/master", BASE),
                                     ("workflow_run", "refs/heads/master", SHA)):
                 with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME=event,
                                 GITHUB_REF=ref, GITHUB_SHA=sha, CANDIDATE_SHA=SHA):
@@ -232,3 +233,122 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(job.count("vars.ZENDEV_AUTO_MERGE != 'false'"), 2)
         self.assertEqual(job.count("if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'"), 2)
         self.assertLess(job.index("integration_queue.py --repair"), job.index("ZENDEV_ACCEPTOR_APP_PRIVATE_KEY"))
+
+    def test_master_push_only_reconciles_closures(self):
+        with patch.object(sys, "argv", ["test", "--closures"]), patch.dict(
+                os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF="refs/heads/master",
+                GITHUB_SHA=BASE, GITHUB_EVENT_NAME="push"), patch.object(queue.Queue, "base", return_value=BASE), \
+                patch.object(queue.Queue, "ledger") as ledger, patch.object(queue.Queue, "candidate") as candidate:
+            queue.main()
+            self.assertTrue(ledger.call_args.args[0])
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            with self.assertRaises(RuntimeError):
+                queue.main()
+            candidate.assert_not_called()
+
+    def test_watchdog_recovers_without_a_ci_event_and_waits_for_readback(self):
+        bot = {"id": 41898282, "login": "github-actions[bot]"}
+        status = dict(context="mergeability", creator=bot, state="pending")
+        idle = {"workflow_runs": []}
+        pr = pull()
+        with patch.object(self.queue, "get") as get, patch.object(self.queue, "dispatch") as dispatch:
+            get.side_effect = [[], idle, [status], {"mergeable": None}, [status], {"mergeable": True}, idle,
+                               [dict(status, state="failure")], {"mergeable": False}]
+            self.assertFalse(self.queue.measure([pr], True))
+            dispatch.assert_called_once_with("mergeability")
+            self.assertFalse(self.queue.measure([pr], True))
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertFalse(self.queue.measure([pr], True))
+            self.assertEqual(dispatch.call_count, 2)
+            # A real conflict is measured. It cannot grant that PR a green gate.
+            self.assertTrue(self.queue.measure([pr], True))
+            self.assertEqual(dispatch.call_count, 2)
+            pr["head"]["sha"] = "c" * 40
+            get.side_effect = [[], idle, [dict(status, state="success")], {"check_runs": []}]
+            with patch.object(self.queue, "pages", return_value=[]):
+                self.assertFalse(self.queue.measure([pr], True))
+                self.assertTrue(self.queue.measure([pr], True))
+            self.assertEqual(dispatch.call_count, 3)
+            self.assertIn(pr["head"]["sha"], get.call_args.args[0])
+
+    def test_untrusted_or_stale_green_and_interrupted_update_are_repaired(self):
+        status = dict(context="mergeability", state="success", created_at="2026-12-01T00:00:00Z",
+                      creator={"id": 41898282, "login": "github-actions[bot]"})
+        with patch.object(self.queue, "get") as get, patch.object(self.queue, "dispatch") as dispatch:
+            get.side_effect = [[dict(status, creator={})], [status], [dict(status, state="failure")],
+                               pull(), {"behind_by": 2}, {"workflow_runs": [
+                                   {"status": "in_progress", "run_started_at": "2020-01-01T00:00:00Z"}]}]
+            self.assertFalse(self.queue.measure([pull()] * 3, True, "2026-12-02T00:00:00Z"))
+            dispatch.assert_called_once_with("mergeability")
+
+    def test_zen_repair_replays_only_unprocessed_local_edits(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        fork = pull()
+        fork["head"]["repo"]["full_name"] = "fork/repo"
+        with patch.object(queue.pr_target, "edit_state", side_effect=["pending", "pending", "refused",
+                                                                       "absent"]) as state, \
+                patch.object(self.queue, "dispatch") as dispatch:
+            for repair in (False, True, True, True):
+                self.queue.edits([fork, pull()], repair, now)
+            dispatch.assert_called_once_with("zen-edit", number=7, sha=SHA)
+            self.assertEqual(state.call_count, 4)
+
+    def test_rotating_batches_do_not_starve_newer_closures(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        items = list(range(10))
+        batches = [queue.batch(items, now + dt.timedelta(minutes=15 * i)) for i in range(4)]
+        self.assertTrue(all(len(b) == 3 for b in batches))
+        self.assertEqual(set().union(*batches), set(items))
+
+    @patch.dict(os.environ, GITHUB_REF="refs/heads/master")
+    @patch("subprocess.check_output", return_value="2026-12-15T00:00:00+00:00")
+    def test_scheme_10_activation_preserves_history_and_has_no_paid_role(self, git):
+        doc = queue.schemes.load()
+        active = queue.schemes.active(doc)
+        queue.record_pull_request.resolve_activation(active)
+        self.assertIn('"active": "scheme/10"', git.call_args.args[0])
+        stamp = queue.record_pull_request.scheme_at
+        self.assertEqual(stamp(doc, "2026-12-14T12:00:16Z")["id"], "scheme/9")
+        self.assertEqual(stamp(doc, "2026-12-15T00:00:00Z")["id"], "scheme/10")
+        self.assertTrue(all(r["model"] is None for r in active["roles"].values()))
+
+    def test_partial_outage_preserves_independent_repairs_and_blocks_integration(self):
+        with patch.object(self.queue, "pages", return_value=[pull()]), \
+                patch.object(self.queue, "get", return_value={"committer": {"date": "2026-12-01"}}), \
+                patch.object(self.queue, "measure", side_effect=RuntimeError("unavailable")), \
+                patch.object(self.queue, "edits") as edits, patch.object(self.queue, "ledger") as ledger, \
+                patch.object(self.queue, "verify") as verify:
+            with self.assertRaisesRegex(RuntimeError, "measurement"):
+                self.queue.candidate(BASE, True)
+            edits.assert_called_once()
+            ledger.assert_called_once()
+            verify.assert_not_called()
+
+    def test_late_green_gets_evidence_once_and_no_integration_without_independent_accept(self):
+        status = dict(context="mergeability", creator=dict(id=41898282, login="github-actions[bot]"),
+                      state="success", created_at="2026-12-14T12:00:00Z")
+        jobs = [dict(name=name, status="completed", conclusion="success") for name in queue.JOBS]
+        comments = []
+
+        def pages(path):
+            if path.startswith("pulls?"):
+                return [pull()]
+            return [] if "files?" in path else comments
+
+        def get(path):
+            if path.startswith("git/commits/"):
+                return {"committer": {"date": "2026-12-14T11:00:00Z"}}
+            return [status] if "statuses?" in path else {"check_runs": jobs}
+
+        with patch.object(self.queue, "pages", side_effect=pages), patch.object(self.queue, "get", side_effect=get), \
+                patch.object(self.queue, "dispatch") as dispatch, patch.object(self.queue, "ledger", return_value=True), \
+                patch.object(self.queue, "master_passed", return_value=True), patch.object(self.queue, "verify") as verify:
+            self.assertIsNone(self.queue.candidate(BASE, True))
+            comments.append(comment("## Head evidence\n" + SHA, queue.head_evidence.MACHINE_LOGIN))
+            self.assertIsNone(self.queue.candidate(BASE, True))
+            dispatch.assert_called_once_with("head-evidence", sha=SHA)
+            verify.assert_not_called()
+            comments.append(comment(user=self.queue.reviewer))
+            verify.return_value = True
+            self.assertEqual(self.queue.candidate(BASE, True), (7, SHA))
+            verify.assert_called_once_with(7, SHA, BASE)

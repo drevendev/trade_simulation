@@ -3,6 +3,8 @@ name: Reconcile integration queue
 # The watchdog remains unprivileged. Only its schedule wakes this workflow.
 # Do not download artifacts, restore caches or execute a candidate here.
 on:
+  push:
+    branches: [master]
   workflow_run:
     workflows: ["ZenDev scheduling watchdog"]
     branches: [master]
@@ -18,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: zendev-integration-queue
+  group: zendev-integration-queue-${{ github.event_name == 'push' && 'closures' || 'scan' }}
   cancel-in-progress: false
 
 jobs:
@@ -26,7 +28,7 @@ jobs:
     name: reconcile-pr-queue
     if: >-
       github.ref == 'refs/heads/master' && vars.ZENDEV_ENABLED == 'true'
-      && (github.event_name == 'workflow_dispatch' ||
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -48,6 +50,8 @@ jobs:
       # Reconcile against actual private paths, never the recorder's exit code.
       - name: Read closure index
         id: ledger
+        # Keep status and edit recovery available if telemetry alone is down.
+        continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.ZENDEV_MACHINE_APP_CLIENT_ID }}
@@ -62,7 +66,9 @@ jobs:
           LEDGER_READ_TOKEN: ${{ steps.ledger.outputs.token }}
           REPAIR: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' || inputs.dispatch }}
         run: |
-          if [ "$REPAIR" = "true" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            python scripts/integration_queue.py --closures
+          elif [ "$REPAIR" = "true" ]; then
             python scripts/integration_queue.py --repair
           else
             python scripts/integration_queue.py
