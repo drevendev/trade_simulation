@@ -16,7 +16,7 @@ the diff and the Issue and requirement identifiers the body names. None of it is
 opinion about the code; every field is a fact GitHub already holds, copied at the one
 moment it stops changing.
 
-Written from ``master``'s definition on ``pull_request_target: closed`` (pr-ledger.yml),
+Dispatched from master by the queue on push or watchdog recovery (pr-ledger.yml),
 so the pull request's own code never runs with the ledger credential in the
 environment. A record is never the reason a pull request fails to close: every delivery
 failure is a warning and exit 0, like the run recorder. The record's path is the closing
@@ -369,16 +369,16 @@ def deliver(record, *, ledger_repo, out_dir, token) -> str:
 
 def resolve_activation(active):
     """Derive the adoption instant from master's first-parent history until recorded."""
-    if not active or active.get("id") != "scheme/9" or active.get("in_force_from"):
+    if not active or active.get("id") not in {"scheme/9", "scheme/10"} or active.get("in_force_from"):
         return
     if os.environ.get("GITHUB_REF") != "refs/heads/master":
         return
     when = subprocess.check_output([
         "git", "log", "--first-parent", "-1", "--format=%cI",
-        "-S", '"active": "scheme/9"', "--", "docs/zendev/schemes.json",
+        "-S", f'"active": "{active["id"]}"', "--", "docs/zendev/schemes.json",
     ], text=True).strip()
     if not parse_time(when):
-        raise ValueError("cannot determine scheme/9 activation on master")
+        raise ValueError("cannot determine active scheme activation on master")
     active["in_force_from"] = when
 
 
