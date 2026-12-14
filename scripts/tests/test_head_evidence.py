@@ -730,19 +730,20 @@ class WorkflowHoldsTests(unittest.TestCase):
         for prefix in ALLOWED_COMMANDS:
             self.assertEqual(sum(1 for command in seen if command.startswith(prefix)), 1)
 
-    def test_it_waits_for_the_two_workflows_that_write_the_required_checks(self):
+    def test_only_ci_carries_the_pr_head_on_workflow_completion(self):
         waited = re.search(r"workflows:\s*\[(.*?)\]", triggers(workflow())["workflow_run"]).group(1)
         names = [name.strip() for name in waited.split(",")]
         shipped = {
             WORKFLOW_NAME.search(path.read_text(encoding="utf-8")).group(1): path.name
             for path in WORKFLOWS.glob("*.yml")
         }
-        self.assertEqual(sorted(shipped[name] for name in names), ["ci.yml", "mergeability.yml"])
+        self.assertEqual(sorted(shipped[name] for name in names), ["ci.yml"])
 
     def test_a_push_to_the_base_is_not_a_head_to_report_on(self):
         body = workflow()
         self.assertIn("github.event.workflow_run.event == 'pull_request'", body)
-        self.assertIn("github.event.workflow_run.event == 'pull_request_target'", body)
+        self.assertNotIn("pull_request_target", body)
+        self.assertIn("github.ref == 'refs/heads/master'", body)
         self.assertNotIn("workflow_run.event == 'push'", body)
 
     def test_one_queue_per_head(self):
