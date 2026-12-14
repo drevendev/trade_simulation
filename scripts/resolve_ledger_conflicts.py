@@ -323,10 +323,10 @@ def read_pull(repo, number):
 
 
 def open_pull_numbers(repo):
-    result = _gh(["api", f"repos/{repo}/pulls?state=open&per_page=100"])
+    result = _gh(["api", f"repos/{repo}/pulls?state=open&base=master&per_page=100", "--paginate", "--slurp"])
     if result.returncode:
         raise RuntimeError(f"could not list pull requests: {failure_detail(result.stderr, result.returncode)}")
-    return [int(pull["number"]) for pull in json.loads(result.stdout)]
+    return [int(pull["number"]) for page in json.loads(result.stdout) for pull in page]
 
 
 def main(argv=None) -> int:
