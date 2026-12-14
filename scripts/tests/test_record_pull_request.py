@@ -307,9 +307,9 @@ class WorkflowTests(unittest.TestCase):
         block = re.search(r"^on:\n((?:(?:[ ]+\S.*)?\n)*)", self.text(), re.MULTILINE).group(1)
         return set(re.findall(r"^  ([\w]+):", block, re.MULTILINE))
 
-    def test_pull_requests_arrive_as_pull_request_target_closed_and_nothing_else(self):
-        self.assertEqual(self.triggers(), {"pull_request_target", "workflow_dispatch"})
-        self.assertRegex(self.text(), r"pull_request_target:\n\s+types: \[closed\]")
+    def test_only_dispatched_on_master(self):
+        self.assertEqual(self.triggers(), {"workflow_dispatch"})
+        self.assertIn("if: github.ref == 'refs/heads/master'", self.text())
 
     def test_the_checkout_never_takes_the_judged_head(self):
         body = self.text()
@@ -331,7 +331,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(other, body)
 
     def test_the_recorder_is_invoked_for_the_event_s_own_pull_request(self):
-        self.assertIn('--pull "${{ github.event.pull_request.number || inputs.number }}"', self.text())
+        self.assertIn('PR_NUMBER: ${{ inputs.number }}', self.text())
+        self.assertIn('--pull "${PR_NUMBER}"', self.text())
         self.assertIn("scripts/record_pull_request.py", self.text())
 
 
