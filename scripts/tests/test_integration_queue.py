@@ -77,6 +77,32 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(queue.green(checks[:-1], [status], run, SHA, 7, BASE))
         self.assertFalse(queue.green(checks + checks, [status], run, SHA, 7, BASE))
 
+    def test_body_edit_requires_a_complete_new_suite_on_the_same_head(self):
+        run = dict(path=".github/workflows/ci.yml", event="pull_request", head_sha=SHA,
+                   status="completed", conclusion="success", check_suite_id=14,
+                   run_number=4446, run_started_at="2026-12-14T09:10:00Z", pull_requests=[pull()])
+        old = dict(run, check_suite_id=13, run_number=4407, run_started_at="2026-12-14T09:00:00Z")
+        status = dict(context="mergeability", creator=dict(login="github-actions[bot]", id=41898282),
+                      state="success")
+        latest = [dict(name=name, app={"id": 15368}, head_sha=SHA, conclusion="success",
+                       status="completed", check_suite={"id": 14}) for name in sorted(queue.JOBS)]
+        prior = [dict(c, check_suite={"id": 13}) for c in latest]
+
+        def passes(current=run, previous=old, jobs=latest):
+            return queue.green(prior + jobs, [status], current, SHA, 7, BASE, [previous])
+
+        self.assertTrue(passes())
+        self.assertTrue(passes(previous=dict(old, conclusion="failure")))
+        self.assertFalse(passes(current=dict(run, conclusion="failure")))
+        self.assertFalse(passes(jobs=latest[:-1]))
+        self.assertFalse(passes(jobs=latest + [latest[0]]))
+        self.assertFalse(passes(jobs=latest + [dict(latest[0], check_suite={"id": 99})]))
+        for change in (dict(status="in_progress"), dict(run_number=4447), dict(head_sha=BASE),
+                       dict(run_started_at="2026-12-14T09:12:00Z"), dict(pull_requests=[]),
+                       dict(check_suite_id=14), dict(path="other.yml")):
+            with self.subTest(change=change):
+                self.assertFalse(passes(previous=dict(old, **change)))
+
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):

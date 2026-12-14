@@ -63,18 +63,33 @@ def safe_paths(files, total):
     return True
 
 
-def green(checks, statuses, run, sha, number, base):
-    """Require the actual CI workflow on this PR and this base."""
-    required = [c for c in checks if c["name"] in JOBS]
+def matches_pr(run, sha, number, base):
+    return (run["path"] == ".github/workflows/ci.yml" and run["event"] == "pull_request"
+            and run["head_sha"] == sha
+            and any(p["number"] == number and p["head"]["sha"] == sha
+                    and p["base"]["sha"] == base for p in run["pull_requests"]))
+
+
+def green(checks, statuses, run, sha, number, base, previous=()):
+    """Require the latest native CI suite without combining jobs across runs."""
+    if not matches_pr(run, sha, number, base) or run["conclusion"] != "success":
+        return False
+    # Editing a PR body starts a new suite on the same SHA. Ignore only
+    # completed, superseded runs of this same workflow on this PR and base.
+    older = set()
+    for old in previous:
+        if (not matches_pr(old, sha, number, base) or old["status"] != "completed"
+                or old["run_number"] >= run["run_number"]
+                or old["run_started_at"] > run["run_started_at"]
+                or old["check_suite_id"] == run["check_suite_id"]):
+            return False
+        older.add(old["check_suite_id"])
+    required = [c for c in checks if c["name"] in JOBS
+                and c["check_suite"]["id"] not in older]
     if (len(required) != len(JOBS) or {c["name"] for c in required} != JOBS
             or any(c["app"]["id"] != 15368 or c["head_sha"] != sha
                    or c["conclusion"] != "success" or c["status"] != "completed"
                    or c["check_suite"]["id"] != run["check_suite_id"] for c in required)):
-        return False
-    if not (run["path"] == ".github/workflows/ci.yml" and run["event"] == "pull_request"
-            and run["head_sha"] == sha and run["conclusion"] == "success"
-            and any(p["number"] == number and p["head"]["sha"] == sha
-                    and p["base"]["sha"] == base for p in run["pull_requests"])):
         return False
     status = next((s for s in statuses if s["context"] == "mergeability"), None)
     return bool(status and status["creator"]["login"] == "github-actions[bot]"
@@ -148,10 +163,12 @@ class Queue:
             return False
         checks = self.get(f"commits/{sha}/check-runs?per_page=100")
         statuses = self.get(f"commits/{sha}/statuses?per_page=100")
-        runs = self.get(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=1")
-        if (checks["total_count"] != len(checks["check_runs"]) or not runs["workflow_runs"]
-                or not green(checks["check_runs"], statuses, runs["workflow_runs"][0],
-                             sha, number, base)):
+        runs = self.get(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100")
+        history = sorted(runs["workflow_runs"], key=lambda r: r["run_number"], reverse=True)
+        if (checks["total_count"] != len(checks["check_runs"]) or not history
+                or runs["total_count"] != len(history)
+                or not green(checks["check_runs"], statuses, history[0],
+                             sha, number, base, history[1:])):
             return False
         if not self.accepted(number, sha):
             return False
