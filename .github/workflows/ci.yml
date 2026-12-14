@@ -4,7 +4,7 @@ on:
   pull_request:
     # `edited` as well: the handoff guard below reads the pull request body, and a
     # corrected body must be able to turn that check green without an empty commit.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [master]
 
