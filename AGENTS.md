@@ -27,6 +27,24 @@ tests prove coverage.
 
 ## Roles
 
+### Active integration rules for scheme/9
+
+The scheme/8 author and independent verdict owner continue. The two paid
+workflows stay off. The scheduled watchdog may now perform the operator's
+mechanical merge for one eligible product or evidence PR per pass. It uses
+the Acceptor App solely to integrate after SLOPSTER's decision. It cannot
+approve a change. Automation requires an unedited ACCEPT on the current
+full head SHA, even when a previous decision could be carried forward for
+manual review. Policy changes, machine PRs, forks and unresolved stacks
+remain outside the integrator. See [the operating rules](docs/zendev/SCHEDULING.md).
+
+During #1349 recovery, pause unrelated feature PRs and maintain at most one
+active change per overlapping file set. Prioritize existing refusals,
+independent review, M5 evidence and queue recovery. Reassess the freeze
+after three consecutive verified integrations and explicit dispositions
+for the remaining backlog. Escalate three refusals on one change or a day
+without progress to the operator. Preserve the rejected work.
+
 Exactly two automated roles run *in this repository's workflows*. They never run in the
 same job, and a run performs exactly one of them.
 
