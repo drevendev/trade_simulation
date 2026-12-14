@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -346,9 +347,10 @@ def post_status(repo: str, sha: str, state: str, description: str) -> None:
     )
 
 
-def open_pull_numbers(repo: str):
-    raw = _gh(["api", f"repos/{repo}/pulls?state=open&per_page=100"])
-    return [int(pull["number"]) for pull in json.loads(raw)]
+def open_pull_numbers(repo: str, previous=None):
+    raw = _gh(["api", f"repos/{repo}/pulls?state=open&base=master&per_page=100", "--paginate", "--slurp"])
+    return [int(pr["number"]) for page in json.loads(raw) for pr in page
+            if not previous or previous.get(str(pr["number"])) != pr["head"]["sha"]]
 
 
 def main() -> int:
@@ -367,14 +369,20 @@ def main() -> int:
     # the note on `pending` below.
     parser.add_argument("--recheck-attempts", type=int, default=15)
     parser.add_argument("--recheck-delay", type=float, default=8.0)
+    snapshots = parser.add_mutually_exclusive_group()
+    snapshots.add_argument("--snapshot", type=Path, help="save the exact heads measured")
+    snapshots.add_argument("--changed-since", type=Path, help="only new or replacement heads")
     args = parser.parse_args()
 
-    numbers = [args.pull] if args.pull else open_pull_numbers(args.repo)
+    previous = json.loads(args.changed_since.read_text(encoding="utf-8")) if args.changed_since else {}
+    numbers = [args.pull] if args.pull else open_pull_numbers(args.repo, previous)
+    measured = {}
 
     conflicted = []
     unknown = []
     for number in numbers:
         verdict = settle(args.repo, number, args.attempts, args.delay)
+        measured[number] = verdict.head_sha
         post_status(args.repo, verdict.head_sha, verdict.state, verdict.description)
         print(
             f"{CONTEXT}: #{number} {verdict.head_sha[:8]} -> "
@@ -405,6 +413,7 @@ def main() -> int:
         verdict = settle(
             args.repo, number, args.recheck_attempts, args.recheck_delay
         )
+        measured[number] = verdict.head_sha
         post_status(args.repo, verdict.head_sha, verdict.state, verdict.description)
         print(f"{CONTEXT}: #{number} {verdict.head_sha[:8]} -> {verdict.state} (recheck)")
         if verdict.state == "failure":
@@ -414,6 +423,8 @@ def main() -> int:
     # not this run's own conclusion: a red run over a list of pull requests says
     # nothing about which one is broken, and a red run on the base branch would
     # report the repository as unhealthy because one branch drifted.
+    if args.snapshot:
+        args.snapshot.write_text(json.dumps(measured), encoding="utf-8")
     if conflicted:
         print(f"::notice::{CONTEXT}: conflicting pull request(s): {conflicted}")
     return 0
