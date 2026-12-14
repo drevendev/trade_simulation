@@ -1,5 +1,12 @@
 # A pull request from outside the loop
 
+Under scheme/9 the same author and reviewer continue. The watchdog integrates
+eligible current heads after independent acceptance. Operators handle exceptions.
+Follow the [queue recovery rules](SCHEDULING.md#scheme9-integration) while #1349
+is open. Use a working checkout for edits while the public event restriction
+prevents zen-edit from processing requests. Never leave a pending edit file in
+the final diff.
+
 From `scheme/8` no model runs at all. The researcher (EndlessZen) writes the code under
 the `drevendev` account, SLOPSTER reviews it under `andy-zen-dev` and owns the verdict,
 and the operator merges. The active scheme declares both model roles without a model,
