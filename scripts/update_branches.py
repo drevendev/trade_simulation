@@ -142,10 +142,10 @@ def read_pull(repo: str, number: int):
 
 
 def open_pull_numbers(repo: str):
-    result = _gh(["api", f"repos/{repo}/pulls?state=open&per_page=100"])
+    result = _gh(["api", f"repos/{repo}/pulls?state=open&base=master&per_page=100", "--paginate", "--slurp"])
     if result.returncode:
         raise RuntimeError(f"could not list pull requests: {failure_detail(result.stderr, result.returncode)}")
-    return [int(pull["number"]) for pull in json.loads(result.stdout)]
+    return [int(pull["number"]) for page in json.loads(result.stdout) for pull in page]
 
 
 def update(repo: str, number: int, head_sha: str):
@@ -193,6 +193,7 @@ def main() -> int:
     group.add_argument("--pull", type=int, help="one pull request number")
     group.add_argument("--all-open", action="store_true", help="every open pull request")
     parser.add_argument("--dry-run", action="store_true", help="decide, but update nothing")
+    parser.add_argument("--expected-sha", help="ignore a superseded CI event")
     args = parser.parse_args()
 
     try:
@@ -206,6 +207,9 @@ def main() -> int:
             pull = read_pull(args.repo, number)
         except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as error:
             print(f"::warning::update-branches: {error}")
+            continue
+        if args.expected_sha and pull["head"]["sha"] != args.expected_sha:
+            print(f"update-branches: #{number} superseded")
             continue
         ref = (pull.get("head") or {}).get("ref") or "?"
         ok, reason = should_update(pull, measure(args.repo, pull).behind_by)
