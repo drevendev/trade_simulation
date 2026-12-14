@@ -40,6 +40,7 @@ jobs:
   # scripts/tests/test_check_names_are_unambiguous.py).
   record-pull-request:
     name: record-pull-request
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -48,6 +49,7 @@ jobs:
       # of the recorder with the ledger credential.
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
