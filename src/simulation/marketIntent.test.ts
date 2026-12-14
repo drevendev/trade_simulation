@@ -534,3 +534,80 @@ describe("Budget commitment ledger", () => {
     });
   });
 });
+
+describe("Exact cumulative budget authorization (SLP-1319-03 / SLP-1321-01)", () => {
+  const actor = { type: "PRODUCTION_UNIT" as const, productionUnitId: testProductionUnitId };
+  const envelope = "plan:input";
+
+  // Independent split-word oracle, in units of 2^-1074.
+  function exact(value: number): bigint {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value);
+    const high = view.getUint32(0);
+    const exponent = (high >>> 20) & 0x7ff;
+    const fraction = (BigInt(high & 0xfffff) << 32n) | BigInt(view.getUint32(4));
+    return exponent === 0 ? fraction : ((1n << 52n) | fraction) << BigInt(exponent - 1);
+  }
+
+  function accept(ledger: ReturnType<typeof createEmptyBudgetCommitmentLedger>,
+    amount: number, cap: number, name = envelope) {
+    const next = commitBudget(ledger, actor, testCurrencyId, name, amount, cap);
+    if (typeof next === "string") throw new Error(next);
+    return next;
+  }
+
+  it.each([false, true])("rejects masked exact excess (reverse=%s)", (reverse) => {
+    const opening = createEmptyBudgetCommitmentLedger();
+    const cap = 1 - 2 ** -50;
+    const amounts = [0.17578124999999983, 0.8242187499999993];
+    if (reverse) amounts.reverse();
+    const [first, second] = amounts as [number, number];
+    expect(first + second).toBe(cap);
+    expect(exact(first) + exact(second) - exact(cap)).toBe(exact(2 ** -54));
+    const prefix = accept(opening, first, cap);
+    expect(commitBudget(prefix, actor, testCurrencyId, envelope, second, cap))
+      .toMatch(/would exceed limit/);
+    expect(getEnvelopeCommitment(prefix, actor, testCurrencyId, envelope)).toBe(first);
+    expect(opening.commitmentsByEnvelope.size).toBe(0);
+    const separate = accept(prefix, cap, cap, "plan:other");
+    expect(getEnvelopeCommitment(separate, actor, testCurrencyId, "plan:other")).toBe(cap);
+    expect(getEnvelopeCommitment(separate, actor, testCurrencyId, envelope)).toBe(first);
+  });
+
+  it("accepts exactly funded commitments despite an upward rounded sequential sum", () => {
+    const opening = createEmptyBudgetCommitmentLedger();
+    const cap = 1.4000000000000001;
+    const amounts = [0.4, 0.9000000000000001, 0.09999999999999998];
+    expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBeGreaterThan(cap);
+    expect(amounts.reduce((sum, amount) => sum + exact(amount), 0n)).toBe(exact(cap));
+    const funded = amounts.reduce((ledger, amount) => accept(ledger, amount, cap), opening);
+    expect(getEnvelopeCommitment(funded, actor, testCurrencyId, envelope)).toBe(cap);
+    expect(commitBudget(funded, actor, testCurrencyId, envelope, Number.MIN_VALUE, cap))
+      .toMatch(/would exceed limit/);
+    expect(opening.commitmentsByEnvelope.size).toBe(0);
+  });
+
+  it("retains exact reusable release even when the displayed total cannot change", () => {
+    const opening = createEmptyBudgetCommitmentLedger();
+    const funded = accept(opening, 1, 1);
+    expect(releaseCommitment(funded, actor, testCurrencyId, envelope, Number.MIN_VALUE))
+      .toBe(funded);
+    const released = releaseCommitment(funded, actor, testCurrencyId, envelope, Number.MIN_VALUE, true);
+    expect(getEnvelopeCommitment(released, actor, testCurrencyId, envelope)).toBe(1);
+    expect(commitBudget(released, actor, testCurrencyId, envelope, 2 * Number.MIN_VALUE, 1))
+      .toMatch(/would exceed limit/);
+    const restored = accept(released, Number.MIN_VALUE, 1);
+    expect(restored).toEqual(funded);
+    expect(commitBudget(funded, actor, testCurrencyId, envelope, Number.MIN_VALUE, 1))
+      .toMatch(/would exceed limit/);
+    expect(releaseCommitment(restored, actor, testCurrencyId, envelope, 1, true))
+      .toEqual(opening);
+  });
+
+  it.each([NaN, Infinity, -1])("refuses invalid commitments without mutation (%s)", (amount) => {
+    const opening = createEmptyBudgetCommitmentLedger();
+    expect(commitBudget(opening, actor, testCurrencyId, envelope, amount, 1)).toMatch(/finite/);
+    expect(commitBudget(opening, actor, testCurrencyId, envelope, 0, amount)).toMatch(/finite/);
+    expect(opening.commitmentsByEnvelope.size).toBe(0);
+  });
+});
