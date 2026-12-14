@@ -10,24 +10,20 @@ name: zen-edit
 # checked out as data, and the MACHINE identity pushes one commit that carries the edits
 # and removes the edit file. The format and its rules are in
 # docs/zendev/ENDLESSZEN_AUTHOR.md.
-#
-# `pull_request_target`, so the definition and the script are `master`'s, like
-# mergeability.yml and pr-ledger.yml. Unlike them this one must read the branch, and the
-# rule that makes that safe is narrow and tested
-# (scripts/tests/test_apply_zen_edits.py): the branch is checked out into `work/` without
-# credentials and **nothing in `work/` is ever executed** — no install, no test, no
-# script. The only program that touches it is the reviewed applier in `control/`, which
-# reads text and writes text, refuses the control plane and the mirror, and applies all
-# the edits or none.
-#
-# The path filter keeps this silent for every pull request that carries no edit file,
-# and ends the loop by itself: the applying commit removes the edit file, so the
-# MACHINE's own push no longer matches.
+# Even failed CI can identify an edit. The watchdog retries missed events.
+# Only the reviewed master scripts run. The pinned checkout in work/ is data.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
-    paths:
-      - '.zen/edits/**'
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      number:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
 
 # Reads only, from `github.token`. The push and the comment are the MACHINE identity's,
 # minted below for this repository alone: a push made with the workflow token would start
@@ -37,7 +33,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: zen-edit-${{ github.event.pull_request.number }}
+  group: zen-edit-${{ github.event.workflow_run.head_sha || inputs.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -47,8 +43,11 @@ jobs:
     # This repository's own `zen/**` branches only: a fork's branch is not ours to push
     # to, `claude/**` is the loop's class, and the machine classes have their own guard.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository
-      && startsWith(github.event.pull_request.head.ref, 'zen/')
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         startsWith(github.event.workflow_run.head_branch, 'zen/')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -58,33 +57,42 @@ jobs:
           path: control
           persist-credentials: false
 
-      - name: Check out the branch to edit, as data
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: work
-          persist-credentials: false
-
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
+      - name: Verify the current PR, edit paths and previous refusals
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python control/scripts/pr_target.py --edit
+
+      - name: Check out the branch to edit, as data
+        if: steps.target.outputs.number != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          path: work
+          persist-credentials: false
+
+      - name: Apply the edits
+        id: apply
+        if: steps.target.outputs.number != ''
+        run: |
+          python control/scripts/apply_zen_edits.py \
+            --work work \
+            --report "${RUNNER_TEMP}/zen-edit-report.md" \
+            --names "${RUNNER_TEMP}/zen-edit-names.txt"
+
       - name: Act as the MACHINE identity
         id: identity
+        if: steps.apply.outputs.outcome == 'applied' || steps.apply.outputs.outcome == 'refused'
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.ZENDEV_MACHINE_APP_CLIENT_ID }}
           private-key: ${{ secrets.ZENDEV_MACHINE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-
-      - name: Apply the edits
-        id: apply
-        run: |
-          python control/scripts/apply_zen_edits.py \
-            --work work \
-            --report "${RUNNER_TEMP}/zen-edit-report.md" \
-            --names "${RUNNER_TEMP}/zen-edit-names.txt"
 
       # The branch name reaches the shell through the environment, never through
       # expression interpolation: it is text a pusher chose. Not a force push: if the
@@ -93,22 +101,33 @@ jobs:
         if: steps.apply.outputs.outcome == 'applied'
         env:
           TOKEN: ${{ steps.identity.outputs.token }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.target.outputs.number }}
+          HEAD_SHA: ${{ steps.target.outputs.sha }}
+          HEAD_REF: ${{ steps.target.outputs.ref }}
           REPOSITORY: ${{ github.repository }}
         run: |
           git -C work config user.name "zendev-machine[bot]"
           git -C work config user.email "zendev-machine[bot]@users.noreply.github.com"
           git -C work add -A
           git -C work commit -q -m "zen-edit: apply $(cat "${RUNNER_TEMP}/zen-edit-names.txt")"
+          test "$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq 'select(.state == "open" and .base.ref == "master") | .head.sha,.head.ref,.head.repo.full_name')" = "$(printf '%s\n' "$HEAD_SHA" "$HEAD_REF" "$REPOSITORY")"
+          test "$(git -C work ls-remote --refs origin "refs/heads/$HEAD_REF" | cut -f1)" = "$HEAD_SHA"
           git -C work push "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"
 
       - name: Say what happened on the pull request
         if: steps.apply.outputs.outcome == 'applied' || steps.apply.outputs.outcome == 'refused'
         env:
           GH_TOKEN: ${{ steps.identity.outputs.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.target.outputs.number }}
           REPOSITORY: ${{ github.repository }}
-        run: gh pr comment "${PR_NUMBER}" --repo "${REPOSITORY}" --body-file "${RUNNER_TEMP}/zen-edit-report.md"
+          MARKER: ${{ steps.target.outputs.marker }}
+          OUTCOME: ${{ steps.apply.outputs.outcome }}
+        run: |
+          if [ "$OUTCOME" = refused ]; then
+            printf '\n%s\n' "$MARKER" >> "${RUNNER_TEMP}/zen-edit-report.md"
+          fi
+          gh pr comment "${PR_NUMBER}" --repo "${REPOSITORY}" --body-file "${RUNNER_TEMP}/zen-edit-report.md"
 
       # A refusal is the author's to fix, and a red run is where they will look.
       - name: Fail the run when the edits were refused
