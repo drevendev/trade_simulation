@@ -7,6 +7,8 @@ import { chromium, type Browser } from "playwright";
 
 const basePath = "/trade_simulation/";
 const files = new Map([
+  ["recorded-runs.css", readFileSync(new URL("../../docs/recorded-runs.css", import.meta.url), "utf8")],
+  ["river-port.svg", readFileSync(new URL("../../docs/river-port.svg", import.meta.url), "utf8")],
   ["index.html", readFileSync(fileURLToPath(new URL("../../docs/index.html", import.meta.url)), "utf8")],
   ["m5.html", readFileSync(fileURLToPath(new URL("../../docs/m5.html", import.meta.url)), "utf8")],
   ["m5-preview.json", readFileSync(fileURLToPath(new URL("../../docs/m5-preview.json", import.meta.url)), "utf8")],
@@ -35,8 +37,9 @@ beforeAll(async () => {
       return;
     }
     reply.writeHead(200, {
-      "Content-Type": relative.endsWith(".json")
-        ? "application/json; charset=utf-8"
+      "Content-Type": relative.endsWith(".css") ? "text/css"
+        : relative.endsWith(".svg") ? "image/svg+xml"
+        : relative.endsWith(".json") ? "application/json; charset=utf-8"
         : "text/html; charset=utf-8",
     });
     reply.end(content);
@@ -83,11 +86,24 @@ describe("M5 GitHub Pages repository base path (#677)", () => {
 
         expect(requestedPaths).toEqual(expect.arrayContaining([
           basePath + "m5.html",
+          basePath + "recorded-runs.css",
           basePath + "m5-preview.json",
           basePath + "m5-arrival.json",
         ]));
         expect(requestedPaths).not.toContain("/m5-preview.json");
         expect(requestedPaths).not.toContain("/m5-arrival.json");
+        if (width === 1280) expect(requestedPaths).toContain(basePath + "river-port.svg");
+
+        const nav = page.getByRole("navigation", { name: "Trade receipts" });
+        for (const [name, id] of [
+          ["Delivery", "arrival-title"], ["FX reserves", "fx-title"], ["Dispatch", "route-title"],
+        ] as const) {
+          await nav.getByRole("link", { name }).press("Enter");
+          expect(new URL(page.url()).hash).toBe("#" + id);
+          const heading = await page.locator("#" + id).boundingBox();
+          expect(heading!.y).toBeGreaterThanOrEqual(-1);
+          expect(heading!.y + heading!.height).toBeLessThanOrEqual(900);
+        }
 
         // Deep-link and navigation must both stay inside the Pages project path.
         await page.getByRole("navigation", { name: "Milestone navigation" })
