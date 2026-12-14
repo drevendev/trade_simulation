@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,10 @@ describe("M4 first-run quickstart (#963)", () => {
     expect(first).toContain(`Gross wages paid: ${totals.grossWagesPaid} ${region.currencyCode}`);
     expect(first).toContain(`Household purchases: ${totals.householdPurchaseQuantity} mixed goods units`);
     expect(first).toContain(`Capital formed: ${totals.capitalBuilt} ${region.capitalUnitLabel}`);
+    const readme = readFileSync(join(root, "README.md"), "utf8").replace(/\r\n/g, "\n");
+    const excerpt = first.split("Cumulative totals across all executed ticks:\n")[1]!
+      .split("\n").slice(0, 4).join("\n");
+    expect(readme).toContain(excerpt);
     expect(totals.outputProduced).toBeGreaterThan(0);
     expect(totals.grossWagesPaid).toBeGreaterThan(0);
     expect(totals.householdPurchaseQuantity).toBeGreaterThan(0);
