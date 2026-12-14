@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 210" fill="none">
+  <title>Grain silos, a riverside mill and a cargo boat</title>
+  <style>
+    svg { --paper:#f8f6ec; --ink:#153f3d; --hill:#b8cdbb; --gold:#efa74b; --mid:#50817a }
+    @media (prefers-color-scheme:dark) {
+      svg { --paper:#112826; --ink:#cce5d6; --hill:#325451; --gold:#f3ad60; --mid:#79aba0 }
+    }
+    .line { stroke:var(--ink); stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round }
+    .ink { fill:var(--ink) }
+    .paper { fill:var(--paper) }
+    .sun { fill:var(--gold) }
+  </style>
+  <defs>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1-1M0 5L5 0M4 6L6 4" stroke="var(--ink)" stroke-width=".9"/>
+    </pattern>
+    <pattern id="panes" width="12" height="14" patternUnits="userSpaceOnUse">
+      <path d="M1 0h6v9H1z" class="ink"/>
+    </pattern>
+    <g id="silo" class="line">
+      <path d="M0 136V78L17 66l17 12v58z" class="paper"/>
+      <path d="M16 79h18v57H16z" fill="url(#hatch)" stroke="none"/>
+      <path d="M0 79h34M3 83v48M30 80v55M17 66v-5M8 73l20 1"/>
+    </g>
+    <g id="mill" class="line">
+      <path d="M0 138v-39l40-21v60z" class="paper"/>
+      <path d="M5 101h31v35H5z" fill="url(#panes)" stroke="none"/>
+      <path d="M-3 100l44-23M4 100h36" stroke-width="3"/>
+    </g>
+    <g id="tree" class="ink">
+      <path d="M0 0l-1-10q-11-2 1-36Q12-12 2-10L1 0z"/>
+    </g>
+    <g id="crate" class="line">
+      <path d="M0 0v-15h20V0z" class="sun"/>
+      <path d="M2-2l16-11M2-13L18-2"/>
+    </g>
+  </defs>
+  <circle class="sun" cx="334" cy="85" r="68"/>
+  <path d="M2 142q66-47 100-42l53-21 73 38 61-16 60 17 89-58 47 26 54-7v64z" fill="var(--hill)"/>
+  <path d="M308 129l130-69-30 30 25-11-41 33 60-20 87-13v61z" fill="url(#hatch)" opacity=".55"/>
+  <path d="M21 115l74-32 19 3 26-11 110 46M314 126l124-66 47 26 54-7M21 143h515" class="line"/>
+  <g stroke="var(--mid)" stroke-linecap="round">
+    <path d="M88 46h95m-72-6h36m63-12h63m109 11h65m-40-5h64m-52 10h100M25 92h23m235-21h52m-30 5h60"/>
+    <path d="M12 149h147m16 0h91m12 0h67m90 0h92M40 156h186m-135 7h94m214 6h120m-56-9h42M52 173h57m23 0h53m28 6h57m98 5h103m-79 7h23"/>
+  </g>
+  <path class="line" d="M231 49q6-2 10 4 2-7 11-8m-38 16q5-1 8 3 2-6 7-6m26-21q4 0 7 3 1-5 7-5"/>
+  <use href="#tree" x="48" y="139"/><use href="#tree" x="61" y="144"/>
+  <use href="#tree" x="493" y="139"/><use href="#tree" x="506" y="144"/>
+  <g class="line">
+    <path d="M181 117l5-100h12l4 100m5 1 4-68h10l4 68" class="paper"/>
+    <path d="M192 17h6l4 99h-10zm24 33h5l4 66h-9z" class="ink"/>
+    <path d="M184 17h16m-16 8h16m9 25h14m-44 97h70" stroke-width="4"/>
+    <path d="M64 140v-34l38-19 31 16v37z" class="paper"/>
+    <path d="M64 106h37l18-9-17-10zM72 118h21v22H72z" class="ink"/>
+    <path d="M100 78V56h72v22M108 60h56M110 63v12m51-12v12"/>
+  </g>
+  <use href="#silo" x="139"/><use href="#silo" x="105"/>
+  <use href="#mill" x="165"/><use href="#mill" x="205"/><use href="#mill" x="245"/>
+  <path d="M22 137h280v6H22zM285 80l11 12v50h-11z" class="ink"/>
+  <g class="line">
+    <path d="M385 142l21-57h12l25 57m-44 0 13-38 16 38m-27-45h23M388 134h52M399 78l-87-46 98 32 49 9-2 10z" class="paper"/>
+    <path d="M401 64l13-41 7 43M312 32l102-9 45 50M312 32v59m-4-1q4 9 8 0m-75 62h-44m192-18 29-34m21 34-32-34"/>
+    <path d="M394 65h27v21h-27zM437 70h21v13h-21z" class="ink"/>
+    <path d="M398 68h10v8h-10z" class="sun"/>
+    <path d="M392 142h110m-53-4v-23h30v23m-30-13h30m-15-10v22" stroke-width="3"/>
+  </g>
+  <g class="line">
+    <path d="M226 156v-32h10v32m-16-33h20M244 155v-44m-4 5h19l-15-5" class="ink"/>
+    <path d="M215 158v-14h28v-15h38v29z" class="paper"/>
+    <path d="M238 129h46m-37 7h6m4 0h6m4 0h6m-50 13h8m7 0h39" stroke-width="4"/>
+    <use href="#crate" x="289" y="155"/><use href="#crate" x="310" y="155"/>
+    <use href="#crate" x="331" y="155"/><use href="#crate" x="310" y="139"/>
+    <path d="M199 154h149l16-7h29l-23 26H218z" class="ink"/>
+    <path d="M210 160h143l16-7h13" stroke="var(--paper)"/>
+    <path d="M163 176h241m-161 6h83m8 0h19m-145 5h76m16 0h42m-88 6h67m-38 5h21"/>
+  </g>
+  <path d="M10 158q82 3 154 49H10zm354 49q87-35 174-31v31z" fill="url(#hatch)"/>
+  <path d="M10 159q82 3 154 48M10 175l103 32m-103-20 63 20m291 0q87-35 174-31m-99 31 99-21m-47 21 47-9" class="line" stroke-width="3"/>
+</svg>
