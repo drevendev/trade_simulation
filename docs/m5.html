@@ -5,43 +5,45 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>M5 · Trade and FX | Economic Simulation</title>
 <style>
-  :root { color-scheme:light dark; --bg:#f7f6f2; --surface:#fff; --ink:#171b1d; --muted:#565f65; --border:#d9dfe0; --accent:#275e73; --good:#246b4a; --warn:#9c5423; }
-  @media (prefers-color-scheme:dark) { :root { --bg:#101a1e; --surface:#1b282e; --ink:#ebf1f2; --muted:#b7c6cc; --border:#45535a; --accent:#93d4e6; --good:#a0dbb1; --warn:#ffc080; } }
   * { box-sizing:border-box; }
-  body { margin:0; padding:clamp(1rem,3vw,2rem) 1rem 4rem; font:16px/1.55 system-ui,sans-serif; background:var(--bg); color:var(--ink); }
-  main { max-width:1050px; margin:auto; }
-  a { color:var(--accent); }
-  a:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
-  h1 { font-size:clamp(1.75rem,4vw,2.6rem); letter-spacing:-.03em; margin:.5rem 0; }
-  h2 { font-size:1.35rem; margin:2rem 0 .6rem; }
-  h3 { font-size:1.05rem; margin:0 0 .5rem; }
+  body { margin:0; background:var(--bg); color:var(--ink); }
+  main { margin:auto; }
+  nav { margin-bottom:.75rem; }
+  a { color:var(--accent); text-underline-offset:.2em; }
+  main > section { margin-top:2rem; }
+  h3 { font-size:1.1rem; margin:0 0 .25rem; }
+  article > h3:first-child { font: bold 1.4rem/1.3 var(--display); }
   p { color:var(--muted); margin:.4rem 0 .9rem; }
-  .eyebrow { font-size:.75rem; letter-spacing:.14em; font-weight:750; color:var(--accent); }
-  .panel { border:1px solid var(--border); background:var(--surface); padding:1rem 1.2rem; border-radius:12px; margin:.8rem 0; min-width:0; }
-  .muted { color:var(--muted); }
-  .note { border-left:4px solid var(--accent); padding:.4rem 1rem; background:var(--surface); margin:1.2rem 0; }
-  .problem { border-left-color:var(--warn); }
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:.55rem; margin:1rem 0; }
-  .stat { padding:.7rem .85rem; border:1px solid var(--border); border-radius:8px; min-width:0; }
-  .stat span { display:block; font-size:.8rem; color:var(--muted); }
-  .stat strong { display:block; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .panel { border:1px solid var(--line); background:var(--panel); min-width:0; }
+  .muted { color:var(--muted); font: .9rem/1.5 var(--mono); }
+  .muted, .muted + div:has(.badge) { display:inline-block; margin-right:1rem; }
+  .note { border-left:4px solid var(--accent); padding:.8rem 1rem; background:var(--wash); margin:1.2rem 0 0; }
+  .note p:last-child { margin-bottom:0; }
+  .problem { border-left-color:var(--warn); color:var(--warn); }
+  .panel .stats { margin:1rem 0; }
+  .stat strong { font-size:1.12rem; margin-top:.25rem; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr)); gap:.8rem; }
-  ul { padding-left:1.25rem; }
-  li { margin:.4rem 0; overflow-wrap:anywhere; }
-  .label { font-weight:700; overflow-wrap:anywhere; }
-  .badge { display:inline-block; padding:.05rem .5rem; font-size:.77rem; border-radius:99px; border:1px solid var(--border); color:var(--muted); }
+  ul { padding:0; list-style:none; }
+  li { margin:.5rem 0; padding:.75rem 0; border-block:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  li span { display:block; }
+  li small { display:block; margin-top:.4rem; font: .9rem/1.5 var(--mono); color:var(--muted); }
   .warning { color:var(--warn); font-weight:650; }
-  code { font-family:ui-monospace,monospace; overflow-wrap:anywhere; }
-  footer { margin-top:2.5rem; border-top:1px solid var(--border); padding-top:1rem; color:var(--muted); font-size:.85rem; }
+  footer { margin-top:2.5rem; border-top:1px solid var(--line); padding-top:1rem; color:var(--muted); font-size:.9rem; }
 </style>
+<link rel="stylesheet" href="./recorded-runs.css">
 </head>
-<body>
+<body class="trade">
 <main>
   <nav aria-label="Milestone navigation"><a href="./index.html">← Earlier milestone dashboard</a></nav>
-  <header>
+  <header class="trade-header">
     <div class="eyebrow">M5 · MILESTONE PREVIEW</div>
     <h1>Trade routes and currency liquidity</h1>
-    <p>Read-only evidence from a completed canonical simulation tick. No simulated trade is initiated by this page; amounts in different currencies are never added together.</p>
+    <p>Read-only evidence from a completed canonical simulation tick. Follow a paid shipment from dispatch to delivery. Each amount stays in its own currency.</p>
+    <nav aria-label="Trade receipts">
+      <a href="#route-title">Dispatch</a> ·
+      <a href="#arrival-title">Delivery</a> ·
+      <a href="#fx-title">FX reserves</a>
+    </nav>
   </header>
   <div id="status" class="note" role="status" aria-live="polite">Loading source-backed M5 evidence…</div>
   <section aria-labelledby="route-title"><h2 id="route-title">Directed routes</h2><div id="routes" class="grid"></div></section>
@@ -209,15 +211,17 @@
     }
     const list = node("ul", undefined, parent);
     for (const item of cargo) {
-      node("li", item.good + ": " + number(item.quantity) + " " + item.unit +
-        "; arrival tick " + item.arrivalTick + "; buyer paid " +
-        number(item.buyerGoodsPaymentAmount) + " " + item.buyerCurrency +
-        " for goods; transport " + number(item.transportFeeAmount) + " " + item.buyerCurrency +
-        ", tariff " + number(item.tariffAmount) + " " + item.buyerCurrency +
-        ", consumption tax " + number(item.consumptionTaxAmount) + " " + item.buyerCurrency +
-        "; invoice currency " + item.invoiceCurrency +
-        (item.fxSettlementId === null ? "; no FX conversion" :
-          "; FX settlement " + item.fxSettlementId), list);
+      const row = node("li", undefined, list);
+      const amount = value => number(value) + " " + item.buyerCurrency;
+      node("strong", item.good + " · " + number(item.quantity) + " " + item.unit +
+        " · arrival tick " + item.arrivalTick, row);
+      node("span", "Goods · buyer paid " + amount(item.buyerGoodsPaymentAmount) +
+        " · invoice currency " + item.invoiceCurrency, row);
+      node("span", "Charges · transport " + amount(item.transportFeeAmount) +
+        " · tariff " + amount(item.tariffAmount) +
+        " · consumption tax " + amount(item.consumptionTaxAmount), row);
+      node("small", item.fxSettlementId === null ? "no FX conversion" :
+        "FX settlement " + item.fxSettlementId, row);
     }
   }
   function explainRoute(parent, route, tick) {
@@ -270,7 +274,7 @@
       stat(metrics, "Paid departure weight", number(route.dispatchedWeightUnits) + " weight-units");
       stat(metrics, "Capacity used", route.capacityWeightUnits === 0 ? "No capacity" :
         (100 * route.dispatchedWeightUnits / route.capacityWeightUnits).toFixed(1) + "%");
-      stat(metrics, "Cargo in transit after tick", number(route.inTransitCount) + " shipments");
+      stat(metrics, "Shipments in transit after tick", number(route.inTransitCount));
       if (route.status === "NO_PHYSICAL_CAPACITY") {
         node("p", "Physical capacity is zero; this route cannot dispatch goods in this tick.",
           card, "warning");
@@ -388,8 +392,8 @@
       node("p", "Delivery confirmed in tick " + arrival.tick +
         " from the next executed simulation tick; payment, transport and taxes " +
         "were settled at the earlier dispatch. Cargo is no longer merely in transit.", card);
-      stat(node("div", undefined, card, "stats"), "Remaining in transit after tick " +
-        arrival.tick, number(route.inTransitCount) + " shipments");
+      stat(node("div", undefined, card, "stats"), "Shipments in transit after tick " +
+        arrival.tick, number(route.inTransitCount));
     }
   }
   function showArrivalError(error) {
