@@ -36,6 +36,11 @@
     if (preview.totals === null || typeof preview.totals !== "object") return "whole-run totals are missing";
     for (const key of ["outputProduced", "grossWagesPaid", "capitalBuilt", "householdPurchaseQuantity"]) {
       if (!finiteNonNegative(preview.totals[key])) return `totals.${key} is not a finite non-negative number`;
+      // Zero executed ticks cannot accumulate any realized flow. Unlike a
+      // positive-length sample sum, this exact zero needs no rounding margin.
+      if (preview.scenario.ticksExecuted === 0 && preview.totals[key] !== 0) {
+        return `totals.${key} must be zero when no ticks were executed`;
+      }
     }
     for (const [index, sample] of preview.samples.entries()) {
       if (sample === null || typeof sample !== "object") return `sample ${index} is not an object`;
