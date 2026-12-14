@@ -76,6 +76,23 @@ describe("exact journal leg multiset", () => {
     expect(() => assertExactJournalLegMultiset([one], [leg(one.endpointKey, 1)])).not.toThrow();
   });
 
+  it("validates each causal bound independently of leg equality", () => {
+    const invalid: Partial<ExactJournalLegIdentity>[] = [
+      { tick: 1.5 }, { tick: NaN }, { tick: Infinity }, { tick: 2 ** 53 },
+      { tick: -1 }, { phase: -1 }, { phase: 16 }, { phase: 1.5 },
+    ];
+    for (const change of invalid) {
+      const bad = { ...debit, ...change };
+      expect(() => assertExactJournalLegMultiset([bad], [bad])).toThrow(/Invalid exact journal leg causality/);
+      expect(() => assertExactJournalLegMultiset([debit], [bad])).toThrow(/Invalid exact journal leg causality/);
+      expect(() => assertExactJournalLegMultiset([bad], [debit])).toThrow(/Invalid exact journal leg causality/);
+    }
+    for (const causal of [{ tick: 0, phase: 0 }, { tick: Number.MAX_SAFE_INTEGER, phase: 15 }]) {
+      const valid = { ...debit, ...causal };
+      expect(() => assertExactJournalLegMultiset([valid], [{ ...valid }])).not.toThrow();
+    }
+  });
+
   it("fails closed on malformed identity or dyad on either side", () => {
     const invalid: ExactJournalLegIdentity[] = [
       { ...debit, endpointKey: " " }, { ...debit, transactionId: "" },
