@@ -22,7 +22,7 @@ name: Head evidence
 # (scripts/tests/test_head_evidence.py holds this file to that).
 on:
   workflow_run:
-    workflows: [CI, Mergeability]
+    workflows: [CI]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -40,7 +40,7 @@ permissions:
   checks: read
   statuses: read
 
-# One queue per head: the two workflows complete within a minute of each other, and
+# One queue per head: a recovery dispatch can race CI completion, and
 # the second run must see the comment the first one posted.
 concurrency:
   group: head-evidence-${{ github.event.workflow_run.head_sha || inputs.sha }}
@@ -51,12 +51,11 @@ jobs:
   # scripts/tests/test_check_names_are_unambiguous.py).
   post-head-evidence:
     name: post-head-evidence
-    # Pull request activity only. A push to `master` completes the same two workflows
+    # Pull request activity only. A push to `master` completes CI
     # and has no pull request head to report on.
     if: >-
-      github.event_name == 'workflow_dispatch'
-      || github.event.workflow_run.event == 'pull_request'
-      || github.event.workflow_run.event == 'pull_request_target'
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
