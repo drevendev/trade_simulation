@@ -367,6 +367,21 @@ def deliver(record, *, ledger_repo, out_dir, token) -> str:
     return f"wrote {ledger_repo}/{path}"
 
 
+def resolve_activation(active):
+    """Derive the adoption instant from master's first-parent history until recorded."""
+    if not active or active.get("id") != "scheme/9" or active.get("in_force_from"):
+        return
+    if os.environ.get("GITHUB_REF") != "refs/heads/master":
+        return
+    when = subprocess.check_output([
+        "git", "log", "--first-parent", "-1", "--format=%cI",
+        "-S", '"active": "scheme/9"', "--", "docs/zendev/schemes.json",
+    ], text=True).strip()
+    if not parse_time(when):
+        raise ValueError("cannot determine scheme/9 activation on master")
+    active["in_force_from"] = when
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", required=True, help="owner/name")
@@ -387,6 +402,7 @@ def main(argv=None) -> int:
     except (OSError, ValueError):
         pass
     active = schemes.active(document) if document else None
+    resolve_activation(active)
     ledger_repo = args.ledger_repo or f"{args.repo.split('/')[0]}/zen-telemetry"
     token = os.environ.get("TELEMETRY_TOKEN", "")
 
