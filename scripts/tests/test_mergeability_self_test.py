@@ -113,7 +113,7 @@ class SelfTestHoldsTests(unittest.TestCase):
         body = text()
         self.assertIsNotNone(self_test(body))
         self.assertEqual(
-            scripts_run(body), ["mergeability", "resolve_ledger_conflicts", "update_branches"]
+            scripts_run(body), ["mergeability", "pr_target", "resolve_ledger_conflicts", "update_branches"]
         )
         self.assertGreaterEqual(len(modules_named(self_test(body))), 4)
 

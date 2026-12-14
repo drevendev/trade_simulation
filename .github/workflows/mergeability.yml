@@ -1,158 +1,65 @@
 name: Mergeability
 
-# A pull request stops merging when its base moves, and GitHub does not re-run that
-# pull request's checks when `master` advances. So this also runs on pushes to
-# `master`, fanning out over every open pull request.
-#
-# Every run of this workflow executes the definition and the scripts of `master`,
-# never those of the branch being judged. That is what `pull_request_target` is for:
-# it fires on the same activity as `pull_request` — a pull request opened, reopened,
-# pushed to, or marked ready — but runs in the context of the base, so the copy of
-# `scripts/mergeability.py` that writes the required status is always the reviewed
-# one, and the revision under judgement cannot change what judges it (#495). The
-# default checkout of such a run is the base branch, and nothing here checks out or
-# executes the pull request's own code — the one rule that makes the trigger safe to
-# hold `statuses: write`, and since #769 a MACHINE credential confined to the event's
-# own pull request. `scripts/tests/test_mergeability_trust.py` refuses the edits that
-# would undo any of this.
-#
-# A property that cost a review run to discover: a conflicting pull request gets no
-# `pull_request` run at all. GitHub runs those against `refs/pull/N/merge`, and for a
-# conflicting pull request that ref cannot be built. `pull_request_target` needs no
-# merge ref and fires even then, so a branch force-pushed into a conflicting state is
-# still marked red on its own head, and that single status is what returns the pull
-# request to the author's queue. The unfiltered `push` trigger that used to provide
-# this is gone: it ran the pushed branch's unreviewed copy of the script over every
-# open pull request, which is the trust inversion #495 reports.
+# Only the trusted master workflow writes statuses. A CI run identifies one PR.
+# Conflicts can prevent CI entirely, so the queue also dispatches master sweeps.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [in_progress]
   push:
     branches: [master]
   workflow_dispatch:
 
-# `statuses: write` is the whole grant `github.token` needs: this workflow writes one
-# commit status and reads pull request metadata. The repair steps — the update of the
-# event's own pull request (#769) and the two at the end — act as the MACHINE app
-# instead, whose own installation permits the push; a workflow token with
-# `contents: write` would push without starting any workflow, which is the one thing a
-# repaired branch must do.
 permissions:
   contents: read
   pull-requests: read
   statuses: write
 
-# One group per pull request and one for `master`. A `pull_request_target` run's
-# `github.ref` is the base branch, so keying on the ref alone would put every pull
-# request's run and every push to `master` into a single queue, where GitHub keeps one
-# pending run and cancels the rest — a pull request could then lose the run that was
-# going to write its status. The number keeps them apart; `master` keeps its own key.
 concurrency:
-  group: mergeability-${{ github.event.pull_request.number || github.ref }}
+  group: mergeability-${{ github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: false
 
 jobs:
-  # Named apart from the commit status this job writes, deliberately.
-  #
-  # Both used to be called `mergeability`, so both appeared in the checks rollup under
-  # one name and no reader could tell which of them branch protection was satisfied by.
-  # On #126 the job showed `pass` beside the status showing `pending` — the same word
-  # reporting two different things about the same revision.
-  #
-  # `mergeability` is now exactly one thing: the commit status, and the required check.
-  # This job is the machinery that writes it, and its own success says only that the
-  # machinery ran.
   write-mergeability-status:
     name: write-mergeability-status
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      # The base branch on every event, which is the default and is load-bearing: a
-      # `ref:` pointing at the pull request's head here would hand the judged revision
-      # the token that writes the verdict. Full history: the ledger resolver below
-      # merges `master` into a branch, and a shallow clone has no merge base to do it
-      # from.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      # The classifier, the two repair scripts this workflow runs, and the trust
-      # boundary that keeps them master's — named, not discovered. Discovering the
-      # whole suite here once ran a regression over the live ledger: when master carried
-      # a merged row with no commit past the backfill's grace window, this step failed
-      # on every pull request, the status below was never written, and the one pull
-      # request able to repair master could not merge for want of it (#678). A claim
-      # about master's state belongs in policy-guard, on the merge ref, where the repair
-      # passes and everything else is honestly red. scripts/tests/test_mergeability_self_test
-      # refuses `discover` here and keeps the list in step with the scripts this
-      # workflow executes.
       - name: Prove the classifier fires
         working-directory: scripts/tests
         run: >-
           python -m unittest -v
-          test_mergeability test_mergeability_trust
+          test_mergeability test_mergeability_trust test_pr_target
           test_update_branches test_resolve_ledger_conflicts
 
-      # One pull request, the one the event is about. This step never fans out: the
-      # event that carries a pull request's number has authority over that head only.
-      - name: Status for this pull request
-        if: github.event_name == 'pull_request_target'
+      - name: Validate the current CI head
+        id: target
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python scripts/pr_target.py
+
+      - name: Status for this pull request
+        if: github.event_name == 'workflow_run' && steps.target.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.target.outputs.number }}
         run: python scripts/mergeability.py --repo "${{ github.repository }}" --pull "${PR_NUMBER}"
 
-      # A branch can be born behind as well as fall behind: started from an older base,
-      # or `master` moved between its author's fetch and its push. The sweep below runs
-      # only when `master` moves, so such a pull request carried a red required check
-      # until the next push to `master` — fifteen hours on #767, whose handoff was
-      # already written, while `master` stood still (#769). These two steps give the
-      # event's pull request the base merge the sweep would give it, in the run that
-      # measured it behind.
-      #
-      # Not a second copy of the sweep's rules: the same script, confined by `--pull` to
-      # the event's own number, so `should_update` decides and `MAINTAINED_PREFIXES`
-      # bounds the classes. A `claude/**` draft, `policy/**`, the machine classes
-      # (`spec-mirror`, `ledger-provenance`), a conflict (`dirty`), and a branch that
-      # already contains its base are left exactly as the sweep leaves them. So is a
-      # fork: the script refuses a head that does not live in this repository
-      # (`test_a_fork_head_is_not_ours_to_move`), and the token is minted for this
-      # repository alone. That refusal stays in the script, because an `if:` here would
-      # have to name the judged head's fields, which the trust boundary refuses anywhere
-      # in this file.
-      #
-      # Safe on `pull_request_target` for the reason the status step above is (#495),
-      # now with a credential that can push: the definition and the scripts are the base
-      # branch's, `master`'s; the checkout names no `ref:`, so its working tree is the
-      # base's tip; and nothing from the pull request is checked out or executed. The
-      # script reads the pull request through the API and asks the forge to merge
-      # server-side, so the judged revision never runs here. The number reaches the shell
-      # through the environment, and `--pull` makes it the only pull request this step
-      # can touch. Fanning out stays the sweep's, on `master` alone.
-      #
-      # It settles in one round. The MACHINE's push is a `synchronize` for this pull
-      # request, and that run measures a head that contains its base: `should_update`
-      # answers "already contains the tip of its base". Another merge follows only if
-      # `master` moved again in between, which is what a merge is for.
-      #
-      # Concurrency: this pull request's own group, with `cancel-in-progress: false`, so
-      # a running update is never cancelled. A newer event for it waits, and a run
-      # superseded while waiting loses nothing, since every run reads the pull request as
-      # it stands. The update is one request the forge performs whole, pinned to the head
-      # it read (`expected_head_sha`), so a stopped job leaves no half-merged branch. The
-      # sweep runs in `master`'s group and can reach the same branch in the same minute;
-      # that is the race it already has with an author's push, and the pin refuses
-      # whichever request arrives after the head has moved.
-      #
-      # The MACHINE identity, for the reason the sweep gives below: a push made with
-      # `github.token` starts no workflows, and the merged head would sit unmeasured. A
-      # failed mint warns and leaves the branch to its author, as there.
       - name: Act as the MACHINE identity for this pull request
         id: pull_identity
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'workflow_run' && steps.target.outputs.number != ''
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
@@ -162,51 +69,28 @@ jobs:
           repositories: ${{ github.event.repository.name }}
 
       - name: Update this pull request if it is merely behind
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'workflow_run' && steps.target.outputs.number != ''
         env:
           GH_TOKEN: ${{ steps.pull_identity.outputs.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.target.outputs.number }}
+          EXPECTED_SHA: ${{ steps.target.outputs.sha }}
           REPOSITORY: ${{ github.repository }}
         run: |
           if [ -z "${GH_TOKEN}" ]; then
             echo "::warning::no MACHINE identity token; #${PR_NUMBER}, if behind, stays with its author"
             exit 0
           fi
-          python scripts/update_branches.py --repo "${REPOSITORY}" --pull "${PR_NUMBER}"
+          python scripts/update_branches.py --repo "${REPOSITORY}" --pull "${PR_NUMBER}" --expected-sha "$EXPECTED_SHA"
 
-      # From `master` only, like the three steps below it. A `push` cannot arrive from
-      # anywhere else now, but a `workflow_dispatch` can be started on any ref, and
-      # from any other ref this definition and its scripts would be that ref's,
-      # unreviewed, holding the credential that writes the required status on every
-      # open pull request. `pull_request_target` is excluded by name because its
-      # `github.ref` *is* `master`: the ref guard alone would let a pull request event
-      # fan out.
       - name: Status for every open pull request, because the base moved
-        if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/master'
+        if: github.event_name != 'workflow_run' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/mergeability.py --repo "${{ github.repository }}" --all-open
+        run: python scripts/mergeability.py --repo "${{ github.repository }}" --all-open --attempts 2 --recheck-attempts 2 --snapshot "$RUNNER_TEMP/heads.json"
 
-      # `behind` is a red required check (#127), and its repair is a merge of the base
-      # into the branch — a computation. Until now that computation cost a model run:
-      # the AUTHOR's ladder picks up its own failing check and does the merge by hand.
-      # The forge does it here instead, for the loop's own branches only; a conflict
-      # (`dirty`) is still the author's.
-      #
-      # From `master` only. On a `workflow_dispatch` from any other ref this workflow's
-      # definition and its scripts come from that ref, unreviewed, and this step
-      # carries a credential that can push. `master` is the reviewed definition — and
-      # `master` moving is exactly when branches fall behind.
-      #
-      # The MACHINE identity's token, not `github.token`: a push made with the workflow
-      # token starts no workflows, so the updated branch would sit with the stale checks
-      # it had before, measured on a revision that no longer exists. Minted for this
-      # repository alone and revoked with the job (docs/adr/0006-github-apps-as-loop-
-      # identities.md). A failed mint leaves the branch to the author and warns; it does
-      # not paint master red.
       - name: Act as the MACHINE identity
         id: identity
-        if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/master'
+        if: github.event_name != 'workflow_run' && github.ref == 'refs/heads/master'
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
@@ -216,7 +100,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
 
       - name: Update loop branches that are merely behind
-        if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/master'
+        if: github.event_name != 'workflow_run' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ steps.identity.outputs.token }}
         run: |
@@ -226,13 +110,8 @@ jobs:
           fi
           python scripts/update_branches.py --repo "${{ github.repository }}" --all-open
 
-      # `dirty` is a conflict, and a conflict is the author's — except in the two files
-      # the forge generates for every pull request, where it is the forge's own doing.
-      # See scripts/resolve_ledger_conflicts.py; it refuses everything else, and every
-      # refusal aborts its merge. Same guards as the sweep above: `master` only, the
-      # reviewed definition, the MACHINE identity's token so the push is measured.
       - name: Resolve conflicts the forge itself created in the ledger
-        if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/master'
+        if: github.event_name != 'workflow_run' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ steps.identity.outputs.token }}
         run: |
@@ -240,6 +119,14 @@ jobs:
             echo "::warning::no MACHINE identity token; ledger conflicts stay with the author"
             exit 0
           fi
+          # Keep candidate data outside the master checkout used by the final pass.
+          git worktree add --detach "$RUNNER_TEMP/resolve" HEAD
           git config user.name "zendev-machine[bot]"
           git config user.email "zendev-machine[bot]@users.noreply.github.com"
-          python scripts/resolve_ledger_conflicts.py --repo "${{ github.repository }}" --all-open
+          python scripts/resolve_ledger_conflicts.py --repo "${{ github.repository }}" --all-open --root "$RUNNER_TEMP/resolve"
+
+      - name: Measure replacement heads even when no new CI event arrives
+        if: github.event_name != 'workflow_run' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/mergeability.py --repo "${{ github.repository }}" --all-open --changed-since "$RUNNER_TEMP/heads.json"
