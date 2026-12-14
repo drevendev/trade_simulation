@@ -11,6 +11,7 @@ import { createDefaultSimulationConfig, type SimulationConfig } from "../config/
 import type { CurrencyId, GoodId, RegionId } from "../domain/id";
 import { isFiniteCanonicalNumber } from "../domain/numeric";
 import { stableOrderBy } from "../domain/ordering";
+import { exactBinary64QuantityScaled as scaled } from "./marketClearing.exactBinary64Quantity";
 import {
   createMarketIntentId,
   validateMarketIntent,
@@ -188,13 +189,16 @@ export function planPlannedStartupInvestmentPhase2(args: {
 
   const investmentBudget = Math.min(investableCash, totalRequiredCost);
   const intents: MarketIntent[] = [];
-  let allocatedSpend = 0;
+  let remainingSpend = scaled(investmentBudget);
   for (const requirement of requirements) {
     const proportionalSpend = totalRequiredCost > moneyEpsilon
       ? investmentBudget * requirement.requiredCost / totalRequiredCost
       : 0;
-    const maxSpend = Math.min(proportionalSpend, Math.max(0, investmentBudget - allocatedSpend));
-    allocatedSpend += maxSpend;
+    // Floor the exact residual before issuing the next monetary authorization.
+    const shift = Math.max(0, remainingSpend.toString(2).length - 53);
+    const remainingBudget = Number(remainingSpend >> BigInt(shift)) * 2 ** (shift - 1074);
+    const maxSpend = Math.min(proportionalSpend, remainingBudget);
+    remainingSpend -= scaled(maxSpend);
     const intent: MarketIntent = {
       id: createMarketIntentId(
         `mi:${tick}:${String(unit.productionUnitId)}:INVESTMENT:${String(requirement.goodId)}`,
