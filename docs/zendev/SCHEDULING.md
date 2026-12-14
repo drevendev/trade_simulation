@@ -1,5 +1,53 @@
 # Hourly scheduling and recovery
 
+## Scheme/9 integration
+
+Successful scheduled watchdog runs wake a separate workflow on master. The
+watchdog holds no App key. Model roles remain off. The queue serializes runs and never
+checks out a candidate. No exception to the public event policy is required.
+Blocked target events can still appear in Actions. The watchdog repairs the
+missing results using the trusted master dispatches.
+
+1. Inspect open PRs targeting master. If a mergeability status is missing or
+   a pending calculation has resolved, dispatch one master sweep when idle.
+   The next pass checks the resulting heads again. A GitHub calculation still
+   returning unknown cannot authorize its PR. An actual conflict stays red.
+2. Compare closures in the last seven days with paths in the private ledger.
+   Dispatch up to three missing records per pass and wait for readback. The
+   index token is read-only. For older gaps use the existing pr-ledger dispatch
+   with the PR number. A truncated index needs operator inspection.
+3. Wait for successful push CI on the current master. Inspect the oldest
+   eligible PR first. Require an open same-repository zen/ or claude/ branch,
+   current base ancestry, a clean GitHub merge state, exactly one closing issue
+   in this repository as reported by GitHub and no unresolved review.
+   A fresh, unedited comment by the verdict owner must start with
+   `## Verdict: ACCEPT` followed by a line starting with Head and the full SHA.
+   A later refusal, finding or block stops automation. All three native jobs
+   must match the CI run for the same PR, SHA and base. The fourth status must
+   come from GitHub Actions. Only src/, docs/ outside the mirror and runbooks,
+   and root package manifests qualify. Operators review all policy changes,
+   historical-verdict exceptions and the #1348 stack separately.
+4. Only a scheduled run can mint the integrator credential. A second process
+   reloads the checks, verdict, reviews, branch and base before the SHA-pinned
+   merge. GitHub's merge API pins the head only. Avoid simultaneous operator
+   merges. The next cycle waits for the new base to pass CI and its closure to
+   reach the ledger. A failed request never triggers a fallback merge.
+
+Run `gh workflow run integration-queue.yml --ref master -f dispatch=false` for
+read-only diagnostics. With dispatch=true the queue may repair records and
+checks but a manual invocation cannot merge. Set `ZENDEV_AUTO_MERGE=false` to
+pause integration while keeping repairs active, or `ZENDEV_ENABLED=false`
+to stop the watchdog. Cancel an already running job separately. For local
+diagnostics use `python scripts/integration_queue.py --repo OWNER/REPO` with
+gh read access to both repositories.
+
+During #1349 recovery the author works on repairs, reviews and M5 evidence
+only. Reuse an existing PR when files overlap. After three successful cycles
+check the verdict, master CI, Pages, refreshed statuses and recorded closure
+for each. The operator decides when to lift the temporary feature pause.
+
+## Hourly worker dispatch
+
 ## What changed
 
 `zendev-watchdog.yml` is the only automatic cadence owner. It wakes at UTC minutes
