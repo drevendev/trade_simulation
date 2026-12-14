@@ -122,4 +122,22 @@ describe("exact endpoint delta reconciliation", () => {
     expect([...wrong]).toEqual(wrongBefore);
     expect(legs).toEqual(posted);
   });
+
+  it("rejects a negative opening or closing stock even when its signed delta reconciles exactly", () => {
+    const zero = new Map([[buyer, EXACT_ZERO]]);
+    const negative = new Map([[buyer, n(-1)]]);
+    expect(() => audit(negative, zero, [leg(buyer, 1)])).toThrow(/cannot be negative/);
+    expect(() => audit(zero, negative, [leg(buyer, -1)])).toThrow(/cannot be negative/);
+    expect(() => audit(zero, new Map([[buyer, n(1)]]), [leg(buyer, 1)])).not.toThrow();
+  });
+
+  it("rejects an oversized opening or closing stock even when its signed delta reconciles exactly", () => {
+    const max = n(Number.MAX_VALUE);
+    const valid = new Map([[buyer, max]]);
+    const oversized = new Map([[buyer, exactAdd(max, n(Number.MIN_VALUE))]]);
+    expect(() => audit(oversized, valid, [leg(buyer, -Number.MIN_VALUE)])).toThrow(/outside the finite binary64 storage range/);
+    expect(() => audit(valid, oversized, [leg(buyer, Number.MIN_VALUE)])).toThrow(/outside the finite binary64 storage range/);
+    const below = new Map([[buyer, exactSubtract(max, n(Number.MIN_VALUE))]]);
+    expect(() => audit(below, valid, [leg(buyer, Number.MIN_VALUE)])).not.toThrow();
+  });
 });
