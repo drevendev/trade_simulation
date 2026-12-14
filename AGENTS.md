@@ -27,9 +27,11 @@ tests prove coverage.
 
 ## Roles
 
-### Active integration rules for scheme/9
+### Active integration rules for scheme/10
 
-The scheme/8 author and independent verdict owner continue. The two paid
+The scheme/9 authority limits continue. Trusted master workflows recover
+missing measurements, head evidence, pending zen edits and closure records.
+Repairs never confer approval or turn an unknown result green. The two paid
 workflows stay off. The scheduled watchdog may now perform the operator's
 mechanical merge for one eligible product or evidence PR per pass. It uses
 the Acceptor App solely to integrate after SLOPSTER's decision. It cannot
