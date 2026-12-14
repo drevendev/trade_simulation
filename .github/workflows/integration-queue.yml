@@ -1,0 +1,90 @@
+name: Reconcile integration queue
+
+# The watchdog remains unprivileged. Only its schedule wakes this workflow.
+# Do not download artifacts, restore caches or execute a candidate here.
+on:
+  workflow_run:
+    workflows: ["ZenDev scheduling watchdog"]
+    branches: [master]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dispatch:
+        description: "Repair missing results (manual runs never merge)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zendev-integration-queue
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: reconcile-pr-queue
+    if: >-
+      github.ref == 'refs/heads/master' && vars.ZENDEV_ENABLED == 'true'
+      && (github.event_name == 'workflow_dispatch' ||
+          (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      statuses: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # Reconcile against actual private paths, never the recorder's exit code.
+      - name: Read closure index
+        id: ledger
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.ZENDEV_MACHINE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ZENDEV_MACHINE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: zen-telemetry
+          permission-contents: read
+      - name: Inspect queue and dispatch missing measurements on master
+        id: queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEDGER_READ_TOKEN: ${{ steps.ledger.outputs.token }}
+          REPAIR: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' || inputs.dispatch }}
+        run: |
+          if [ "$REPAIR" = "true" ]; then
+            python scripts/integration_queue.py --repair
+          else
+            python scripts/integration_queue.py
+          fi
+
+      # Mint a repository-only writer after a positive read-only decision.
+      - name: Act as integrator
+        id: integrator
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' && steps.queue.outputs.number && vars.ZENDEV_AUTO_MERGE != 'false'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.ZENDEV_ACCEPTOR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ZENDEV_ACCEPTOR_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Recheck and integrate one accepted head
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' && steps.integrator.outcome == 'success' && steps.queue.outputs.number && vars.ZENDEV_AUTO_MERGE != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRATOR_TOKEN: ${{ steps.integrator.outputs.token }}
+          NUMBER: ${{ steps.queue.outputs.number }}
+          CANDIDATE_SHA: ${{ steps.queue.outputs.sha }}
+        run: python scripts/integration_queue.py --merge "$NUMBER"
