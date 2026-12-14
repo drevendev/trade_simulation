@@ -57,7 +57,8 @@ beforeAll(async () => {
       const type = filePath.endsWith(".json") ? "application/json"
         : filePath.endsWith(".js") ? "text/javascript"
           : filePath.endsWith(".css") ? "text/css"
-            : filePath.endsWith(".csv") ? "text/csv" : "text/html";
+            : filePath.endsWith(".svg") ? "image/svg+xml"
+              : filePath.endsWith(".csv") ? "text/csv" : "text/html";
       res.writeHead(200, { "Content-Type": type });
       createReadStream(filePath).pipe(res);
     });
@@ -91,6 +92,9 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
     try {
       expect(await page.locator("#showcase-player").isVisible()).toBe(true);
       expect(await page.locator("#spotlight-tick").isEnabled()).toBe(true);
+      // The first observation should fit above the fold on a desktop.
+      const metrics = await page.locator("#spotlight-metrics").boundingBox();
+      expect(metrics!.y + metrics!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
       // The first frame must show genuine production, not the zero-output ending.
       const firstSample = artifact().samples[0]!;
       expect(firstSample.outputProduced).toBeGreaterThan(0);
