@@ -489,6 +489,88 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     }
   });
 
+  it("preserves nonempty committed journal prefix across a second dispatch", () => {
+    const f = fixture();
+    const previousPlan = "plan:87:previous-trade";
+    const originalPlan = "plan:87:trade";
+    const previous = executePreparedSameCurrencyTradePlan(f.world, {
+      ...f.input,
+      planInput: {
+        ...f.input.planInput,
+        opportunities: f.input.planInput.opportunities.map(quote => ({
+          ...quote, planId: previousPlan,
+        })),
+        actorsByTradePlanId: new Map([[previousPlan,
+          f.input.planInput.actorsByTradePlanId.get(originalPlan)!]]),
+      },
+      termsByTradePlanId: new Map([[previousPlan,
+        f.input.termsByTradePlanId.get(originalPlan)!]]),
+    });
+    const input: Phase7SameCurrencyExecutionInput = {
+      ...f.input,
+      planInput: {
+        ...f.input.planInput,
+        actorBudgets: {
+          ...f.input.planInput.actorBudgets,
+          buyerCashByActorCurrency: new Map([
+            [phase7BuyerActorCashKey(f.buyer, f.dest.settlementCurrencyId), 92],
+          ]),
+        },
+      },
+      priorTransactions: previous.transactions,
+      remainingCargoWeightByLink: previous.remainingCargoWeightByLink,
+      phase8MainIntents: previous.phase8MainIntents,
+    };
+    const world = previous.world;
+    const before = structuredClone({ world, input });
+    const prefix = input.priorTransactions;
+    const n = prefix.length;
+    expect(n).toBe(5);
+    const control = executePreparedSameCurrencyTradePlan(world, input);
+    expect(control.world.shipments?.size).toBe(2);
+    expect(control.committedLots).toHaveLength(1);
+    expect(control.transactions).toHaveLength(n + 5);
+    expect(control.committedLots[0]?.buyerDebitAmountsDest).toEqual([6, 1, 0.5, 0.5]);
+    expect(control.remainingCargoWeightByLink.get(f.link.linkId)).toBe(46);
+    expect(control.phase8MainIntents).toContainEqual({
+      ...f.buyerIntent, desiredQuantity: 1, maxSpend: 4,
+    });
+    prefix.forEach((row, i) => expect(control.transactions[i]).toBe(row));
+
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Rows = ReturnType<typeof realDispatch>["transactions"];
+    const cases: ReadonlyArray<readonly [string, (rows: Rows) => Rows]> = [
+      ["changed prior fee", rows => rows.map((row, i) =>
+        i < n && row.type === "TRANSPORT_FEE"
+          ? { ...row, amount: 2, moneyAmount: 2 } : row)],
+      ["cloned prior row", rows => rows.map((row, i) => i === 0 ? { ...row } : row)],
+      ["reordered prior rows", rows => [rows[1]!, rows[0]!, ...rows.slice(2)]],
+      ["duplicated prior row", rows => [rows[0]!, rows[0]!, ...rows.slice(2)]],
+    ];
+    for (const [label, corrupt] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((opening, request) => {
+          const actual = realDispatch(opening, request);
+          const transactions = corrupt(actual.transactions);
+          expect(transactions, label).toHaveLength(actual.transactions.length);
+          expect(transactions.slice(n), label).toEqual(actual.newTransactions);
+          actual.newTransactions.forEach((row, i) =>
+            expect(transactions[n + i], label).toBe(row));
+          return { ...actual, transactions };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(world, input), label)
+          .toThrow(/committed journal is not the exact prior prefix plus new dispatch rows/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world, input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(world, input), label).toEqual(control);
+    }
+    expect({ world, input }).toEqual(before);
+  });
+
   it("accepts omitted zero optional payments without inventing named debits", () => {
     const f = fixture();
     const input: Phase7SameCurrencyExecutionInput = {
