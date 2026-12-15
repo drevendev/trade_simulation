@@ -219,11 +219,35 @@ export function executePreparedSameCurrencyTradePlan(
         actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
       invalid("atomic dispatch did not commit matching goods, shipment and journal");
     }
-    const debitAmounts = settled.newTransactions
-      .filter((tx) => tx.bundleId === bundleId &&
-        ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
-          "CONSUMPTION_TAX"].includes(tx.type))
-      .map((tx) => tx.moneyAmount ?? NaN);
+    // Authenticate each named payment before it becomes exact MAIN budget
+    // evidence. Equal gross totals alone cannot prove who paid whom, in which
+    // currency, or that offsetting misattributed legs match the frozen dispatch.
+    const controller = input.effectiveJurisdictionByRegion.get(candidate.destinationRegionId);
+    const treasury = controller == null ? null : { type: "STATE" as const, stateId: controller };
+    const expectedDebits = [
+      { type: "TRADE_GOODS_SALE", amount: invoice, recipient: lot.seller },
+      { type: "TRANSPORT_FEE", amount: fee, recipient: link.feeReceiver },
+      { type: "IMPORT_TARIFF", amount: tariff, recipient: treasury },
+      { type: "CONSUMPTION_TAX", amount: tax, recipient: treasury },
+    ].filter(part => part.type === "TRADE_GOODS_SALE" || part.amount > 0);
+    const debitRows = settled.newTransactions.filter(tx =>
+      ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
+        "CONSUMPTION_TAX"].includes(tx.type));
+    if (debitRows.length !== expectedDebits.length ||
+        expectedDebits.some(part => {
+          const matches = debitRows.filter(row => row.type === part.type);
+          const row = matches[0];
+          return matches.length !== 1 || !row ||
+            row.bundleId !== bundleId || row.tick !== input.tick || row.phase !== 7 ||
+            row.currencyId !== candidate.destinationCurrencyId ||
+            row.moneyAmount !== part.amount || row.amount !== part.amount ||
+            !row.source || actorRefKey(row.source) !== actorRefKey(lot.buyer) ||
+            !row.destination || !part.recipient ||
+            actorRefKey(row.destination) !== actorRefKey(part.recipient);
+        })) {
+      invalid("committed named buyer debit does not match frozen payment leg");
+    }
+    const debitAmounts = debitRows.map(row => row.moneyAmount ?? NaN);
     const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
     if (debitAmounts.some((amount) => !Number.isFinite(amount) || amount < 0) ||
         !Number.isFinite(charged) || Math.abs(charged - buyerGross) > moneyEpsilon) {
