@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as sameCurrencyDispatch from "./phase7SameCurrencyDispatch";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
@@ -392,6 +393,94 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     expect(executePreparedSameCurrencyTradePlan(f.world, funded)).toEqual(result);
     expect(f.world).toEqual(openingWorld);
     expect(f.input).toEqual(openingInput);
+  });
+
+  it("refuses misattributed named payment rows even when their gross is unchanged", () => {
+    const f = fixture();
+    const before = structuredClone({ world: f.world, input: f.input });
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Rows = ReturnType<typeof realDispatch>["newTransactions"];
+    type Row = Rows[number];
+    const debitTotal = (rows: Rows) => rows.filter(tx =>
+      ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"]
+        .includes(tx.type),
+    ).reduce((sum, tx) => sum + (tx.moneyAmount ?? NaN), 0);
+    const alterFee = (rows: Rows, patch: Partial<Row>): Rows => rows.map(tx =>
+      tx.type === "TRANSPORT_FEE" ? { ...tx, ...patch } : tx);
+    const otherCurrency = [...f.world.currencies.keys()].find(id =>
+      id !== f.dest.settlementCurrencyId);
+    if (!otherCurrency) throw new Error("second currency required");
+    const control = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    expect(control.committedLots[0]?.buyerDebitAmountsDest).toEqual([6, 1, 0.5, 0.5]);
+    expect(debitTotal(control.transactions)).toBe(8);
+    const cases: ReadonlyArray<readonly [string, (rows: Rows) => Rows]> = [
+      ["swapped positive fee/tariff amounts", rows => rows.map(tx =>
+        tx.type === "TRANSPORT_FEE" ? { ...tx, amount: 0.5, moneyAmount: 0.5 } :
+        tx.type === "IMPORT_TARIFF" ? { ...tx, amount: 1, moneyAmount: 1 } : tx)],
+      ["split duplicate fee", rows => rows.flatMap(tx => tx.type === "TRANSPORT_FEE"
+        ? [{ ...tx, amount: 0.5, moneyAmount: 0.5 },
+          { ...tx, amount: 0.5, moneyAmount: 0.5 }] : [tx])],
+      ["wrong payer", rows => alterFee(rows, { source: f.seller })],
+      ["wrong beneficiary", rows => alterFee(rows, { destination: f.buyer })],
+      ["wrong currency", rows => alterFee(rows, { currencyId: otherCurrency })],
+      ["wrong phase", rows => alterFee(rows, { phase: 6 })],
+      ["wrong tick", rows => alterFee(rows, { tick: f.input.tick - 1 })],
+      ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+    ];
+    for (const [label, corrupt] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((world, request) => {
+          const actual = realDispatch(world, request);
+          const newTransactions = corrupt(actual.newTransactions);
+          expect(debitTotal(newTransactions), label).toBe(8);
+          expect(newTransactions, label).not.toEqual(actual.newTransactions);
+          return {
+            ...actual, newTransactions,
+            transactions: [...request.priorTransactions, ...newTransactions],
+          };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(f.world, f.input), label)
+          .toThrow(/committed named buyer debit does not match frozen payment leg/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world: f.world, input: f.input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(f.world, f.input), label).toEqual(control);
+    }
+    expect({ world: f.world, input: f.input }).toEqual(before);
+  });
+
+  it("accepts omitted zero optional payments without inventing named debits", () => {
+    const f = fixture();
+    const input: Phase7SameCurrencyExecutionInput = {
+      ...f.input,
+      planInput: {
+        ...f.input.planInput,
+        opportunities: f.input.planInput.opportunities.map(quote => ({
+          ...quote, landedGrossUnitCostDest: 3.25, estimatedTransportUnitCostDest: 0,
+        })),
+      },
+      termsByTradePlanId: new Map([["plan:87:trade", {
+        sellerNetUnitPrice: 3, transportFeePerUnitDest: 0,
+        tariffPerUnitDest: 0.25, consumptionTaxPerUnitDest: 0,
+      }]]),
+    };
+    const before = structuredClone({ world: f.world, input });
+    const result = executePreparedSameCurrencyTradePlan(f.world, input);
+    expect(result.committedLots[0]).toMatchObject({
+      dispatchedQuantity: 2, buyerTotalDebitDest: 6.5,
+      buyerDebitAmountsDest: [6, 0.5],
+    });
+    expect(result.transactions.map(tx => tx.type)).toEqual([
+      "TRADE_GOODS_SALE", "IMPORT_TARIFF", "SHIPMENT_DISPATCH",
+    ]);
+    expect(result.phase8MainIntents).toContainEqual({
+      ...f.buyerIntent, desiredQuantity: 3, maxSpend: 13.5,
+    });
+    expect({ world: f.world, input }).toEqual(before);
+    expect(executePreparedSameCurrencyTradePlan(f.world, input)).toEqual(result);
   });
 
   it("does not spend or consume MAIN intents when no eligible candidate is selected", () => {
