@@ -219,12 +219,14 @@ export function executePreparedSameCurrencyTradePlan(
         actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
       invalid("atomic dispatch did not commit matching goods, shipment and journal");
     }
-    const charged = settled.newTransactions
+    const debitAmounts = settled.newTransactions
       .filter((tx) => tx.bundleId === bundleId &&
         ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
           "CONSUMPTION_TAX"].includes(tx.type))
-      .reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
-    if (!Number.isFinite(charged) || Math.abs(charged - buyerGross) > moneyEpsilon) {
+      .map((tx) => tx.moneyAmount ?? NaN);
+    const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
+    if (debitAmounts.some((amount) => !Number.isFinite(amount) || amount < 0) ||
+        !Number.isFinite(charged) || Math.abs(charged - buyerGross) > moneyEpsilon) {
       invalid("committed buyer debit differs from gross settlement");
     }
     committed.push({
@@ -235,6 +237,9 @@ export function executePreparedSameCurrencyTradePlan(
       goodId: candidate.goodId,
       dispatchedQuantity: lot.quantity,
       buyerTotalDebitDest: charged,
+      // Preserve actual positive journal legs for exact MAIN authorization.
+      // The rounded gross is an observation, not the sum's exact authority.
+      buyerDebitAmountsDest: debitAmounts.filter((amount) => amount > 0),
     });
     world = settled.world;
     transactions = settled.transactions;
