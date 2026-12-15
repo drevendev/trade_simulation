@@ -452,6 +452,43 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     expect({ world: f.world, input: f.input }).toEqual(before);
   });
 
+  it("refuses a published journal inconsistent with the authenticated dispatch rows", () => {
+    const f = fixture();
+    const before = structuredClone({ world: f.world, input: f.input });
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Rows = ReturnType<typeof realDispatch>["transactions"];
+    const control = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    expect(control.transactions).toHaveLength(5);
+    expect(control.committedLots[0]?.buyerDebitAmountsDest).toEqual([6, 1, 0.5, 0.5]);
+    const cases: ReadonlyArray<readonly [string, (rows: Rows) => Rows]> = [
+      ["changed published fee", rows => rows.map(row => row.type === "TRANSPORT_FEE"
+        ? { ...row, amount: 2, moneyAmount: 2 } : row)],
+      ["missing published fee", rows => rows.filter(row => row.type !== "TRANSPORT_FEE")],
+      ["duplicate published fee", rows => rows.flatMap(row => row.type === "TRANSPORT_FEE"
+        ? [row, row] : [row])],
+      ["reordered published rows", rows => [...rows].reverse()],
+    ];
+    for (const [label, corrupt] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((world, request) => {
+          const actual = realDispatch(world, request);
+          expect(actual.newTransactions, label).toEqual(control.transactions);
+          const transactions = corrupt(actual.transactions);
+          expect(transactions, label).not.toEqual(actual.transactions);
+          return { ...actual, transactions };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(f.world, f.input), label)
+          .toThrow(/committed journal is not the exact prior prefix plus new dispatch rows/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world: f.world, input: f.input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(f.world, f.input), label).toEqual(control);
+    }
+  });
+
   it("accepts omitted zero optional payments without inventing named debits", () => {
     const f = fixture();
     const input: Phase7SameCurrencyExecutionInput = {
