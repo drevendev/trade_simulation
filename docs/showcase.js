@@ -96,8 +96,8 @@
       // allow a forged artifact's larger declared epsilon to bless bad money.
       const epsilon = Math.min(settlement.moneyEpsilon, 1e-9);
       const closeMoney = (a, b) => Number.isFinite(a) && Number.isFinite(b) &&
-        Math.abs(a - b) <= Math.max(epsilon,
-          8 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b)));
+        (p.scenario.ticksExecuted === 0 ? a === b : Math.abs(a - b) <= Math.max(epsilon,
+          8 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b))));
       if (!closeMoney(p.totals.buyerGrossCost,
             p.totals.sellerNetReceipt + p.totals.consumptionTaxCollected)) {
         return "M3 cumulative settlement mismatch";
@@ -120,7 +120,7 @@
           const total = p.totals[field];
           const roundingMargin = Math.max(1e-9,
             8 * Number.EPSILON * p.ticks.length * Math.max(1, sampled, total));
-          if (Math.abs(sampled - total) > roundingMargin) {
+          if (p.scenario.ticksExecuted === 0 ? total !== 0 : Math.abs(sampled - total) > roundingMargin) {
             return "M3 complete history total mismatch";
           }
         }
