@@ -323,6 +323,77 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     }
   });
 
+  it("preserves actual named debits for exact standalone MAIN cash authorization", () => {
+    const f = fixture();
+    const taxPerUnit = 0.2500000000000001;
+    const terms = new Map(f.input.termsByTradePlanId);
+    terms.set("plan:87:trade", {
+      ...terms.get("plan:87:trade")!,
+      consumptionTaxPerUnitDest: taxPerUnit,
+    });
+    const named = [6, 1, 0.5, 2 * taxPerUnit];
+    // These binary64 amounts are exact multiples of 2^-52. An independent
+    // integer oracle distinguishes their exact sum from the rounded gross.
+    const units = (amount: number) => BigInt(amount * 2 ** 52);
+    const exactPaid = named.reduce((sum, amount) => sum + units(amount), 0n);
+    const rounded = named.reduce((sum, amount) => sum + amount, 0);
+    expect(rounded).toBe(8);
+    expect(exactPaid - units(rounded)).toBe(1n);
+
+    const fundedCap = 8 + 2 ** -49;
+    const makeInput = (maxSpend: number, reverse: boolean): Phase7SameCurrencyExecutionInput => {
+      const main = [f.sellerIntent, { ...f.buyerIntent, maxSpend }];
+      return {
+        ...f.input, termsByTradePlanId: terms,
+        phase8MainIntents: reverse ? main.reverse() : main,
+      };
+    };
+    const openingWorld = structuredClone(f.world);
+    const openingInput = structuredClone(f.input);
+    const funded = makeInput(fundedCap, false);
+    const fundedBefore = structuredClone(funded);
+    const result = executePreparedSameCurrencyTradePlan(f.world, funded);
+    expect(result.world.shipments?.size).toBe(1);
+    expect(result.committedLots).toHaveLength(1);
+    expect(result.committedLots[0]).toMatchObject({
+      dispatchedQuantity: 2, buyerTotalDebitDest: 8,
+      buyerDebitAmountsDest: named,
+    });
+    const actualDebits = result.transactions.filter(tx =>
+      ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"]
+        .includes(tx.type),
+    ).map(tx => tx.moneyAmount);
+    expect(actualDebits).toEqual(named);
+    expect(readActorWallet(result.world, f.buyer).get(f.dest.settlementCurrencyId)).toBe(92);
+    expect(readMarketActorInventory(result.world, f.seller, "GENERAL").get(GOOD)).toBe(8);
+    expect(result.remainingCargoWeightByLink.get(f.link.linkId)).toBe(48);
+    const exactRemaining = units(fundedCap) - exactPaid;
+    expect(exactRemaining).toBe(7n);
+    expect(result.phase8MainIntents).toContainEqual({
+      ...f.buyerIntent, desiredQuantity: 3, maxSpend: Number(exactRemaining) * 2 ** -52,
+    });
+    expect(result.phase8MainIntents).toContainEqual({ ...f.sellerIntent, desiredQuantity: 3 });
+    expect(executePreparedSameCurrencyTradePlan(f.world, makeInput(fundedCap, true)))
+      .toEqual(result);
+    expect(funded).toEqual(fundedBefore);
+
+    // MAIN is narrower than the plan budget, but the live wallet and cargo
+    // remain funded. A rounded-only projector would wrongly authorize this
+    // exact one-unit excess in 2^-52 units after the staged dispatch.
+    for (const reverse of [false, true]) {
+      const refused = makeInput(rounded, reverse);
+      const refusedBefore = structuredClone(refused);
+      expect(() => executePreparedSameCurrencyTradePlan(f.world, refused))
+        .toThrow(/buyer destination-currency spend exceeds exact opening intent budget/);
+      expect(refused).toEqual(refusedBefore);
+      expect(f.world).toEqual(openingWorld);
+      expect(f.input).toEqual(openingInput);
+    }
+    expect(executePreparedSameCurrencyTradePlan(f.world, funded)).toEqual(result);
+    expect(f.world).toEqual(openingWorld);
+    expect(f.input).toEqual(openingInput);
+  });
+
   it("does not spend or consume MAIN intents when no eligible candidate is selected", () => {
     const f = fixture();
     const empty = executePreparedSameCurrencyTradePlan(f.world, {
