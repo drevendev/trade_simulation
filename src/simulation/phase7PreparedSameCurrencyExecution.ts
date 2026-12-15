@@ -201,6 +201,15 @@ export function executePreparedSameCurrencyTradePlan(
       remainingCargoWeightByLink: capacity,
       priorTransactions: transactions,
     });
+    // The dispatcher appends the exact new row objects to the existing journal.
+    // Authenticate that published view as well: otherwise a validated receipt
+    // could debit MAIN while a different, truncated or duplicated journal escapes.
+    if (settled.transactions.length !== transactions.length + settled.newTransactions.length ||
+        transactions.some((row, index) => settled.transactions[index] !== row) ||
+        settled.newTransactions.some((row, index) =>
+          settled.transactions[transactions.length + index] !== row)) {
+      invalid("committed journal is not the exact prior prefix plus new dispatch rows");
+    }
     const persisted = settled.world.shipments?.get(shipmentId);
     const sales = settled.newTransactions.filter((tx) =>
       tx.bundleId === bundleId && tx.type === "TRADE_GOODS_SALE");
