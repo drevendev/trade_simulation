@@ -11,6 +11,7 @@ import type { GoodId, MarketId, ProductionUnitId, RegionId, StateId } from "../d
 import { stableOrderBy } from "../domain/ordering";
 import { actorRefKey } from "../domain/genesisLedger";
 import { addLedgerRecord } from "./ledger";
+import { exactBinary64QuantityScaled as scaledCash } from "./marketClearing.exactBinary64Quantity";
 import {
   computeLocalClearing,
   computeEffectiveDemand,
@@ -23,6 +24,7 @@ import { executeMarketSettlement, type TaxPolicyProvider } from "./marketSettlem
 import {
   applyMarketSettlementTransition,
   executeAllocation,
+  readActorWallet,
 } from "./marketSettlementTransition";
 import { applyMarketStateTransition } from "./marketStateTransition";
 import {
@@ -270,6 +272,23 @@ export function phase4ProcurementHandler(
           ),
         );
       }
+    }
+
+    // Handoff/04 section 6: separate good/market groups cannot spend the same
+    // opening cash twice, or recycle same-pass sale receipts. Compare exact
+    // binary64 gross debits before exposing any settlement evidence. A malformed
+    // upstream commitment is refused, not silently assigned a new rationing rule.
+    const remainingByWallet = new Map<string, bigint>();
+    for (const allocation of allocations) {
+      const key = JSON.stringify([actorRefKey(allocation.buyer), allocation.marketCurrencyId]);
+      const remaining = remainingByWallet.get(key) ?? scaledCash(
+        readActorWallet(world, allocation.buyer).get(allocation.marketCurrencyId) ?? 0,
+      );
+      const debit = scaledCash(allocation.quantity * allocation.buyerGrossUnitPrice);
+      if (debit > remaining) {
+        throw new Error(`Phase-4 aggregate gross procurement exceeds opening wallet ${key}`);
+      }
+      remainingByWallet.set(key, remaining - debit);
     }
 
     const transactionCounter = { value: 0 };
