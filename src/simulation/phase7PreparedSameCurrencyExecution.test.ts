@@ -452,6 +452,53 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     expect({ world: f.world, input: f.input }).toEqual(before);
   });
 
+  it("authenticates dispatch provenance independently of unchanged payment totals", () => {
+    const f = fixture();
+    const before = structuredClone({ world: f.world, input: f.input });
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Rows = ReturnType<typeof realDispatch>["newTransactions"];
+    type Row = Rows[number];
+    const control = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    expect(control.committedLots[0]?.buyerDebitAmountsDest).toEqual([6, 1, 0.5, 0.5]);
+    const dispatch = control.transactions.find(row => row.type === "SHIPMENT_DISPATCH")!;
+    expect(dispatch).toMatchObject({
+      tick: f.input.tick, phase: 7, goodId: GOOD, quantity: 2, amount: 2,
+      sourceRegionId: f.sellerIntent.regionId, destinationRegionId: f.buyerIntent.regionId,
+    });
+    const cases: ReadonlyArray<readonly [string, Partial<Row>]> = [
+      ["wrong amount", { amount: 3 }],
+      ["wrong tick", { tick: f.input.tick - 1 }],
+      ["wrong phase", { phase: 6 }],
+      ["wrong good", { goodId: "good:forged" as typeof GOOD }],
+      ["wrong source region", { sourceRegionId: dispatch.destinationRegionId! }],
+      ["wrong destination region", { destinationRegionId: dispatch.sourceRegionId! }],
+    ];
+    for (const [label, patch] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((world, request) => {
+          const actual = realDispatch(world, request);
+          const newTransactions = actual.newTransactions.map(row =>
+            row.type === "SHIPMENT_DISPATCH" ? { ...row, ...patch } : row);
+          expect(newTransactions, label).not.toEqual(actual.newTransactions);
+          expect(newTransactions.filter(row => row.type !== "SHIPMENT_DISPATCH"), label)
+            .toEqual(actual.newTransactions.filter(row => row.type !== "SHIPMENT_DISPATCH"));
+          return {
+            ...actual, newTransactions,
+            transactions: [...request.priorTransactions, ...newTransactions],
+          };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(f.world, f.input), label)
+          .toThrow(/atomic dispatch did not commit matching goods, shipment and journal/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world: f.world, input: f.input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(f.world, f.input), label).toEqual(control);
+    }
+  });
+
   it("refuses a published journal inconsistent with the authenticated dispatch rows", () => {
     const f = fixture();
     const before = structuredClone({ world: f.world, input: f.input });
