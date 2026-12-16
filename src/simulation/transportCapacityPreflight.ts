@@ -8,6 +8,8 @@
  */
 import type { SimulationConfig } from "../config/simulationConfig";
 import type { GoodId, RegionId, TransportLinkId } from "../domain/id";
+import { exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  projectExactToNumber, type ExactStockAmount } from "../domain/exactStockAmount";
 import {
   cargoCapacityUse,
   effectiveTransportLinkCapacity,
@@ -47,7 +49,7 @@ export interface TransportCapacityReservation {
 export interface TransportCapacityPreflight {
   /** Score-ordered candidate results; no shipment or financial transaction. */
   readonly reservations: readonly TransportCapacityReservation[];
-  /** Compensated sum of accepted per-lot cargo uses, not capacity-minus-residual. */
+  /** Nearest binary64 projection of exact accepted per-lot cargo uses. */
   readonly usedByLink: ReadonlyMap<TransportLinkId, number>;
   readonly remainingByLink: ReadonlyMap<TransportLinkId, number>;
 }
@@ -72,16 +74,9 @@ function finitePositive(value: number, label: string): void {
   }
 }
 
-/**
- * Error-free binary64 addition: sum + error is the exact sum of two finite
- * operands (before any final representation rounding). Unlike plain Kahan,
- * this also preserves a small lot added BEFORE a much larger one.
- */
-function twoSum(a: number, b: number): { sum: number; error: number } {
-  const sum = a + b;
-  const highPartOfB = sum - a;
-  const error = (a - (sum - highPartOfB)) + (b - highPartOfB);
-  return { sum, error };
+/** Signed absolute tolerance, without rounding away either error component. */
+function withinTolerance(delta: ExactStockAmount, tolerance: ExactStockAmount): boolean {
+  return exactCompare(delta, tolerance) <= 0 && exactCompare(delta, exactNegate(tolerance)) >= 0;
 }
 
 /**
@@ -138,12 +133,11 @@ export function planTransportCapacityPreflight(
 
   const budgets = new Map<TransportLinkId, number>();
   const remaining = new Map<TransportLinkId, number>();
-  // The accepted cargo lots own the spent-capacity accounting. Repeatedly
-  // subtracting fractional lots from a large budget loses their low bits.
-  // Track the representable high sum AND its low residual; both insertion
-  // orders of a 1e16 lot plus a 3-unit lot must fail closed, not round to +4.
+  // Until an addition rounds, public usage is itself the exact sum. Keep
+  // private dyads only for links that have ever needed a rounded projection.
   const usedByLink = new Map<TransportLinkId, number>();
-  const useCorrections = new Map<TransportLinkId, number>();
+  const exactUseByLink = new Map<TransportLinkId, ExactStockAmount>();
+  const tolerance = exactFromNumber(epsilon);
   const usability = new Map<TransportLinkId, boolean>();
   for (const candidate of requests) {
     if (budgets.has(candidate.linkId)) continue;
@@ -154,7 +148,6 @@ export function planTransportCapacityPreflight(
     budgets.set(candidate.linkId, capacity);
     remaining.set(candidate.linkId, capacity);
     usedByLink.set(candidate.linkId, 0);
-    useCorrections.set(candidate.linkId, 0);
     usability.set(candidate.linkId, usable);
   }
 
@@ -171,10 +164,7 @@ export function planTransportCapacityPreflight(
 
     if (refusal === null) {
       quantity = Math.min(request.requestedQuantity, available / request.cargoWeightPerUnit);
-      if (quantity <= epsilon) {
-        refusal = "QUANTITY_BELOW_EPSILON";
-        quantity = 0;
-      } else {
+      if (quantity > epsilon) {
         use = cargoCapacityUse(quantity, request.cargoWeightPerUnit);
         // Division/multiplication can round a full-capacity fill upward by
         // one ulp. Shrink conservatively, never book more than available.
@@ -182,31 +172,40 @@ export function planTransportCapacityPreflight(
           quantity *= 1 - Number.EPSILON;
           use = cargoCapacityUse(quantity, request.cargoWeightPerUnit);
         }
+      }
+      // Apply the same minimum to the final, conservatively resized lot.
+      if (quantity <= epsilon) {
+        refusal = "QUANTITY_BELOW_EPSILON";
+        quantity = 0;
+        use = 0;
+      } else {
         if (!Number.isFinite(use) || use <= 0 || use > available) {
           throw new Error("transport cargo reservation exceeds or underflows available capacity");
         }
-        // Add with an explicit low-part witness, then normalize again.
-        // Kahan's single correction can miss 3 + 1e16 (small-first); twoSum
-        // preserves the exact discarded unit regardless of lot order.
         const previousUse = usedByLink.get(request.linkId)!;
-        const high = twoSum(previousUse, use);
-        const low = useCorrections.get(request.linkId)! + high.error;
-        const normalized = twoSum(high.sum, low);
-        const nextUse = normalized.sum;
-        const nextCorrection = normalized.error;
+        let exactUse = exactUseByLink.get(request.linkId);
+        let nextUse = previousUse + use;
+        // FastTwoSum's exactness test: with finite nonnegative operands, the
+        // rounded sum minus the larger operand is exact (Sterbenz's lemma).
+        // If that difference equals the smaller operand, no bits were lost.
+        // Once rounding has occurred, never reconstruct a dyad from its
+        // rounded public projection; continue from the retained exact total.
+        if (exactUse !== undefined || !Number.isFinite(nextUse) ||
+            nextUse - Math.max(previousUse, use) !== Math.min(previousUse, use)) {
+          exactUse = exactAdd(exactUse ?? exactFromNumber(previousUse), exactFromNumber(use));
+          nextUse = projectExactToNumber(exactUse);
+        }
         const capacity = budgets.get(request.linkId)!;
         const after = capacity - nextUse;
-        // Returning the rounded high part when its exact low residual is
-        // greater than quantityEpsilon invents (or erases) cargo capacity.
-        // Reject the entire pure preview instead of silently booking +4 for
-        // a legitimate 3-unit lot against a 1e16-unit earlier reservation.
-        if (!Number.isFinite(nextUse) || !Number.isFinite(low) ||
-            !Number.isFinite(nextCorrection) || Math.abs(nextCorrection) > epsilon ||
+        // The public use must represent the exact sum within one epsilon.
+        // Preserve the conservative cursor and reject invisible debits.
+        if ((exactUse !== undefined &&
+            !withinTolerance(exactSubtract(exactFromNumber(nextUse), exactUse), tolerance)) ||
             nextUse > capacity || after < 0 || after >= available) {
           throw new Error("transport reservation loses cargo-weight precision or exceeds capacity");
         }
         usedByLink.set(request.linkId, nextUse);
-        useCorrections.set(request.linkId, nextCorrection);
+        if (exactUse !== undefined) exactUseByLink.set(request.linkId, exactUse);
         remaining.set(request.linkId, after);
       }
     }
@@ -226,9 +225,16 @@ export function planTransportCapacityPreflight(
   // but the published final budget and the accepted cumulative use must
   // reconcile within ONE absolute epsilon per link, not one per lot.
   for (const [linkId, capacity] of budgets) {
-    const booked = usedByLink.get(linkId)!;
-    const observed = capacity - remaining.get(linkId)!;
-    if (!Number.isFinite(observed) || Math.abs(observed - booked) > epsilon) {
+    const observed = exactSubtract(exactFromNumber(capacity), exactFromNumber(remaining.get(linkId)!));
+    const exactBooked = exactUseByLink.get(linkId) ?? exactFromNumber(usedByLink.get(linkId)!);
+    // Physical capacity is a hard bound, not a publication tolerance.
+    if (exactCompare(exactBooked, exactFromNumber(capacity)) > 0) {
+      throw new Error("transport exact cargo use exceeds physical capacity");
+    }
+    // Do not compose two separately tolerated rounding errors: compare the
+    // observed opening-minus-closing directly with actual accepted lots.
+    if (!withinTolerance(exactSubtract(observed, exactBooked), tolerance) ||
+        !withinTolerance(exactSubtract(observed, exactFromNumber(usedByLink.get(linkId)!)), tolerance)) {
       throw new Error("transport final cargo-capacity reconciliation loses precision");
     }
   }
