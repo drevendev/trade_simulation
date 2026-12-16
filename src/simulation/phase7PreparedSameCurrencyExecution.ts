@@ -220,6 +220,12 @@ export function executePreparedSameCurrencyTradePlan(
         sales[0]!.goodId !== candidate.goodId ||
         actorRefKey(sales[0]!.source!) !== actorRefKey(lot.buyer) ||
         dispatches[0]!.quantity !== persisted.quantity ||
+        dispatches[0]!.amount !== persisted.quantity ||
+        dispatches[0]!.tick !== input.tick ||
+        dispatches[0]!.phase !== 7 ||
+        dispatches[0]!.goodId !== candidate.goodId ||
+        dispatches[0]!.sourceRegionId !== candidate.originRegionId ||
+        dispatches[0]!.destinationRegionId !== candidate.destinationRegionId ||
         actorRefKey(persisted.seller) !== actorRefKey(lot.seller) ||
         actorRefKey(persisted.buyer) !== actorRefKey(lot.buyer) ||
         actorRefKey(persisted.beneficialOwner) !== actorRefKey(lot.buyer) ||
