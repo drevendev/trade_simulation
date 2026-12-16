@@ -256,7 +256,7 @@ describe("M5 #673 physically settled Phase-4 pre-production bridge", () => {
         }),
       },
     };
-    expect(() => run(underfunded)).toThrow(/executeAllocation:|preflight failed/);
+    expect(() => run(underfunded)).toThrow(/Phase-4 aggregate gross procurement exceeds opening wallet/);
     expect(underfunded.world.productionUnits.get(f.seller.productionUnitId)!.outputInventory.get(GOOD))
       .toBe(3);
     expect(underfunded.world.productionUnits.get(f.buyer.productionUnitId)!.inputInventory.get(GOOD))
@@ -400,7 +400,7 @@ describe("M5 #673 physically settled Phase-4 pre-production bridge", () => {
       ),
     };
     expect(() => execute([f.buy, f.sell, buyB, sellB], insolvent))
-      .toThrow(/executeAllocation:|preflight failed/);
+      .toThrow(/Phase-4 aggregate gross procurement exceeds opening wallet/);
     expect(insolvent.productionUnits.get(f.seller.productionUnitId)!.outputInventory.get(GOOD)).toBe(3);
     expect(insolvent.productionUnits.get(buyerB.productionUnitId)!.inputInventory.get(GOOD)).toBe(0);
   });
