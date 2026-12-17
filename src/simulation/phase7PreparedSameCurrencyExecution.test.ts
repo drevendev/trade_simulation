@@ -425,6 +425,17 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
       ["wrong currency", rows => alterFee(rows, { currencyId: otherCurrency })],
       ["wrong phase", rows => alterFee(rows, { phase: 6 })],
       ["wrong tick", rows => alterFee(rows, { tick: f.input.tick - 1 })],
+      ["wrong payment source region", rows => alterFee(rows, {
+        sourceRegionId: f.buyerIntent.regionId,
+      })],
+      ["wrong payment destination region", rows => alterFee(rows, {
+        destinationRegionId: f.sellerIntent.regionId,
+      })],
+      ["duplicate payment identity", rows => alterFee(rows, {
+        transactionId: rows.find(row => row.type === "TRADE_GOODS_SALE")!.transactionId,
+      })],
+      ["wrong sale unit price", rows => rows.map(row => row.type === "TRADE_GOODS_SALE"
+        ? { ...row, unitPrice: 4 } : row)],
       ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
     ];
     for (const [label, corrupt] of cases) {

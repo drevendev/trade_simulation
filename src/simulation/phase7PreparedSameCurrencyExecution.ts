@@ -240,10 +240,10 @@ export function executePreparedSameCurrencyTradePlan(
     const controller = input.effectiveJurisdictionByRegion.get(candidate.destinationRegionId);
     const treasury = controller == null ? null : { type: "STATE" as const, stateId: controller };
     const expectedDebits = [
-      { type: "TRADE_GOODS_SALE", amount: invoice, recipient: lot.seller },
-      { type: "TRANSPORT_FEE", amount: fee, recipient: link.feeReceiver },
-      { type: "IMPORT_TARIFF", amount: tariff, recipient: treasury },
-      { type: "CONSUMPTION_TAX", amount: tax, recipient: treasury },
+      { type: "TRADE_GOODS_SALE", suffix: "goods", amount: invoice, recipient: lot.seller },
+      { type: "TRANSPORT_FEE", suffix: "transport", amount: fee, recipient: link.feeReceiver },
+      { type: "IMPORT_TARIFF", suffix: "tariff", amount: tariff, recipient: treasury },
+      { type: "CONSUMPTION_TAX", suffix: "tax", amount: tax, recipient: treasury },
     ].filter(part => part.type === "TRADE_GOODS_SALE" || part.amount > 0);
     const debitRows = settled.newTransactions.filter(tx =>
       ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
@@ -254,7 +254,12 @@ export function executePreparedSameCurrencyTradePlan(
           const row = matches[0];
           return matches.length !== 1 || !row ||
             row.bundleId !== bundleId || row.tick !== input.tick || row.phase !== 7 ||
+            row.transactionId !== `tx:${bundleId}:${part.suffix}` ||
+            row.sourceRegionId !== candidate.originRegionId ||
+            row.destinationRegionId !== candidate.destinationRegionId ||
             row.currencyId !== candidate.destinationCurrencyId ||
+            (part.type === "TRADE_GOODS_SALE" &&
+              row.unitPrice !== terms.sellerNetUnitPrice) ||
             row.moneyAmount !== part.amount || row.amount !== part.amount ||
             !row.source || actorRefKey(row.source) !== actorRefKey(lot.buyer) ||
             !row.destination || !part.recipient ||
