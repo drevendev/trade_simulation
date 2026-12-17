@@ -66,7 +66,8 @@ import { applyRoutineDispatchLoss } from "./routineDispatchLoss";
       ["forged loss identity", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
         ? { ...row, transactionId: "tx:forged-loss" as Row["transactionId"] } : row)],
       ["unrelated journal row", rows => [...rows, { ...loss, type: "SHIPMENT_DISPATCH",
-        bundleId: undefined, transactionId: "tx:unrelated" as Row["transactionId"] }]],
+        bundleId: "tb:unrelated" as NonNullable<Row["bundleId"]>,
+        transactionId: "tx:unrelated" as Row["transactionId"] }]],
     ];
     for (const [label, corrupt] of cases) {
       const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
