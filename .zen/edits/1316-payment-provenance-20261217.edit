@@ -1,0 +1,45 @@
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.ts
+<<<<<<< FIND
+      { type: "TRADE_GOODS_SALE", amount: invoice, recipient: lot.seller },
+      { type: "TRANSPORT_FEE", amount: fee, recipient: link.feeReceiver },
+      { type: "IMPORT_TARIFF", amount: tariff, recipient: treasury },
+      { type: "CONSUMPTION_TAX", amount: tax, recipient: treasury },
+=======
+      { type: "TRADE_GOODS_SALE", suffix: "goods", amount: invoice, recipient: lot.seller },
+      { type: "TRANSPORT_FEE", suffix: "transport", amount: fee, recipient: link.feeReceiver },
+      { type: "IMPORT_TARIFF", suffix: "tariff", amount: tariff, recipient: treasury },
+      { type: "CONSUMPTION_TAX", suffix: "tax", amount: tax, recipient: treasury },
+>>>>>>> REPLACE
+<<<<<<< FIND
+            row.bundleId !== bundleId || row.tick !== input.tick || row.phase !== 7 ||
+            row.currencyId !== candidate.destinationCurrencyId ||
+            row.moneyAmount !== part.amount || row.amount !== part.amount ||
+=======
+            row.bundleId !== bundleId || row.tick !== input.tick || row.phase !== 7 ||
+            row.transactionId !== `tx:${bundleId}:${part.suffix}` ||
+            row.sourceRegionId !== candidate.originRegionId ||
+            row.destinationRegionId !== candidate.destinationRegionId ||
+            row.currencyId !== candidate.destinationCurrencyId ||
+            (part.type === "TRADE_GOODS_SALE" &&
+              row.unitPrice !== terms.sellerNetUnitPrice) ||
+            row.moneyAmount !== part.amount || row.amount !== part.amount ||
+>>>>>>> REPLACE
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.test.ts
+<<<<<<< FIND
+      ["wrong tick", rows => alterFee(rows, { tick: f.input.tick - 1 })],
+      ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+=======
+      ["wrong tick", rows => alterFee(rows, { tick: f.input.tick - 1 })],
+      ["wrong payment source region", rows => alterFee(rows, {
+        sourceRegionId: f.buyerIntent.regionId,
+      })],
+      ["wrong payment destination region", rows => alterFee(rows, {
+        destinationRegionId: f.sellerIntent.regionId,
+      })],
+      ["duplicate payment identity", rows => alterFee(rows, {
+        transactionId: rows.find(row => row.type === "TRADE_GOODS_SALE")!.transactionId,
+      })],
+      ["wrong sale unit price", rows => rows.map(row => row.type === "TRADE_GOODS_SALE"
+        ? { ...row, unitPrice: 4 } : row)],
+      ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+>>>>>>> REPLACE
