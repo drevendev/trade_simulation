@@ -223,6 +223,7 @@ export function executePreparedSameCurrencyTradePlan(
         dispatches[0]!.amount !== persisted.quantity ||
         dispatches[0]!.tick !== input.tick ||
         dispatches[0]!.phase !== 7 ||
+        dispatches[0]!.transactionId !== `tx:${bundleId}:dispatch` ||
         dispatches[0]!.goodId !== candidate.goodId ||
         dispatches[0]!.sourceRegionId !== candidate.originRegionId ||
         dispatches[0]!.destinationRegionId !== candidate.destinationRegionId ||

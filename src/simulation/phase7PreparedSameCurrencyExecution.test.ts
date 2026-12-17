@@ -476,7 +476,14 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
       tick: f.input.tick, phase: 7, goodId: GOOD, quantity: 2, amount: 2,
       sourceRegionId: f.sellerIntent.regionId, destinationRegionId: f.buyerIntent.regionId,
     });
+    expect(dispatch.transactionId).toBe(`tx:${dispatch.bundleId}:dispatch`);
+    const sale = control.transactions.find(row => row.type === "TRADE_GOODS_SALE")!;
+    expect(sale.transactionId).not.toBe(dispatch.transactionId);
     const cases: ReadonlyArray<readonly [string, Partial<Row>]> = [
+      ["duplicate dispatch identity", { transactionId: sale.transactionId }],
+      ["wrong unique dispatch identity", {
+        transactionId: "tx:forged-dispatch" as Row["transactionId"],
+      }],
       ["wrong amount", { amount: 3 }],
       ["wrong tick", { tick: f.input.tick - 1 }],
       ["wrong phase", { phase: 6 }],
