@@ -18,6 +18,7 @@ import {
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
 import { settleSameCurrencyTradeDispatch } from "./phase7SameCurrencyDispatch";
+import { applyRoutineDispatchLoss } from "./routineDispatchLoss";
 import {
   preparePhase7TradePlan,
   type Phase7PreparedTradePlan,
@@ -267,6 +268,29 @@ export function executePreparedSameCurrencyTradePlan(
             actorRefKey(row.destination) !== actorRefKey(part.recipient);
         })) {
       invalid("committed named buyer debit does not match frozen payment leg");
+    }
+    // Authenticate the complete physical side of the bundle. A valid sale
+    // and dispatch cannot justify extra, missing or forged destruction rows.
+    const expectedLoss = applyRoutineDispatchLoss(world, shipment, bundleId);
+    const lossRows = settled.newTransactions.filter(tx => tx.type === "GOODS_TRANSPORT_LOSS");
+    const loss = expectedLoss.destruction;
+    const actualLoss = lossRows[0];
+    if (persisted.quantity !== expectedLoss.survivingShipment.quantity ||
+        settled.newTransactions.length !== debitRows.length + 1 + (loss ? 1 : 0) ||
+        lossRows.length !== (loss ? 1 : 0) ||
+        (loss && (!actualLoss ||
+          actualLoss.transactionId !== loss.transactionId ||
+          actualLoss.bundleId !== loss.bundleId ||
+          actualLoss.tick !== loss.tick || actualLoss.phase !== loss.phase ||
+          actualLoss.goodId !== loss.goodId || actualLoss.quantity !== loss.quantity ||
+          actualLoss.amount !== loss.amount || actualLoss.reason !== loss.reason ||
+          actualLoss.sourceRegionId !== loss.sourceRegionId ||
+          actualLoss.destinationRegionId !== loss.destinationRegionId ||
+          !actualLoss.source || !loss.source ||
+          actorRefKey(actualLoss.source) !== actorRefKey(loss.source) ||
+          actualLoss.destination !== undefined || actualLoss.currencyId !== undefined ||
+          actualLoss.moneyAmount !== undefined))) {
+      invalid("committed physical loss does not match frozen dispatch bundle");
     }
     const debitAmounts = debitRows.map(row => row.moneyAmount ?? NaN);
     const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);

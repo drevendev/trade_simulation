@@ -517,6 +517,78 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     }
   });
 
+  it("authenticates the optional physical loss and refuses extra journal rows", () => {
+    const f = fixture();
+    const link = f.world.transportLinks.get(f.link.linkId)!;
+    const world: WorldState = {
+      ...f.world,
+      transportLinks: new Map(f.world.transportLinks).set(f.link.linkId, {
+        ...link, seed: { ...link.seed, routinePhysicalLossRate: 0.25 },
+      }),
+    };
+    const before = structuredClone({ world, input: f.input });
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Rows = ReturnType<typeof realDispatch>["newTransactions"];
+    type Row = Rows[number];
+    const control = executePreparedSameCurrencyTradePlan(world, f.input);
+    const shipment = control.world.shipments?.get(control.committedLots[0]!.shipmentId as ShipmentId);
+    expect(shipment?.quantity).toBe(1.5);
+    expect(control.committedLots[0]?.buyerDebitAmountsDest).toEqual([6, 1, 0.5, 0.5]);
+    const loss = control.transactions.find(row => row.type === "GOODS_TRANSPORT_LOSS")!;
+    expect(loss).toMatchObject({ quantity: 0.5, amount: 0.5, source: f.buyer });
+    expect(loss.transactionId).toBe(`tx:${loss.bundleId}:loss`);
+    expect(control.transactions).toHaveLength(6);
+    const cases: ReadonlyArray<readonly [string, (rows: Rows) => Rows]> = [
+      ["missing loss", rows => rows.filter(row => row.type !== "GOODS_TRANSPORT_LOSS")],
+      ["duplicate loss", rows => [...rows, loss]],
+      ["forged loss quantity", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, amount: 0.25, quantity: 0.25 } : row)],
+      ["forged loss identity", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, transactionId: "tx:forged-loss" as Row["transactionId"] } : row)],
+      ["unrelated journal row", rows => [...rows, { ...loss, type: "SHIPMENT_DISPATCH",
+        bundleId: "tb:unrelated" as NonNullable<Row["bundleId"]>,
+        transactionId: "tx:unrelated" as Row["transactionId"] }]],
+    ];
+    for (const [label, corrupt] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((opening, request) => {
+          const actual = realDispatch(opening, request);
+          const newTransactions = corrupt(actual.newTransactions);
+          expect(newTransactions, label).not.toEqual(actual.newTransactions);
+          return { ...actual, newTransactions,
+            transactions: [...request.priorTransactions, ...newTransactions] };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(world, f.input), label)
+          .toThrow(/committed physical loss does not match frozen dispatch bundle/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world, input: f.input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(world, f.input), label).toEqual(control);
+    }
+    const noLoss = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    expect(noLoss.transactions.some(row => row.type === "GOODS_TRANSPORT_LOSS")).toBe(false);
+    const beforeNoLoss = structuredClone({ world: f.world, input: f.input });
+    const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+      .mockImplementation((opening, request) => {
+        const actual = realDispatch(opening, request);
+        const newTransactions = [...actual.newTransactions, loss];
+        return { ...actual, newTransactions,
+          transactions: [...request.priorTransactions, ...newTransactions] };
+      });
+    try {
+      expect(() => executePreparedSameCurrencyTradePlan(f.world, f.input))
+        .toThrow(/committed physical loss does not match frozen dispatch bundle/);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect({ world: f.world, input: f.input }).toEqual(beforeNoLoss);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(executePreparedSameCurrencyTradePlan(f.world, f.input)).toEqual(noLoss);
+  });
+
   it("refuses a published journal inconsistent with the authenticated dispatch rows", () => {
     const f = fixture();
     const before = structuredClone({ world: f.world, input: f.input });
