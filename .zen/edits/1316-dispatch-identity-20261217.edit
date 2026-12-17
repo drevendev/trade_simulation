@@ -1,0 +1,24 @@
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.ts
+<<<<<<< FIND
+        dispatches[0]!.phase !== 7 ||
+        dispatches[0]!.goodId !== candidate.goodId ||
+=======
+        dispatches[0]!.phase !== 7 ||
+        dispatches[0]!.transactionId !== `tx:${bundleId}:dispatch` ||
+        dispatches[0]!.goodId !== candidate.goodId ||
+>>>>>>> REPLACE
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.test.ts
+<<<<<<< FIND
+    const cases: ReadonlyArray<readonly [string, Partial<Row>]> = [
+      ["wrong amount", { amount: 3 }],
+=======
+    expect(dispatch.transactionId).toBe(`tx:${dispatch.bundleId}:dispatch`);
+    const sale = control.transactions.find(row => row.type === "TRADE_GOODS_SALE")!;
+    expect(sale.transactionId).not.toBe(dispatch.transactionId);
+    const cases: ReadonlyArray<readonly [string, Partial<Row>]> = [
+      ["duplicate dispatch identity", { transactionId: sale.transactionId }],
+      ["wrong unique dispatch identity", {
+        transactionId: "tx:forged-dispatch" as Row["transactionId"],
+      }],
+      ["wrong amount", { amount: 3 }],
+>>>>>>> REPLACE
