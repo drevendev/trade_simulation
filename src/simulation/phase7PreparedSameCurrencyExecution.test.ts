@@ -678,6 +678,95 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     }
   });
 
+  it("charges two same-link lots at canonical non-unit weight and refuses a forged late capacity receipt atomically", () => {
+    const f = fixture();
+    const other = [...f.world.transportLinks.keys()].find(id => id !== f.link.linkId);
+    if (!other) throw new Error("another link is required for weighted capacity control");
+    const link = f.world.transportLinks.get(f.link.linkId)!;
+    const good = f.world.definitionRegistry.goods[GOOD]!;
+    const weight = 2.5;
+    const world: WorldState = {
+      ...f.world,
+      definitionRegistry: {
+        ...f.world.definitionRegistry,
+        goods: { ...f.world.definitionRegistry.goods, [GOOD]: { ...good, cargoWeightPerUnit: weight } },
+      },
+      transportLinks: new Map(f.world.transportLinks).set(f.link.linkId, {
+        ...link, seed: { ...link.seed, routinePhysicalLossRate: 0.25 },
+      }),
+    };
+    const planId = "plan:87:trade";
+    const actors = f.input.planInput.actorsByTradePlanId.get(planId)!;
+    const firstBuyer = { ...f.buyerIntent, desiredQuantity: 1 };
+    const secondBuyer: MarketIntent = {
+      ...firstBuyer, id: createMarketIntentId("mi:87:buy-second"),
+      sourcePlanId: "plan:87:buy-second",
+    };
+    const input: Phase7SameCurrencyExecutionInput = {
+      ...f.input,
+      planInput: {
+        ...f.input.planInput,
+        opportunities: f.input.planInput.opportunities.map(quote => ({
+          ...quote, cargoWeightPerUnit: weight,
+        })),
+        actorsByTradePlanId: new Map([[planId, {
+          ...actors,
+          buyers: [firstBuyer, secondBuyer].map(intent => ({
+            intent, residualQuantity: 1, remainingBuyerSpend: 20,
+          })),
+        }]]),
+      },
+      phase8MainIntents: [f.sellerIntent, firstBuyer, secondBuyer],
+      remainingCargoWeightByLink: new Map([[f.link.linkId, 5], [other, 17]]),
+    };
+    const before = structuredClone({ world, input });
+    const control = executePreparedSameCurrencyTradePlan(world, input);
+    expect(control.prepared.actorMatches.lots.map(lot => lot.quantity)).toEqual([1, 1]);
+    expect(control.committedLots.map(lot => lot.dispatchedQuantity)).toEqual([1, 1]);
+    expect(control.world.shipments?.size).toBe(2);
+    expect([...control.world.shipments!.values()].map(shipment => shipment.quantity))
+      .toEqual([0.75, 0.75]);
+    expect(control.remainingCargoWeightByLink).toEqual(new Map([[f.link.linkId, 0], [other, 17]]));
+    expect(readActorWallet(control.world, f.buyer).get(f.dest.settlementCurrencyId)).toBe(92);
+    expect(readMarketActorInventory(control.world, f.seller, "GENERAL").get(GOOD)).toBe(8);
+    expect({ world, input }).toEqual(before);
+
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    for (const [label, forged] of [
+      ["restore opening capacity", 5],
+      ["forget first lot", 2.5],
+      ["charge second lot by surviving cargo", 0.625],
+    ] as const) {
+      let calls = 0;
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((opening, request) => {
+          calls++;
+          expect(request.remainingCargoWeightByLink.get(f.link.linkId), label)
+            .toBe(calls === 1 ? 5 : 2.5);
+          const actual = realDispatch(opening, request);
+          expect(actual.remainingCargoWeightByLink.get(f.link.linkId), label)
+            .toBe(calls === 1 ? 2.5 : 0);
+          if (calls === 1) return actual;
+          expect(opening.shipments?.size, label).toBe(1);
+          expect(actual.world.shipments?.size, label).toBe(2);
+          expect(actual.transactions, label).toEqual(control.transactions);
+          return {
+            ...actual, remainingCargoWeightByLink:
+              new Map(actual.remainingCargoWeightByLink).set(f.link.linkId, forged),
+          };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(world, input), label)
+          .toThrow(/committed cargo capacity does not match frozen dispatch/);
+        expect(spy, label).toHaveBeenCalledTimes(2);
+        expect({ world, input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(world, input), label).toEqual(control);
+    }
+  });
+
   it("authenticates persistent paid shipment metadata even with the original journal", () => {
     const f = fixture();
     const before = structuredClone({ world: f.world, input: f.input });
