@@ -1,0 +1,82 @@
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.ts
+<<<<<<< FIND
+function nonnegative(value: number, field: string): void {
+  if (!Number.isFinite(value) || value < 0) invalid(field + " must be finite and nonnegative");
+}
+=======
+function nonnegative(value: number, field: string): void {
+  if (!Number.isFinite(value) || value < 0) invalid(field + " must be finite and nonnegative");
+}
+
+// Physical dispatch/loss rows carry goods only, never monetary or FX evidence.
+function carriesPaymentFields(row: EconomicTransaction): boolean {
+  return row.currencyId !== undefined || row.moneyAmount !== undefined ||
+    row.grossMoneyAmount !== undefined || row.assessedTaxAmount !== undefined ||
+    row.taxAmount !== undefined || row.unitPrice !== undefined ||
+    row.fxSettlementId !== undefined;
+}
+>>>>>>> REPLACE
+<<<<<<< FIND
+        dispatches[0]!.phase !== 7 ||
+        dispatches[0]!.transactionId !==
+=======
+        dispatches[0]!.phase !== 7 ||
+        carriesPaymentFields(dispatches[0]!) ||
+        dispatches[0]!.transactionId !==
+>>>>>>> REPLACE
+<<<<<<< FIND
+            row.currencyId !== candidate.destinationCurrencyId ||
+            (part.type === "TRADE_GOODS_SALE" &&
+=======
+            row.currencyId !== candidate.destinationCurrencyId ||
+            row.fxSettlementId !== undefined ||
+            (part.type === "TRADE_GOODS_SALE" &&
+>>>>>>> REPLACE
+<<<<<<< FIND
+          actualLoss.destination !== undefined || actualLoss.currencyId !== undefined ||
+          actualLoss.moneyAmount !== undefined))) {
+=======
+          actualLoss.destination !== undefined || carriesPaymentFields(actualLoss)))) {
+>>>>>>> REPLACE
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.test.ts
+<<<<<<< FIND
+      ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+    ];
+=======
+      ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+      ["same-currency fee claims FX", rows => alterFee(rows, {
+        fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]>,
+      })],
+    ];
+>>>>>>> REPLACE
+<<<<<<< FIND
+      ["wrong destination region", { destinationRegionId: dispatch.sourceRegionId! }],
+    ];
+=======
+      ["wrong destination region", { destinationRegionId: dispatch.sourceRegionId! }],
+      ["dispatch claims currency", { currencyId: f.dest.settlementCurrencyId }],
+      ["dispatch claims money", { moneyAmount: 2 }],
+      ["dispatch claims gross money", { grossMoneyAmount: 2 }],
+      ["dispatch claims assessed tax", { assessedTaxAmount: 2 }],
+      ["dispatch claims tax", { taxAmount: 2 }],
+      ["dispatch claims unit price", { unitPrice: 3 }],
+      ["dispatch claims FX", {
+        fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]>,
+      }],
+    ];
+>>>>>>> REPLACE
+<<<<<<< FIND
+      ["unrelated journal row", rows => [...rows, { ...loss, type: "SHIPMENT_DISPATCH",
+=======
+      ["loss claims gross money", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, grossMoneyAmount: 2 } : row)],
+      ["loss claims assessed tax", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, assessedTaxAmount: 2 } : row)],
+      ["loss claims tax", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, taxAmount: 2 } : row)],
+      ["loss claims unit price", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, unitPrice: 3 } : row)],
+      ["loss claims FX", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]> } : row)],
+      ["unrelated journal row", rows => [...rows, { ...loss, type: "SHIPMENT_DISPATCH",
+>>>>>>> REPLACE
