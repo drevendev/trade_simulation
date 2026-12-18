@@ -236,6 +236,22 @@ export function executePreparedSameCurrencyTradePlan(
         actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
       invalid("atomic dispatch did not commit matching goods, shipment and journal");
     }
+    // Authenticate the persistent cargo receipt independently of its journal.
+    // Quantity is verified against routine loss below; actors and bucket above.
+    const frozenFields = [
+      "id", "goodId", "originRegionId", "destinationRegionId",
+      "transportLinkId", "departureTick", "arrivalTick", "status",
+      "invoiceCurrencyId", "buyerPaymentCurrencyId", "sellerNetUnitPrice",
+      "buyerGoodsPaymentAmount", "transportFeeAmount", "tariffAmount",
+      "consumptionTaxAmount", "fxSettlementId",
+    ] as const;
+    if (frozenFields.some(field => persisted[field] !== shipment[field]) ||
+        persisted.travelTicksAtDispatch !== link.travelTicks ||
+        !Array.isArray(persisted.routeLinkIds) ||
+        persisted.routeLinkIds.length !== shipment.routeLinkIds.length ||
+        shipment.routeLinkIds.some((id, index) => persisted.routeLinkIds[index] !== id)) {
+      invalid("persistent paid shipment does not match frozen dispatch");
+    }
     // Authenticate each named payment before it becomes exact MAIN budget
     // evidence. Equal gross totals alone cannot prove who paid whom, in which
     // currency, or that offsetting misattributed legs match the frozen dispatch.
