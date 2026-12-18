@@ -1,0 +1,103 @@
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.ts
+<<<<<<< FIND
+    // Authenticate each named payment before it becomes exact MAIN budget
+    // evidence. Equal gross totals alone cannot prove who paid whom, in which
+    // currency, or that offsetting misattributed legs match the frozen dispatch.
+=======
+    // Authenticate the persistent cargo receipt independently of its journal.
+    // Quantity is verified against routine loss below; actors and bucket above.
+    const frozenFields = [
+      "id", "goodId", "originRegionId", "destinationRegionId",
+      "transportLinkId", "departureTick", "arrivalTick", "status",
+      "invoiceCurrencyId", "buyerPaymentCurrencyId", "sellerNetUnitPrice",
+      "buyerGoodsPaymentAmount", "transportFeeAmount", "tariffAmount",
+      "consumptionTaxAmount", "fxSettlementId",
+    ] as const;
+    if (frozenFields.some(field => persisted[field] !== shipment[field]) ||
+        persisted.travelTicksAtDispatch !== link.travelTicks ||
+        !Array.isArray(persisted.routeLinkIds) ||
+        persisted.routeLinkIds.length !== shipment.routeLinkIds.length ||
+        shipment.routeLinkIds.some((id, index) => persisted.routeLinkIds[index] !== id)) {
+      invalid("persistent paid shipment does not match frozen dispatch");
+    }
+    // Authenticate each named payment before it becomes exact MAIN budget
+    // evidence. Equal gross totals alone cannot prove who paid whom, in which
+    // currency, or that offsetting misattributed legs match the frozen dispatch.
+>>>>>>> REPLACE
+### FILE: src/simulation/phase7PreparedSameCurrencyExecution.test.ts
+<<<<<<< FIND
+  it("refuses a published journal inconsistent with the authenticated dispatch rows", () => {
+=======
+  it("authenticates persistent paid shipment metadata even with the original journal", () => {
+    const f = fixture();
+    const before = structuredClone({ world: f.world, input: f.input });
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Shipment = import("./tradeShipmentState").TradeShipmentState;
+    const control = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    const id = control.committedLots[0]!.shipmentId as ShipmentId;
+    const paid = control.world.shipments!.get(id)!;
+    expect(paid).toMatchObject({
+      id, goodId: GOOD, quantity: 2, status: "IN_TRANSIT",
+      originRegionId: f.sellerIntent.regionId,
+      destinationRegionId: f.buyerIntent.regionId,
+      transportLinkId: f.link.linkId, routeLinkIds: [f.link.linkId],
+      departureTick: f.input.tick, arrivalTick: f.input.tick + f.link.travelTicks!,
+      travelTicksAtDispatch: f.link.travelTicks,
+      invoiceCurrencyId: f.dest.settlementCurrencyId,
+      buyerPaymentCurrencyId: f.dest.settlementCurrencyId,
+      sellerNetUnitPrice: 3, buyerGoodsPaymentAmount: 6,
+      transportFeeAmount: 1, tariffAmount: 0.5, consumptionTaxAmount: 0.5,
+    });
+    expect(paid.fxSettlementId).toBeUndefined();
+    const otherCurrency = [...f.world.currencies.keys()].find(currency =>
+      currency !== paid.invoiceCurrencyId);
+    if (!otherCurrency) throw new Error("second currency required");
+    const cases: ReadonlyArray<readonly [string, Partial<Shipment>]> = [
+      ["registry identity", { id: "sh:forged" as ShipmentId }],
+      ["different good", { goodId: "good:forged" as GoodId }],
+      ["origin", { originRegionId: paid.destinationRegionId }],
+      ["destination", { destinationRegionId: paid.originRegionId }],
+      ["directed link", { transportLinkId: "link:forged" as TransportLinkId }],
+      ["route", { routeLinkIds: [] }],
+      ["departure", { departureTick: paid.departureTick + 1 }],
+      ["arrival", { arrivalTick: paid.arrivalTick + 1 }],
+      ["consistent but forged duration", {
+        arrivalTick: paid.arrivalTick + 1,
+        travelTicksAtDispatch: paid.travelTicksAtDispatch! + 1,
+      }],
+      ["invoice currency", { invoiceCurrencyId: otherCurrency }],
+      ["payment currency", { buyerPaymentCurrencyId: otherCurrency }],
+      ["unit price", { sellerNetUnitPrice: 4 }],
+      ["goods payment", { buyerGoodsPaymentAmount: 7 }],
+      ["transport fee", { transportFeeAmount: 2 }],
+      ["tariff", { tariffAmount: 1 }],
+      ["consumption tax", { consumptionTaxAmount: 1 }],
+      ["unexpected FX", { fxSettlementId: "fxs:forged" }],
+    ];
+    for (const [label, patch] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((world, request) => {
+          const actual = realDispatch(world, request);
+          const original = actual.world.shipments!.get(id)!;
+          const forged = { ...original, ...patch };
+          expect(forged, label).not.toEqual(original);
+          expect(actual.transactions, label).toEqual(control.transactions);
+          return {
+            ...actual,
+            world: { ...actual.world, shipments: new Map(actual.world.shipments).set(id, forged) },
+          };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(f.world, f.input), label)
+          .toThrow(/persistent paid shipment does not match frozen dispatch/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world: f.world, input: f.input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(f.world, f.input), label).toEqual(control);
+    }
+  });
+
+  it("refuses a published journal inconsistent with the authenticated dispatch rows", () => {
+>>>>>>> REPLACE
