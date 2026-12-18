@@ -19,6 +19,7 @@ import {
 } from "./phase7CommittedIntentResiduals";
 import { settleSameCurrencyTradeDispatch } from "./phase7SameCurrencyDispatch";
 import { applyRoutineDispatchLoss } from "./routineDispatchLoss";
+import { cargoCapacityUse } from "./transportCapacity";
 import {
   preparePhase7TradePlan,
   type Phase7PreparedTradePlan,
@@ -210,6 +211,19 @@ export function executePreparedSameCurrencyTradePlan(
       remainingCargoWeightByLink: capacity,
       priorTransactions: transactions,
     });
+    // The capacity receipt is part of the same atomic dispatch result.
+    // Charge dispatched quantity, not the cargo surviving routine loss,
+    // and preserve every unrelated link's current residual exactly.
+    const available = capacity.get(candidate.linkId);
+    const returnedCapacity = settled.remainingCargoWeightByLink;
+    if (available === undefined || !(returnedCapacity instanceof Map) ||
+        returnedCapacity.size !== capacity.size ||
+        returnedCapacity.get(candidate.linkId) !==
+          available - cargoCapacityUse(lot.quantity, opportunity.cargoWeightPerUnit) ||
+        [...capacity].some(([id, weight]) => id !== candidate.linkId &&
+          (!returnedCapacity.has(id) || !Object.is(returnedCapacity.get(id), weight)))) {
+      invalid("committed cargo capacity does not match frozen dispatch");
+    }
     // The dispatcher appends the exact new row objects to the existing journal.
     // Authenticate that published view as well: otherwise a validated receipt
     // could debit MAIN while a different, truncated or duplicated journal escapes.

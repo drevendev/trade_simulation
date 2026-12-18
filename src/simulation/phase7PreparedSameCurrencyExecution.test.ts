@@ -620,6 +620,64 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     expect(executePreparedSameCurrencyTradePlan(f.world, f.input)).toEqual(noLoss);
   });
 
+  it("authenticates dispatched cargo capacity independently of surviving cargo and journal", () => {
+    const f = fixture();
+    const link = f.world.transportLinks.get(f.link.linkId)!;
+    const other = [...f.world.transportLinks.keys()].find(id => id !== f.link.linkId);
+    if (!other) throw new Error("another link is required for capacity receipt control");
+    const world: WorldState = {
+      ...f.world,
+      transportLinks: new Map(f.world.transportLinks).set(f.link.linkId, {
+        ...link, seed: { ...link.seed, routinePhysicalLossRate: 0.25 },
+      }),
+    };
+    const input: Phase7SameCurrencyExecutionInput = {
+      ...f.input,
+      remainingCargoWeightByLink: new Map([[f.link.linkId, 50], [other, 17]]),
+    };
+    const before = structuredClone({ world, input });
+    const control = executePreparedSameCurrencyTradePlan(world, input);
+    expect(control.world.shipments?.get(control.committedLots[0]!.shipmentId as ShipmentId)
+      ?.quantity).toBe(1.5);
+    expect(control.committedLots[0]?.dispatchedQuantity).toBe(2);
+    expect(control.remainingCargoWeightByLink).toEqual(
+      new Map([[f.link.linkId, 48], [other, 17]]));
+    const realDispatch = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+    type Capacity = Map<TransportLinkId, number>;
+    const cases: ReadonlyArray<readonly [string, (map: Capacity) => void]> = [
+      ["restored target capacity", map => { map.set(f.link.linkId, 50); }],
+      ["charged only surviving quantity", map => { map.set(f.link.linkId, 48.5); }],
+      ["excess target debit", map => { map.set(f.link.linkId, 47); }],
+      ["missing target", map => { map.delete(f.link.linkId); }],
+      ["nonfinite target", map => { map.set(f.link.linkId, NaN); }],
+      ["changed unrelated link", map => { map.set(other, 18); }],
+      ["missing unrelated link", map => { map.delete(other); }],
+      ["extra link", map => { map.set("tl:forged-capacity" as TransportLinkId, 1); }],
+    ];
+    for (const [label, corrupt] of cases) {
+      const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+        .mockImplementation((opening, request) => {
+          const actual = realDispatch(opening, request);
+          expect(actual.newTransactions, label).toEqual(control.transactions);
+          expect(actual.remainingCargoWeightByLink, label)
+            .toEqual(control.remainingCargoWeightByLink);
+          const remainingCargoWeightByLink = new Map(actual.remainingCargoWeightByLink);
+          corrupt(remainingCargoWeightByLink);
+          expect(remainingCargoWeightByLink, label).not.toEqual(actual.remainingCargoWeightByLink);
+          return { ...actual, remainingCargoWeightByLink };
+        });
+      try {
+        expect(() => executePreparedSameCurrencyTradePlan(world, input), label)
+          .toThrow(/committed cargo capacity does not match frozen dispatch/);
+        expect(spy, label).toHaveBeenCalledTimes(1);
+        expect({ world, input }, label).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(executePreparedSameCurrencyTradePlan(world, input), label).toEqual(control);
+    }
+  });
+
   it("authenticates persistent paid shipment metadata even with the original journal", () => {
     const f = fixture();
     const before = structuredClone({ world: f.world, input: f.input });
