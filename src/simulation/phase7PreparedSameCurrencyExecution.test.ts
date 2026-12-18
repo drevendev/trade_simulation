@@ -440,6 +440,15 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
       ["same-currency fee claims FX", rows => alterFee(rows, {
         fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]>,
       })],
+      ["fee claims physical good", rows => alterFee(rows, { goodId: GOOD })],
+      ["fee claims physical quantity", rows => alterFee(rows, { quantity: 2 })],
+      ["fee claims unit price", rows => alterFee(rows, { unitPrice: 3 })],
+      ["sale claims gross withholding", rows => rows.map(row => row.type === "TRADE_GOODS_SALE"
+        ? { ...row, grossMoneyAmount: 7 } : row)],
+      ["tariff claims assessed tax", rows => rows.map(row => row.type === "IMPORT_TARIFF"
+        ? { ...row, assessedTaxAmount: 1 } : row)],
+      ["tax claims second tax amount", rows => rows.map(row => row.type === "CONSUMPTION_TAX"
+        ? { ...row, taxAmount: 1 } : row)],
     ];
     for (const [label, corrupt] of cases) {
       const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")

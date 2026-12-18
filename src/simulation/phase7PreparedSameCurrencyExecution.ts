@@ -286,8 +286,13 @@ export function executePreparedSameCurrencyTradePlan(
             row.destinationRegionId !== candidate.destinationRegionId ||
             row.currencyId !== candidate.destinationCurrencyId ||
             row.fxSettlementId !== undefined ||
-            (part.type === "TRADE_GOODS_SALE" &&
-              row.unitPrice !== terms.sellerNetUnitPrice) ||
+            // Named direct payments are not withholding/assessment records.
+            row.grossMoneyAmount !== undefined ||
+            row.assessedTaxAmount !== undefined || row.taxAmount !== undefined ||
+            (part.type === "TRADE_GOODS_SALE"
+              ? row.unitPrice !== terms.sellerNetUnitPrice
+              : row.goodId !== undefined || row.quantity !== undefined ||
+                row.unitPrice !== undefined) ||
             row.moneyAmount !== part.amount || row.amount !== part.amount ||
             !row.source || actorRefKey(row.source) !== actorRefKey(lot.buyer) ||
             !row.destination || !part.recipient ||
