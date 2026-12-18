@@ -68,6 +68,14 @@ function nonnegative(value: number, field: string): void {
   if (!Number.isFinite(value) || value < 0) invalid(field + " must be finite and nonnegative");
 }
 
+// Physical dispatch/loss rows carry goods only, never monetary or FX evidence.
+function carriesPaymentFields(row: EconomicTransaction): boolean {
+  return row.currencyId !== undefined || row.moneyAmount !== undefined ||
+    row.grossMoneyAmount !== undefined || row.assessedTaxAmount !== undefined ||
+    row.taxAmount !== undefined || row.unitPrice !== undefined ||
+    row.fxSettlementId !== undefined;
+}
+
 /**
  * Re-plan from current owner-supplied budgets, re-preflight every matched lot
  * against LIVE stock/cash/capacity and only project residual intents after
@@ -224,6 +232,7 @@ export function executePreparedSameCurrencyTradePlan(
         dispatches[0]!.amount !== persisted.quantity ||
         dispatches[0]!.tick !== input.tick ||
         dispatches[0]!.phase !== 7 ||
+        carriesPaymentFields(dispatches[0]!) ||
         dispatches[0]!.transactionId !== `tx:${bundleId}:dispatch` ||
         dispatches[0]!.goodId !== candidate.goodId ||
         dispatches[0]!.sourceRegionId !== candidate.originRegionId ||
@@ -276,6 +285,7 @@ export function executePreparedSameCurrencyTradePlan(
             row.sourceRegionId !== candidate.originRegionId ||
             row.destinationRegionId !== candidate.destinationRegionId ||
             row.currencyId !== candidate.destinationCurrencyId ||
+            row.fxSettlementId !== undefined ||
             (part.type === "TRADE_GOODS_SALE" &&
               row.unitPrice !== terms.sellerNetUnitPrice) ||
             row.moneyAmount !== part.amount || row.amount !== part.amount ||
@@ -304,8 +314,7 @@ export function executePreparedSameCurrencyTradePlan(
           actualLoss.destinationRegionId !== loss.destinationRegionId ||
           !actualLoss.source || !loss.source ||
           actorRefKey(actualLoss.source) !== actorRefKey(loss.source) ||
-          actualLoss.destination !== undefined || actualLoss.currencyId !== undefined ||
-          actualLoss.moneyAmount !== undefined))) {
+          actualLoss.destination !== undefined || carriesPaymentFields(actualLoss)))) {
       invalid("committed physical loss does not match frozen dispatch bundle");
     }
     const debitAmounts = debitRows.map(row => row.moneyAmount ?? NaN);

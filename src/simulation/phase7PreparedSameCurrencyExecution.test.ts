@@ -437,6 +437,9 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
       ["wrong sale unit price", rows => rows.map(row => row.type === "TRADE_GOODS_SALE"
         ? { ...row, unitPrice: 4 } : row)],
       ["inconsistent amount observation", rows => alterFee(rows, { amount: 2 })],
+      ["same-currency fee claims FX", rows => alterFee(rows, {
+        fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]>,
+      })],
     ];
     for (const [label, corrupt] of cases) {
       const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
@@ -490,6 +493,15 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
       ["wrong good", { goodId: "good:forged" as typeof GOOD }],
       ["wrong source region", { sourceRegionId: dispatch.destinationRegionId! }],
       ["wrong destination region", { destinationRegionId: dispatch.sourceRegionId! }],
+      ["dispatch claims currency", { currencyId: f.dest.settlementCurrencyId }],
+      ["dispatch claims money", { moneyAmount: 2 }],
+      ["dispatch claims gross money", { grossMoneyAmount: 2 }],
+      ["dispatch claims assessed tax", { assessedTaxAmount: 2 }],
+      ["dispatch claims tax", { taxAmount: 2 }],
+      ["dispatch claims unit price", { unitPrice: 3 }],
+      ["dispatch claims FX", {
+        fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]>,
+      }],
     ];
     for (const [label, patch] of cases) {
       const spy = vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
@@ -545,6 +557,16 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
         ? { ...row, amount: 0.25, quantity: 0.25 } : row)],
       ["forged loss identity", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
         ? { ...row, transactionId: "tx:forged-loss" as Row["transactionId"] } : row)],
+      ["loss claims gross money", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, grossMoneyAmount: 2 } : row)],
+      ["loss claims assessed tax", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, assessedTaxAmount: 2 } : row)],
+      ["loss claims tax", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, taxAmount: 2 } : row)],
+      ["loss claims unit price", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, unitPrice: 3 } : row)],
+      ["loss claims FX", rows => rows.map(row => row.type === "GOODS_TRANSPORT_LOSS"
+        ? { ...row, fxSettlementId: "fxs:forged" as NonNullable<Row["fxSettlementId"]> } : row)],
       ["unrelated journal row", rows => [...rows, { ...loss, type: "SHIPMENT_DISPATCH",
         bundleId: "tb:unrelated" as NonNullable<Row["bundleId"]>,
         transactionId: "tx:unrelated" as Row["transactionId"] }]],
