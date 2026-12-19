@@ -7,6 +7,10 @@
  * both the returned WorldState and journal together, never an intermediate state.
  */
 import { actorRefKey } from "../domain/genesisLedger";
+import {
+  EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount,
+} from "../domain/exactStockAmount";
 import type { ShipmentId } from "../domain/id";
 import { readMarketActorInventory } from "./marketSettlementTransition";
 import { validateTradeShipmentRegistry, type TradeShipmentState } from "./tradeShipmentState";
@@ -75,19 +79,6 @@ function creditBuyer(world: WorldState, shipment: TradeShipmentState, epsilon: n
     default:
       return fail("beneficial owner has no goods inventory");
   }
-}
-
-/** Neumaier-accumulated receipts prevent individually small rounding losses adding up. */
-function compensatedAdd(previous: { sum: number; correction: number }, value: number) {
-  const sum = previous.sum + value;
-  const correction = previous.correction +
-    (Math.abs(previous.sum) >= Math.abs(value)
-      ? (previous.sum - sum) + value
-      : (value - sum) + previous.sum);
-  if (!Number.isFinite(sum) || !Number.isFinite(correction)) {
-    return fail("nonfinite cumulative delivery quantity");
-  }
-  return { sum, correction };
 }
 
 /**
@@ -203,9 +194,10 @@ export function deliverDueTradeShipments(
     priorIds.add(transaction.transactionId);
   }
   const priorBundles = new Set(request.priorTransactions.map(tx => tx.bundleId));
+  const tolerance = exactFromNumber(epsilon);
+  const negativeTolerance = exactNegate(tolerance);
   const totals = new Map<string, {
-    first: number; sum: number; correction: number;
-    last: number;
+    first: number; sum: ExactStockAmount; last: number;
   }>();
   let working = world;
   const newTransactions: EconomicTransaction[] = [];
@@ -219,12 +211,12 @@ export function deliverDueTradeShipments(
       shipment.destinationInventoryBucket + "|" + shipment.goodId;
     const before = readMarketActorInventory(working, shipment.beneficialOwner,
       shipment.destinationInventoryBucket, "buyer").get(shipment.goodId) ?? 0;
-    const previous = totals.get(key) ?? { first: before, sum: 0, correction: 0, last: before };
+    const previous = totals.get(key) ?? { first: before, sum: EXACT_ZERO, last: before };
     working = creditBuyer(working, shipment, epsilon);
     const last = readMarketActorInventory(working, shipment.beneficialOwner,
       shipment.destinationInventoryBucket, "buyer").get(shipment.goodId) ?? 0;
     totals.set(key, { first: previous.first,
-      ...compensatedAdd(previous, shipment.quantity), last });
+      sum: exactAdd(previous.sum, exactFromNumber(shipment.quantity)), last });
     newTransactions.push({
       tick: request.tick, phase: request.phase,
       type: "SHIPMENT_DELIVERY", transactionId, bundleId,
@@ -237,9 +229,13 @@ export function deliverDueTradeShipments(
         "_STOCK:" + shipment.id,
     });
   }
-  for (const { first, last, sum, correction } of totals.values()) {
-    if (!Number.isFinite(last - first) ||
-        Math.abs((last - first) - (sum + correction)) > epsilon) {
+  // Compare both sides as exact dyads; rounding the compensated sum or the
+  // endpoint difference first can hide a cumulative physical-stock error.
+  for (const { first, last, sum } of totals.values()) {
+    const observed = exactSubtract(exactFromNumber(last), exactFromNumber(first));
+    const drift = exactSubtract(observed, sum);
+    if (exactCompare(drift, tolerance) > 0 ||
+        exactCompare(drift, negativeTolerance) < 0) {
       return fail("cumulative destination goods credit loses quantity precision");
     }
   }
