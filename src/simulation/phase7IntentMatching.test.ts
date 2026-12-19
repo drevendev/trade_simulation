@@ -72,6 +72,53 @@ const match = (requests: readonly Phase7ActorMatchRequest[], b: Phase7ActorMatch
   matchPhase7ActorIntents(requests, b, 1e-9, 1e-9, 1e-9);
 
 describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
+
+  for (const side of ["stock", "wallet"] as const) {
+    it("refuses exact physical " + side + " overcommit in concrete lots despite balanced shares", () => {
+      const first = [0.03, 0.09, 0.88];
+      const second = [0.03, 0.74, 0.23];
+      const sellers = (side === "stock" ? second : first).map((q, i) => seller("s" + i, q));
+      const buyers = (side === "stock" ? first : second).map((q, i) => buyer("b" + i, q));
+      const physical = budgets(sellers, buyers);
+      const cash = new Map(buyers.map(b =>
+        [phase7BuyerActorCashKey(b.intent.actor, currency), b.residualQuantity] as const));
+      const expected = side === "stock" ? "seller endpoint" : "buyer wallet";
+      for (const reverse of [false, true]) {
+        const input = request("a", 1,
+          reverse ? [...sellers].reverse() : sellers,
+          reverse ? [...buyers].reverse() : buyers);
+        const b: Phase7ActorMatchBudgets = {
+          sellerExportableByEndpoint: new Map(reverse
+            ? [...physical.sellerExportableByEndpoint].reverse() : physical.sellerExportableByEndpoint),
+          buyerCashByActorCurrency: new Map(reverse ? [...cash].reverse() : cash),
+        };
+        const before = structuredClone({ input, b });
+        expect(() => match([input], b)).toThrow("Phase-7 concrete " + expected + " exceeds exact opening budget");
+        expect({ input, b }).toEqual(before);
+      }
+    });
+  }
+
+  it("accepts exactly representable concrete lots with independent physical owners", () => {
+    const sellers = [seller("s0", 0.25), seller("s1", 0.75)];
+    const buyers = [buyer("b0", 0.5), buyer("b1", 0.5)];
+    const b = {
+      sellerExportableByEndpoint: budgets(sellers, buyers).sellerExportableByEndpoint,
+      buyerCashByActorCurrency: new Map(buyers.map(x =>
+        [phase7BuyerActorCashKey(x.intent.actor, currency), x.residualQuantity] as const)),
+    };
+    const before = structuredClone(b);
+    const out = match([request("a", 1, sellers, buyers)], b);
+    expect(out.lots.map(lot => [lot.sellerIntentId, lot.buyerIntentId, lot.quantity])).toEqual([
+      ["mi:s0", "mi:b0", 0.25], ["mi:s1", "mi:b0", 0.25], ["mi:s1", "mi:b1", 0.5],
+    ]);
+    for (const remaining of [out.remainingSellerByEndpoint, out.remainingBuyerCashByActorCurrency]) {
+      expect([...remaining.values()]).toEqual([0, 0]);
+    }
+    expect(match([request("a", 1, [...sellers].reverse(), [...buyers].reverse())], b)).toEqual(out);
+    expect(b).toEqual(before);
+  });
+
   it("proportionally splits both sides, emits O(S+B) stable matched lots and preserves ownership/buckets", () => {
     const sa = seller("sa", 6), sb = seller("sb", 4);
     const ba = buyer("ba", 2.5), bb = buyer("bb", 7.5);
@@ -484,6 +531,56 @@ describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
     expect([...balances.sellerExportableByEndpoint.entries()]).toEqual(originalStock);
     expect([...balances.buyerCashByActorCurrency.entries()]).toEqual(originalCash);
   });
+
+  for (const resource of ["stock", "wallet"] as const) {
+    for (const tail of [0.3, 0.25]) {
+      it(`reconciles cumulative ${resource} after a large exact plan (tail ${tail})`, () => {
+        const large = 1e16;
+        const bigSeller = seller("prefix-s", large);
+        const initialBuyer = buyer("prefix-b", large);
+        const bigBuyer = {
+          ...initialBuyer,
+          intent: { ...initialBuyer.intent, maxSpend: large },
+          remainingBuyerSpend: large,
+        };
+        const prefix = request("a", large, [bigSeller], [bigBuyer]);
+        const largePlan = { ...prefix, candidate: { ...prefix.candidate, maximumOwnQuantity: large } };
+        const smallSellers = ["b", "c"].map((id) => seller("tail-s-" + id, tail));
+        const smallBuyers = ["b", "c"].map((id) => buyer("tail-b-" + id, tail));
+        const smallPlans = smallSellers.map((s, i) =>
+          request(["b", "c"][i]!, tail, [s], [smallBuyers[i]!]));
+        const stock = new Map<string, number>([[phase7SellerEndpointKey(bigSeller.intent), large]]);
+        const cash = new Map<string, number>([[phase7BuyerActorCashKey(bigBuyer.intent.actor, currency), large]]);
+        for (const s of smallSellers) {
+          stock.set(phase7SellerEndpointKey(s.intent), resource === "stock" ? 10_000_000 : tail);
+        }
+        for (const b of smallBuyers) {
+          cash.set(phase7BuyerActorCashKey(b.intent.actor, currency), resource === "wallet" ? 10_000_000 : tail);
+        }
+        const balances = { sellerExportableByEndpoint: stock, buyerCashByActorCurrency: cash };
+        const stockBefore = [...stock];
+        const cashBefore = [...cash];
+        // Each separate debit is within the existing tolerance.
+        expect(match([largePlan], balances).lots).toHaveLength(1);
+        for (const plan of smallPlans) expect(match([plan], balances).lots).toHaveLength(1);
+        const plans = [largePlan, ...smallPlans];
+        if (tail === 0.3) {
+          // A Number sum of the large prefix and the two small debits erases
+          // their combined error (~1.49e-9), which exceeds the single 1e-9 bound.
+          for (const ordered of [plans, [...plans].reverse()]) {
+            expect(() => match(ordered, balances))
+              .toThrow(/cumulative observable actor debits cannot reconcile reservations/);
+          }
+        } else {
+          const result = match(plans, balances);
+          expect(result.lots.map((lot) => lot.quantity)).toEqual([large, tail, tail]);
+          expect(match([...plans].reverse(), balances).lots).toEqual(result.lots);
+        }
+        expect([...stock]).toEqual(stockBefore);
+        expect([...cash]).toEqual(cashBefore);
+      });
+    }
+  }
 
   it("refuses opposite cumulative seller-intent drift hidden by one shared endpoint", () => {
     // Opposite 0.7 and 0.3 rounding errors cancel at the physical endpoint,
