@@ -250,7 +250,7 @@ export function executeM5AutonomousRegionalTradeTick(
     // Publish the same Phase-8 physical purchase and market state exactly once.
     return applyMarketStateTransition(applyMarketSettlementTransition(world, context), context);
   };
-  return executeM5CanonicalIntakeTradeTick(
+  const result = executeM5CanonicalIntakeTradeTick(
     openingWorld,
     tickNumber,
     handler,
@@ -283,4 +283,10 @@ export function executeM5AutonomousRegionalTradeTick(
       originalFxDemand = new Map(flows);
     },
   );
+  // The final diagnostic observer runs after Phase-15 transition validation.
+  // Do not return a successful tick with its published FX demand evidence altered.
+  if (fxOpening !== undefined && result.reconciliationErrors === null) {
+    assertOriginalFxDemandAtPublication(result.context.phase7DesiredFxFlowByLotOrdinal);
+  }
+  return result;
 }
