@@ -260,7 +260,7 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(world.productionUnits.get(seller.productionUnitId)?.inputInventory.get(IRON)).toBe(10);
     expect(world.shipments?.size ?? 0).toBe(0);
   });
-  it.each([10, 12, 15])("refuses replacement or mutation of privately owned FX demand in phase %s", (phase) => {
+  it.each([10, 12, 15, "after-15"] as const)("refuses replacement or mutation of privately owned FX demand in phase %s", (phase) => {
     const f = fixture();
     const pair = [...f.world.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()])
       .find(p => (p.baseCurrencyId === f.source.settlementCurrencyId && p.quoteCurrencyId === f.destination.settlementCurrencyId) ||
@@ -293,7 +293,16 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
         if (evidence instanceof Map) evidence.clear();
       }
       return w;
-    }, options)).toThrow(phase === 10
+    }, options, (p, _before, _after, ctx) => {
+      if (p === 15 && phase === "after-15") {
+        expect(ctx.fxMonetaryClose?.activateTick).toBe(8);
+        const evidence = ctx.phase7DesiredFxFlowByLotOrdinal;
+        expect(evidence).toBeInstanceOf(Map);
+        expect(evidence?.size).toBeGreaterThan(0);
+        attempted = true;
+        if (evidence instanceof Map) evidence.clear();
+      }
+    })).toThrow(phase === 10
       ? "M5 FX close forbids externally supplied monetary close evidence"
       : "M5 FX close original desired flow evidence changed after Phase 11");
     expect(attempted).toBe(true);
