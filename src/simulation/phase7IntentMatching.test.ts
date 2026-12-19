@@ -1,11 +1,13 @@
 /** M5 #670: pure actor-level Phase-7 intent matching and residual ledgers. */
 import { describe, expect, it } from "vitest";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract } from "../domain/exactStockAmount";
 import type { CohortId, CurrencyId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
 import { createMarketIntentId, type MarketIntent } from "./marketIntent";
 import type { Phase7EligibleTradeCandidate } from "./tradeCandidateSelection";
 import type { Phase7AggregateReservation } from "./phase7AggregateReservation";
 import {
   matchPhase7ActorIntents, phase7BuyerActorCashKey, phase7SellerEndpointKey,
+  Phase7ConcreteIntentBudgetError,
   type Phase7ActorMatchRequest, type Phase7ActorResidualIntent, type Phase7ActorMatchBudgets,
 } from "./phase7IntentMatching";
 
@@ -70,6 +72,230 @@ function budgets(
 }
 const match = (requests: readonly Phase7ActorMatchRequest[], b: Phase7ActorMatchBudgets) =>
   matchPhase7ActorIntents(requests, b, 1e-9, 1e-9, 1e-9);
+
+describe("M5 #1300 concrete lot intent authorization", () => {
+  for (const kind of ["seller intent", "buyer intent", "buyer intent spend"] as const) {
+    it("refuses exact " + kind + " overcommit even with ample physical owner balances", () => {
+      const first = [0.03, 0.09, 0.88];
+      const second = [0.03, 0.74, 0.23];
+      const sellers = (kind === "seller intent" ? second : first).map((q, i) => seller("s" + i, q));
+      const buyers = (kind === "seller intent" ? first : second).map((q, i) => {
+        const b = buyer("b" + i, kind === "buyer intent spend" ? 1 : q);
+        return kind === "buyer intent spend"
+          ? { ...b, intent: { ...b.intent, maxSpend: q }, remainingBuyerSpend: q }
+          : b;
+      });
+      const balances = budgets(sellers, buyers, 100, 100);
+      for (const reverse of [false, true]) {
+        const input = request("a", 1, reverse ? [...sellers].reverse() : sellers,
+          reverse ? [...buyers].reverse() : buyers);
+        const before = structuredClone({ input, balances });
+        let failure: unknown;
+        try { match([input], balances); } catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+        expect(failure).toMatchObject({
+          tradePlanId: "a", budgetKind: kind,
+          message: "Phase-7 concrete " + kind + " exceeds exact opening budget",
+        });
+        expect({ input, balances }).toEqual(before);
+      }
+    });
+  }
+
+
+  it("identifies the failing ranked plan after an independent successful prefix", () => {
+    const prefixSeller = seller("prefix-s", 0.25);
+    const prefixBuyer = buyer("prefix-b", 0.25);
+    const sellers = [0.03, 0.09, 0.88].map((q, i) => seller("s" + i, q));
+    const buyers = [0.03, 0.74, 0.23].map((q, i) => buyer("b" + i, q));
+    const balances = budgets([prefixSeller, ...sellers], [prefixBuyer, ...buyers], 100, 100);
+    const prefix = request("a", 0.25, [prefixSeller], [prefixBuyer]);
+    const saturated = request("b", 1, sellers, buyers);
+    expect(match([prefix], balances).lots.map(lot => lot.quantity)).toEqual([0.25]);
+    for (const input of [[prefix, saturated], [saturated, prefix]]) {
+      const before = structuredClone({ input, balances });
+      let failure: unknown;
+      try { match(input, balances); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+      expect(failure).toMatchObject({
+        tradePlanId: "b", intentId: "mi:b1", budgetKind: "buyer intent",
+      });
+      expect({ input, balances }).toEqual(before);
+    }
+    let invalid: unknown;
+    try { match([prefix, prefix], balances); } catch (error) { invalid = error; }
+    expect(invalid).toBeInstanceOf(Error);
+    expect(invalid).not.toBeInstanceOf(Phase7ConcreteIntentBudgetError);
+  });
+
+  // An upstream owner can reduce the ceiling BEFORE reservation. Keep the
+  // strict saturated refusals above: this is not permission to clip them.
+  // The chosen ceiling is four adjacent binary64 steps below 1. Its four
+  // lots have no unobservable dust payment at these three quote prices.
+  for (const quote of [0.089, 0.3, 1]) {
+    for (const swap of [false, true]) {
+      it(`accepts an externally sized fractional reservation at quote ${quote}, swapped=${swap}`, () => {
+        const first = [0.03, 0.09, 0.88];
+        const second = [0.03, 0.74, 0.23];
+        const sellers = (swap ? second : first).map((q, i) => seller("s" + i, q));
+        const buyers = (swap ? first : second).map((q, i) => {
+          const b = buyer("b" + i, q);
+          return { ...b, intent: { ...b.intent, maxSpend: q * quote },
+            remainingBuyerSpend: q * quote };
+        });
+        const balances = budgets(sellers, buyers, 100, 100);
+        const sized = (quantity: number) => {
+          const base = request("a", quantity, sellers, buyers);
+          return { ...base, landedGrossUnitCostDest: quote,
+            reservation: { ...base.reservation, buyerCashReservedDest: quantity * quote } };
+        };
+        const saturated = sized(1);
+        expect(() => match([saturated], balances))
+          .toThrow(/exceeds exact opening budget/);
+
+        const quantity = 0.9999999999999996;
+        const input = sized(quantity);
+        const before = structuredClone({ input, balances });
+        const out = match([input], balances);
+        expect(out.lots.map(lot => lot.quantity)).toEqual([
+          0.029999999999999985, 0.08999999999999996,
+          0.6499999999999997, 0.22999999999999987,
+        ]);
+        expect(match([{ ...input, sellers: [...sellers].reverse(),
+          buyers: [...buyers].reverse() }], balances)).toEqual(out);
+
+        const exactSum = (values: readonly number[]) =>
+          values.reduce((total, value) => exactAdd(total, exactFromNumber(value)), EXACT_ZERO);
+        const tolerance = exactFromNumber(1e-9);
+        // Verify the emitted lots, not the provisional proportional shares.
+        // Also check each positive debit progresses both the receipt-order
+        // remaining Number balance and cumulative Number accumulator.
+        const assertDebits = (opening: number, debits: readonly number[], closing: number) => {
+          expect(debits.length).toBeGreaterThan(0);
+          const total = exactSum(debits);
+          expect(exactCompare(total, exactFromNumber(opening))).toBeLessThanOrEqual(0);
+          let remaining = opening;
+          let accumulated = 0;
+          for (const debit of debits) {
+            expect(debit).toBeGreaterThan(0);
+            expect(debit).toBeLessThanOrEqual(remaining);
+            const next = remaining - debit;
+            const sum = accumulated + debit;
+            expect(next).toBeLessThan(remaining);
+            expect(sum).toBeGreaterThan(accumulated);
+            expect(Math.abs((remaining - next) - debit)).toBeLessThanOrEqual(1e-9);
+            expect(Math.abs((sum - accumulated) - debit)).toBeLessThanOrEqual(1e-9);
+            expect(Math.abs((opening - next) - sum)).toBeLessThanOrEqual(1e-9);
+            remaining = next;
+            accumulated = sum;
+          }
+          const error = exactSubtract(
+            exactSubtract(exactFromNumber(opening), exactFromNumber(closing)), total,
+          );
+          expect(exactCompare(error, tolerance)).toBeLessThanOrEqual(0);
+          expect(exactCompare(error, exactNegate(tolerance))).toBeGreaterThanOrEqual(0);
+        };
+        assertDebits(quantity, out.lots.map(lot => lot.quantity), 0);
+        assertDebits(quantity * quote, out.lots.map(lot => lot.quantity * quote), 0);
+        for (const s of sellers) {
+          const amounts = out.lots.filter(lot => lot.sellerIntentId === s.intent.id)
+            .map(lot => lot.quantity);
+          assertDebits(s.residualQuantity, amounts, out.remainingSellerByIntent.get(s.intent.id)!);
+          const key = phase7SellerEndpointKey(s.intent);
+          assertDebits(100, amounts, out.remainingSellerByEndpoint.get(key)!);
+        }
+        for (const b of buyers) {
+          const amounts = out.lots.filter(lot => lot.buyerIntentId === b.intent.id)
+            .map(lot => lot.quantity);
+          const payments = amounts.map(q => q * quote);
+          assertDebits(b.residualQuantity, amounts, out.remainingBuyerByIntent.get(b.intent.id)!);
+          assertDebits(b.remainingBuyerSpend, payments, out.remainingBuyerSpendByIntent.get(b.intent.id)!);
+          const key = phase7BuyerActorCashKey(b.intent.actor, currency);
+          assertDebits(100, payments, out.remainingBuyerCashByActorCurrency.get(key)!);
+        }
+        expect({ input, balances }).toEqual(before);
+      });
+    }
+  }
+
+  it("accepts exact split lots and reconciles each quantity and spend residual", () => {
+    const sellers = [seller("s0", 0.25), seller("s1", 0.75)];
+    const buyers = [0.5, 0.5].map((q, i) => {
+      const b = buyer("b" + i, q);
+      return { ...b, intent: { ...b.intent, maxSpend: q }, remainingBuyerSpend: q };
+    });
+    const balances = budgets(sellers, buyers, 100, 100);
+    const input = request("a", 1, sellers, buyers);
+    const before = structuredClone({ input, balances });
+    const result = match([input], balances);
+    expect(result.lots.map(lot => [lot.sellerIntentId, lot.buyerIntentId, lot.quantity])).toEqual([
+      ["mi:s0", "mi:b0", 0.25], ["mi:s1", "mi:b0", 0.25], ["mi:s1", "mi:b1", 0.5],
+    ]);
+    for (const residual of [result.remainingSellerByIntent, result.remainingBuyerByIntent,
+      result.remainingBuyerSpendByIntent]) {
+      expect([...residual.values()]).toEqual([0, 0]);
+    }
+    expect(match([request("a", 1, [...sellers].reverse(), [...buyers].reverse())], balances))
+      .toEqual(result);
+    expect({ input, balances }).toEqual(before);
+  });
+});
+
+describe("M5 #1300 exact cumulative per-intent commitments", () => {
+  const opening = 110_000_000;
+  const prefix = 100_000_000;
+  const physical = prefix + 1;
+  const labels = ["seller intent", "buyer intent", "buyer intent spend"] as const;
+
+  function fixture(label: typeof labels[number], tails: readonly number[]) {
+    const s = seller("masked-intent-s", label === "seller intent" ? opening : physical);
+    const originalBuyer = buyer("masked-intent-b", label === "buyer intent" ? opening : physical);
+    const spend = label === "buyer intent spend" ? opening : physical;
+    const b = { ...originalBuyer, intent: { ...originalBuyer.intent, maxSpend: spend },
+      remainingBuyerSpend: spend };
+    // Only the selected intent has a large closing balance; physical owners
+    // and the other commitments finish near one unit and reconcile independently.
+    const balances = budgets([s], [b], physical, physical);
+    const plans = [prefix, ...tails].map((quantity, i) => {
+      const plan = request(String.fromCharCode(97 + i), quantity, [s], [b]);
+      return { ...plan, candidate: { ...plan.candidate, maximumOwnQuantity: prefix } };
+    });
+    return { s, b, balances, plans };
+  }
+
+  for (const label of labels) {
+    it("refuses masked cumulative " + label + " drift in either plan order", () => {
+      const { balances, plans } = fixture(label, [0.3, 0.3]);
+      const stock = [...balances.sellerExportableByEndpoint];
+      const cash = [...balances.buyerCashByActorCurrency];
+      // The large prefix hides two ~7.45e-10 tail errors from a Number sum.
+      for (const orderedPlans of [plans, [...plans].reverse()]) {
+        expect(() => match(orderedPlans, balances))
+          .toThrow("Phase-7 cumulative observable " + label + " debits cannot reconcile allocations");
+      }
+      expect([...balances.sellerExportableByEndpoint]).toEqual(stock);
+      expect([...balances.buyerCashByActorCurrency]).toEqual(cash);
+    });
+
+    it("accepts one tolerated tail and exact fractional tails for " + label, () => {
+      for (const tails of [[0.3], [0.25, 0.25]]) {
+        const { s, b, balances, plans } = fixture(label, tails);
+        const stock = [...balances.sellerExportableByEndpoint];
+        const cash = [...balances.buyerCashByActorCurrency];
+        const result = match(plans, balances);
+        expect(match([...plans].reverse(), balances)).toEqual(result);
+        expect(result.lots.map(lot => lot.quantity)).toEqual([prefix, ...tails]);
+        const closing = tails.reduce((left, use) => left - use, opening - prefix);
+        const actual = label === "seller intent" ? result.remainingSellerByIntent.get(s.intent.id)
+          : label === "buyer intent" ? result.remainingBuyerByIntent.get(b.intent.id)
+            : result.remainingBuyerSpendByIntent.get(b.intent.id);
+        expect(actual).toBe(closing);
+        expect([...balances.sellerExportableByEndpoint]).toEqual(stock);
+        expect([...balances.buyerCashByActorCurrency]).toEqual(cash);
+      }
+    });
+  }
+});
 
 describe("M5 #670 Phase-7 real owner-intent decomposition", () => {
   it("proportionally splits both sides, emits O(S+B) stable matched lots and preserves ownership/buckets", () => {
