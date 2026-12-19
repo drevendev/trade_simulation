@@ -29,7 +29,8 @@ import type {
 } from "./phase7LiveWorldPlan";
 import { deliverDueTradeShipments } from "./tradeShipmentDelivery";
 import { quotePhase7ActualMatchedLots } from "./phase7ActualLotQuote";
-import { reservePhase7QuotedFxLots } from "./phase7AutoFxReservations";
+import { reservePhase7QuotedFxLots, type Phase7DesiredFxFlow } from "./phase7AutoFxReservations";
+import { previewPhase7LivePreFxCurrencyDemand } from "./phase7LivePreFxCurrencyDemand";
 import type { FxReservation } from "./fxQuoteReservation";
 import { derivePhase7PostProcurementIntents } from "./phase7PostProcurementIntents";
 import {
@@ -308,6 +309,7 @@ export function executeM5LiveQuotedTradeTick(
   phase1TariffLawProvider?: Phase7Phase1TariffLawProvider,
   phase1TradeLawProvider?: Phase7Phase1TradeLawProvider,
   phase1ConsumptionTaxProvider?: TaxPolicyProvider,
+  captureOriginalFxDemand?: (flows: ReadonlyMap<number, Phase7DesiredFxFlow>) => void,
 ): StatefulTickExecutionResult {
   // Phase-1 captures the only authoritative law rates. The context exposes a
   // separate read-only copy for handlers, never the private settlement source.
@@ -428,6 +430,10 @@ export function executeM5LiveQuotedTradeTick(
               ? request.policy.phase1ConsumptionTaxes : capturedPhase1ConsumptionTaxes,
             transportFeeCostPolicy: request.policy.transportFeeCostPolicy,
           };
+          // Capture complete desired flow on the same live inputs before any
+          // liquidity-capped matching or reservation, only for the close owner.
+          const originalDesired = captureOriginalFxDemand === undefined ? undefined
+            : previewPhase7LivePreFxCurrencyDemand(world, pricing, request.plan);
           let fxReservationByLotOrdinal: ReadonlyMap<number, FxReservation>;
           if (request.dispatch.autoReserveFx === true) {
             if ("fxReservationByLotOrdinal" in request.dispatch) {
@@ -457,6 +463,12 @@ export function executeM5LiveQuotedTradeTick(
           const committed = executePhase7LiveQuotedMixedTradePlan(
             world, pricing, request.plan, state,
           );
+          if (originalDesired !== undefined) {
+            // Original lot ordinals are independent of final dispatch ordinals.
+            // Values are frozen by the preview; the close owner gets a fresh map.
+            captureOriginalFxDemand!(new Map(originalDesired.map((lot, ordinal) =>
+              [ordinal, lot] as const)));
+          }
           world = committed.world;
           nextContext = {
             ...context,
@@ -634,6 +646,7 @@ export function executeM5CanonicalIntakeTradeTick(
   phase1TradeLawProvider?: Phase7Phase1TradeLawProvider,
   phase1ConsumptionTaxProvider?: TaxPolicyProvider,
   canonicalPhase6PriceConfig?: Phase6PriceConfig,
+  captureOriginalFxDemand?: (flows: ReadonlyMap<number, Phase7DesiredFxFlow>) => void,
 ): StatefulTickExecutionResult {
   const phaseHandler = canonicalPhase6PriceConfig === undefined
     ? handler
@@ -742,5 +755,6 @@ export function executeM5CanonicalIntakeTradeTick(
     phase1TariffLawProvider,
     phase1TradeLawProvider,
     phase1ConsumptionTaxProvider,
+    captureOriginalFxDemand,
   );
 }
