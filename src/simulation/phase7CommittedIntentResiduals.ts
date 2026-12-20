@@ -163,6 +163,24 @@ function floorNonnegativeExact(remaining: ExactStockAmount): number {
   return cap;
 }
 
+/** Choose a final planning projection only after the per-receipt checks.
+ * Sequential rounding is diagnostic: use the greatest conservative binary64
+ * remainder if the sequential result is outward or loses the cumulative
+ * precision budget. The caller still enforces the exact opening and absolute
+ * cumulative gates, including the refusal when no such projection exists.
+ */
+function selectConservativeResidual(
+  initial: number, sequential: number, committed: ExactStockAmount, epsilon: number,
+): number {
+  const exactRemaining = exactSubtract(exactFromNumber(initial), committed);
+  // Preserve the detailed exact-opening overspend error in the caller.
+  if (exactCompare(exactRemaining, EXACT_ZERO) < 0) return sequential;
+  const gap = exactSubtract(exactRemaining, exactFromNumber(sequential));
+  if (exactCompare(gap, EXACT_ZERO) >= 0 &&
+      exactCompare(gap, exactFromNumber(epsilon)) <= 0) return sequential;
+  return floorNonnegativeExact(exactRemaining);
+}
+
 function assertCumulativeDebit(
   initial: number,
   final: number,
@@ -287,33 +305,25 @@ export function projectPhase8CommittedTradeResiduals(
   }
 
   // A fixed absolute tolerance is a TOTAL conservation budget per intent,
-  // not a fresh permission to lose up to epsilon on each shipment. In
-  // particular, 10_000_000 - 0.3 - 0.3 over-debits by >1e-9 although each
-  // of the two individual binary64 subtractions is within 1e-9.
+  // not a fresh permission to lose up to epsilon on each shipment. After
+  // all per-receipt checks, final carry must be conservative and satisfy
+  // the cumulative gate; intermediate sequential drift alone is not a
+  // refusal if an admissible final representation exists (Handoff/04 §6).
   for (const [id, total] of committedQuantities) {
     const first = initial.get(id);
     const last = remaining.get(id);
     if (!first || !last) {
       throw new Error("Phase-7 committed residual lost intent during reconciliation");
     }
+    const conservative = selectConservativeResidual(
+      first.desiredQuantity, last.desiredQuantity, total, numeric.quantityEpsilon,
+    );
     assertCumulativeDebit(
-      first.desiredQuantity, last.desiredQuantity, total,
+      first.desiredQuantity, conservative, total,
       numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
       id, orderedLots,
     );
-    // Phase-8 demand/supply is a planning authority. As with maxSpend,
-    // a rounded remainder must not authorize more than the opening intent
-    // less its exact committed receipts. Retain the cumulative precision gate.
-    const exactRemaining = exactSubtract(exactFromNumber(first.desiredQuantity), total);
-    if (exactCompare(exactFromNumber(last.desiredQuantity), exactRemaining) > 0) {
-      const conservative = floorNonnegativeExact(exactRemaining);
-      assertCumulativeDebit(
-        first.desiredQuantity, conservative, total,
-        numeric.quantityEpsilon, first.side === "SELL" ? "seller quantity" : "buyer quantity",
-        id, orderedLots,
-      );
-      remaining.set(id, { ...last, desiredQuantity: conservative });
-    }
+    remaining.set(id, { ...last, desiredQuantity: conservative });
   }
   for (const [id, total] of committedBuyerSpend) {
     const first = initial.get(id);
@@ -321,23 +331,14 @@ export function projectPhase8CommittedTradeResiduals(
     if (!first || !last || first.maxSpend === undefined || last.maxSpend === undefined) {
       throw new Error("Phase-7 committed residual lost BUY cash during reconciliation");
     }
-    assertCumulativeDebit(
+    const conservative = selectConservativeResidual(
       first.maxSpend, last.maxSpend, total, numeric.moneyEpsilon,
+    );
+    assertCumulativeDebit(
+      first.maxSpend, conservative, total, numeric.moneyEpsilon,
       "buyer destination-currency spend", id, orderedLots,
     );
-    // The Phase-8 maxSpend is a new spending authority, not merely an
-    // observation of the rounded Phase-7 subtraction. Never publish an
-    // outward-rounded remainder. Preserve the existing conservative residual
-    // and both the per-receipt and cumulative precision checks.
-    const exactRemaining = exactSubtract(exactFromNumber(first.maxSpend), total);
-    if (exactCompare(exactFromNumber(last.maxSpend), exactRemaining) > 0) {
-      const conservative = floorNonnegativeExact(exactRemaining);
-      assertCumulativeDebit(
-        first.maxSpend, conservative, total, numeric.moneyEpsilon,
-        "buyer destination-currency spend", id, orderedLots,
-      );
-      remaining.set(id, { ...last, maxSpend: conservative });
-    }
+    remaining.set(id, { ...last, maxSpend: conservative });
   }
 
   return stableOrderBy(remaining.values(), (intent) => intent.id);
