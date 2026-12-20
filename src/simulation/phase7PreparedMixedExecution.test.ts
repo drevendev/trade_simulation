@@ -1089,7 +1089,7 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     const fees = variedFees ? [0.6, 0.01, 0.5] : [0.5, 0.5, 0.5];
     // SLOPSTER's complementary witness: only plan b's unit tax changes.
     // The tight named-leg total is predicted to fit exactly while the final
-    // rounded scalar is above the exact remainder. Do not prescribe policy here.
+    // rounded scalar is above the exact remainder. Handoff/04 §6 governs.
     const taxes = namedAuthorized
       ? [0.2500000000000022, 0.25, 0.25]
       : Array(3).fill(terms.consumptionTaxPerUnitDest);
@@ -1303,31 +1303,20 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
       expect(tightPrefixes.every(prefix => prefix.grossWithinExact)).toBe(true);
     }
     if (namedAuthorized) {
-      // Characterization of current draft behavior, NOT an acceptance criterion
-      // or a decision that rounded scalar gross owns spending authority.
+      // Handoff/04 §6: authenticated journal debits own the hard bound.
       expect(tightCap).toBe(4.003);
       expect(exactTight).toBe(0n);
       expect(tightPrefixes.filter(prefix => prefix.crossing).map(prefix => prefix.shipmentId))
         .toEqual([ids[2]]);
       expect(tightPrefixes.filter(prefix => !prefix.grossWithinExact).map(prefix => prefix.shipmentId))
         .toEqual([ids[2]]);
-      const currentRefusal = /committed residual buyer destination-currency spend exceeds remaining intent budget/;
-      const reversedTight = {
-        ...reversed, phase8MainIntents: [...tight.phase8MainIntents].reverse(),
-      };
       const reversedInsufficient = {
         ...reversed, phase8MainIntents: [...insufficient.phase8MainIntents].reverse(),
       };
-      const refusedBefore = structuredClone({ reversedTight, reversedInsufficient });
-      for (const candidate of [tight, reversedTight, insufficient, reversedInsufficient]) {
-        expect(() => executePreparedCrossCurrencyTradePlan(world, candidate)).toThrow(currentRefusal);
-      }
-      expect({ reversedTight, reversedInsufficient }).toEqual(refusedBefore);
-      expect(tight).toEqual(tightBefore);
-      expect(insufficient).toEqual(insufficientBefore);
-      expect({ world, input, reversed }).toEqual(before);
-      expect(executePreparedCrossCurrencyTradePlan(world, input)).toEqual(result);
-      return;
+      const refusedBefore = structuredClone(reversedInsufficient);
+      expect(() => executePreparedCrossCurrencyTradePlan(world, reversedInsufficient))
+        .toThrow(/committed residual buyer destination-currency spend exceeds (remaining|exact opening) intent budget/);
+      expect(reversedInsufficient).toEqual(refusedBefore);
     }
     const tightlyAuthorized = executePreparedCrossCurrencyTradePlan(world, tight);
     expect(tightlyAuthorized.committedLots).toEqual(result.committedLots);
@@ -1335,6 +1324,11 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
     expect(tightlyAuthorized.world.shipments).toEqual(result.world.shipments);
     const tightCarry = tightlyAuthorized.phase8MainIntents.find(intent => intent.id === buyer.id)!;
     expect(units(tightCarry.maxSpend!) + committedCash).toBeLessThanOrEqual(units(tightCap));
+    if (namedAuthorized) {
+      expect(tightCarry.maxSpend).toBe(0);
+      expect(tightCarry.desiredQuantity).toBe(0);
+      expect(committedCash).toBe(units(tightCap));
+    }
     expect(executePreparedCrossCurrencyTradePlan(world, {
       ...reversed, phase8MainIntents: [...tight.phase8MainIntents].reverse(),
     })).toEqual(tightlyAuthorized);
