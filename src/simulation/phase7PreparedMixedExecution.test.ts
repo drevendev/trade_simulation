@@ -1363,25 +1363,30 @@ describe("M5 #673 shared buyer-wallet and directed-route adversarial regressions
         };
         const candidatesBefore = structuredClone({ candidate, reverseCandidate });
         if (opening === 10_000_000) {
-          // Each receipt fits the absolute tolerance, but their cumulative
-          // signed drift exceeds it. Neither input ordering may publish carry.
+          // The sequential observation violates the cumulative tolerance,
+          // but an admissible final conservative carry exists (Handoff/04 §6).
           expect(abs(cumulativeError)).toBeGreaterThan(tolerance);
-          for (const ordered of [candidate, reverseCandidate]) {
-            expect(() => executePreparedCrossCurrencyTradePlan(world, ordered))
-              .toThrow(/committed residual buyer destination-currency spend cumulative binary64 debit precision/);
-          }
         } else {
           expect(abs(cumulativeError)).toBeLessThanOrEqual(tolerance);
-          const control = executePreparedCrossCurrencyTradePlan(world, candidate);
-          expect(control.committedLots).toEqual(result.committedLots);
-          expect(control.transactions).toEqual(result.transactions);
-          expect(control.world.shipments).toEqual(result.world.shipments);
-          const controlCarry = control.phase8MainIntents.find(intent => intent.id === buyer.id)!;
-          const spentAndCarry = committedCash + units(controlCarry.maxSpend!);
-          expect(spentAndCarry).toBeLessThanOrEqual(units(opening));
-          expect(units(opening) - spentAndCarry).toBeLessThanOrEqual(tolerance);
-          expect(executePreparedCrossCurrencyTradePlan(world, reverseCandidate)).toEqual(control);
         }
+        const control = executePreparedCrossCurrencyTradePlan(world, candidate);
+        expect(control.committedLots).toEqual(result.committedLots);
+        expect(control.transactions).toEqual(result.transactions);
+        expect(control.world.shipments).toEqual(result.world.shipments);
+        const controlCarry = control.phase8MainIntents.find(intent => intent.id === buyer.id)!;
+        const spentAndCarry = committedCash + units(controlCarry.maxSpend!);
+        expect(spentAndCarry).toBeLessThanOrEqual(units(opening));
+        expect(units(opening) - spentAndCarry).toBeLessThanOrEqual(tolerance);
+        if (opening === 10_000_000) {
+          // At this magnitude the adjacent higher Number is one 2^-29
+          // step away. The exact integer oracle proves the selected floor
+          // is maximal and that the original sequential result over-authorizes.
+          expect(controlCarry.maxSpend).toBe(9_999_996.124);
+          expect(units(rounded) + committedCash).toBeGreaterThan(units(opening));
+          expect(units(controlCarry.maxSpend! + 2 ** -29) + committedCash)
+            .toBeGreaterThan(units(opening));
+        }
+        expect(executePreparedCrossCurrencyTradePlan(world, reverseCandidate)).toEqual(control);
         expect({ candidate, reverseCandidate }).toEqual(candidatesBefore);
       }
       expect({ world, input, reversed }).toEqual(before);
