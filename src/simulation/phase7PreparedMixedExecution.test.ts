@@ -800,6 +800,99 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
     },
   );
 
+  it.each(["extra loss", "missing loss", "duplicate loss", "wrong loss owner",
+    "wrong dispatch amount", "restored capacity", "unrelated capacity"] as const)(
+    "authenticates physical FX and domestic receipts against real dispatch: %s", corruption => {
+      for (const fx of [true, false]) {
+        const f = fixture();
+        const lossRate = corruption === "extra loss" ? 0 : 0.125;
+        const links = new Map(f.world.transportLinks);
+        for (const id of [f.fxRoute.link.linkId, f.domesticRoute.link.linkId]) {
+          const link = links.get(id)!;
+          links.set(id, { ...link, seed: { ...link.seed, routinePhysicalLossRate: lossRate } });
+        }
+        const weight = 2;
+        const opening: WorldState = { ...f.world, transportLinks: links,
+          definitionRegistry: { ...f.world.definitionRegistry, goods: {
+            ...f.world.definitionRegistry.goods, [GOOD]: {
+              ...f.world.definitionRegistry.goods[GOOD]!, cargoWeightPerUnit: weight,
+            },
+          } },
+        };
+        const input: Phase7PreparedMixedExecutionInput = { ...f.input,
+          planInput: { ...f.input.planInput, opportunities: f.input.planInput.opportunities.map(q =>
+            ({ ...q, cargoWeightPerUnit: weight })) },
+          remainingCargoWeightByLink: new Map(f.input.remainingCargoWeightByLink)
+            .set(f.fxRoute.link.linkId, weight),
+        };
+        const control = executePreparedMixedCurrencyTradePlan(opening, input);
+        expect(control.committedLots).toHaveLength(2);
+        expect(control.committedLots.find(l => l.buyerIntentId === f.fx.buying.id)!
+          .dispatchedQuantity).toBe(1);
+        expect(control.transactions.filter(tx => tx.type === "GOODS_TRANSPORT_LOSS"))
+          .toHaveLength(lossRate ? 2 : 0);
+        const before = structuredClone({ opening, input });
+        const corrupt = <T extends { readonly newTransactions: readonly EconomicTransaction[];
+          readonly transactions: readonly EconomicTransaction[];
+          readonly remainingCargoWeightByLink: ReadonlyMap<TransportLinkId, number> }>(
+          result: T, prior: readonly EconomicTransaction[],
+          previousCapacity: ReadonlyMap<TransportLinkId, number>, linkId: TransportLinkId,
+        ): T => {
+          const dispatch = result.newTransactions.find(tx => tx.type === "SHIPMENT_DISPATCH")!;
+          const loss = result.newTransactions.find(tx => tx.type === "GOODS_TRANSPORT_LOSS");
+          const rows = [...result.newTransactions];
+          const capacity = new Map(result.remainingCargoWeightByLink);
+          if (corruption === "extra loss") {
+            expect(loss).toBeUndefined();
+            const { destination, ...physical } = dispatch;
+            rows.push({ ...physical, type: "GOODS_TRANSPORT_LOSS",
+              transactionId: createTransactionId(dispatch.transactionId + ":forged-loss"),
+              source: destination!, quantity: 0.125, amount: 0.125 });
+          } else if (corruption === "missing loss") {
+            expect(loss).toBeDefined();
+            rows.splice(rows.indexOf(loss!), 1);
+          } else if (corruption === "duplicate loss") {
+            expect(loss).toBeDefined();
+            rows.push({ ...loss!, transactionId: createTransactionId(loss!.transactionId + ":duplicate") });
+          } else if (corruption === "wrong loss owner") {
+            expect(loss).toBeDefined();
+            rows[rows.indexOf(loss!)] = { ...loss!, source: dispatch.source! };
+          } else if (corruption === "wrong dispatch amount") {
+            rows[rows.indexOf(dispatch)] = { ...dispatch, amount: dispatch.amount + 0.125 };
+          } else if (corruption === "restored capacity") {
+            capacity.set(linkId, previousCapacity.get(linkId)!);
+          } else {
+            const other = [...capacity.keys()].find(id => id !== linkId)!;
+            capacity.set(other, capacity.get(other)! + 1);
+          }
+          return { ...result, newTransactions: rows, transactions: [...prior, ...rows],
+            remainingCargoWeightByLink: capacity };
+        };
+        const realFx = crossCurrencyDispatch.settleCrossCurrencyTradeDispatch;
+        const realDomestic = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+        const spy = fx
+          ? vi.spyOn(crossCurrencyDispatch, "settleCrossCurrencyTradeDispatch")
+            .mockImplementation((world, request) => {
+              const result = realFx(world, request);
+              return result && corrupt(result, request.priorTransactions,
+                request.remainingCargoWeightByLink, request.transportLinkId);
+            })
+          : vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+            .mockImplementation((world, request) => corrupt(realDomestic(world, request),
+              request.priorTransactions, request.remainingCargoWeightByLink, request.shipment.transportLinkId));
+        try {
+          expect(() => executePreparedMixedCurrencyTradePlan(opening, input))
+            .toThrow(/committed (physical journal|cargo capacity) does not match frozen dispatch/);
+          expect(spy).toHaveBeenCalledTimes(1);
+          expect({ opening, input }).toEqual(before);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(executePreparedMixedCurrencyTradePlan(opening, input)).toEqual(control);
+      }
+    },
+  );
+
   it("rejects a corrupt frozen full FX lot quote before settlement", () => {
     const f = fixture();
     const prepared = preparePhase7TradePlan(f.world, f.world.simulationConfig, f.input.planInput);
