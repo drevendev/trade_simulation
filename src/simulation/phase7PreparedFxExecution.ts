@@ -92,7 +92,7 @@ interface ExpectedPayment {
   readonly amount: number;
   readonly currencyId: CurrencyId;
   readonly source?: ActorRef;
-  readonly destination?: ActorRef;
+  readonly destination?: ActorRef | undefined;
   readonly sourceRegionId?: RegionId;
   readonly destinationRegionId?: RegionId;
   readonly fxSettlementId?: EconomicTransaction["fxSettlementId"];
