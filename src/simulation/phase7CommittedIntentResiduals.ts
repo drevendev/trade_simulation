@@ -55,14 +55,16 @@ type ResidualPrecision = Readonly<Required<Pick<NumericConfig, "quantityEpsilon"
 function subtractExactObservable(
   before: number, debit: number, label: string, precisionTolerance: number,
   exactRemaining: ExactStockAmount,
+  authoritativeDebit = exactFromNumber(debit),
 ): number {
   // The rounded running residual is a projection, not additional authority.
   // A prior rounding-down can make a fully authorized final receipt appear
   // larger than that projection (1 - 0.3 - 0.2 < 0.5). Allow only the
-  // exact-authorized crossing; the ordinary absolute reconciliation guards
+  // exact-authorized crossing using the named buyer journal debit when present;
+  // the rounded scalar is only a reconciliation observation. The ordinary absolute reconciliation guards
   // below and at close still apply. Never alter the authenticated receipt.
   if (debit > before &&
-      exactCompare(exactFromNumber(debit), exactRemaining) > 0) {
+      exactCompare(authoritativeDebit, exactRemaining) > 0) {
     throw new Error(`Phase-7 committed residual ${label} exceeds remaining intent budget`);
   }
   const after = Math.max(0, before - debit);
@@ -271,6 +273,7 @@ export function projectPhase8CommittedTradeResiduals(
       buyer.maxSpend, lot.buyerTotalDebitDest, "buyer destination-currency spend", numeric.moneyEpsilon,
       exactSubtract(exactFromNumber(initial.get(buyer.id)!.maxSpend!),
         committedBuyerSpend.get(buyer.id) ?? EXACT_ZERO),
+      exactBuyerDebit,
     );
     remaining.set(seller.id, { ...seller, desiredQuantity: sellerRemaining });
     remaining.set(buyer.id, {
