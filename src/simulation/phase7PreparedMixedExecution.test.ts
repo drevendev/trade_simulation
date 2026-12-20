@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createM5PreviewScenario, M5_PREVIEW_TICK } from "../diagnostics/m5PreviewScenario";
 import { executeM5AutonomousRegionalTradeTick } from "./m5AutonomousRegionalTradeTick";
 import * as crossCurrencyDispatch from "./phase7CrossCurrencyDispatch";
+import * as sameCurrencyDispatch from "./phase7SameCurrencyDispatch";
+import type { EconomicTransaction } from "./tickOrchestrator";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
@@ -731,6 +733,72 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
       spy.mockRestore();
     }
   });
+
+  it.each(["wrong payer", "wrong recipient", "offset amounts", "different journal"] as const)(
+    "authenticates named FX and domestic payments against real dispatch: %s", corruption => {
+      for (const fx of [true, false]) {
+        const f = fixture();
+        const control = executePreparedMixedCurrencyTradePlan(f.world, f.input);
+        expect(control.committedLots).toHaveLength(2);
+        const before = structuredClone({ world: f.world, input: f.input });
+        const seller = fx ? f.fx.selling.actor : f.dom.selling.actor;
+        const corrupt = <T extends { readonly newTransactions: readonly EconomicTransaction[];
+          readonly transactions: readonly EconomicTransaction[] }>(
+          result: T, prior: readonly EconomicTransaction[],
+        ): T => {
+          const fee = result.newTransactions.find(tx => tx.type === "TRANSPORT_FEE")!;
+          const tariff = result.newTransactions.find(tx => tx.type === "IMPORT_TARIFF")!;
+          expect(fee.moneyAmount).toBeGreaterThan(0.25);
+          expect(tariff.moneyAmount).toBeGreaterThan(0.25);
+          expect(actorRefKey(fee.source!)).not.toBe(actorRefKey(seller));
+          expect(actorRefKey(fee.destination!)).not.toBe(actorRefKey(seller));
+          const newTransactions = result.newTransactions.map(tx => {
+            if (tx === fee) {
+              if (corruption === "wrong payer" || corruption === "different journal") {
+                return { ...tx, source: seller };
+              }
+              if (corruption === "wrong recipient") return { ...tx, destination: seller };
+              return { ...tx, moneyAmount: tx.moneyAmount! + 0.25, amount: tx.amount + 0.25 };
+            }
+            if (tx === tariff && corruption === "offset amounts") {
+              return { ...tx, moneyAmount: tx.moneyAmount! - 0.25, amount: tx.amount - 0.25 };
+            }
+            return tx;
+          });
+          // These corruptions preserve the actual total and cardinality.
+          expect(newTransactions.reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0))
+            .toBeCloseTo(result.newTransactions.reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0), 12);
+          return { ...result, newTransactions, transactions: corruption === "different journal"
+            ? result.transactions : [...prior, ...newTransactions] };
+        };
+        const realFx = crossCurrencyDispatch.settleCrossCurrencyTradeDispatch;
+        const realDomestic = sameCurrencyDispatch.settleSameCurrencyTradeDispatch;
+        const spy = fx
+          ? vi.spyOn(crossCurrencyDispatch, "settleCrossCurrencyTradeDispatch")
+            .mockImplementation((world, request) => {
+              const result = realFx(world, request);
+              return result && corrupt(result, request.priorTransactions);
+            })
+          : vi.spyOn(sameCurrencyDispatch, "settleSameCurrencyTradeDispatch")
+            .mockImplementation((world, request) => corrupt(
+              realDomestic(world, request), request.priorTransactions));
+        try {
+          expect(() => executePreparedMixedCurrencyTradePlan(f.world, f.input))
+            .toThrow(corruption === "different journal"
+              ? /committed journal is not the exact prior prefix plus new dispatch rows/
+              : /committed named payment does not match frozen dispatch leg/);
+          expect(spy).toHaveBeenCalledTimes(1);
+          expect({ world: f.world, input: f.input }).toEqual(before);
+        } finally {
+          spy.mockRestore();
+        }
+        const retry = executePreparedMixedCurrencyTradePlan(f.world, f.input);
+        expect(retry.transactions).toEqual(control.transactions);
+        expect(retry.world).toEqual(control.world);
+        expect(retry.phase8MainIntents).toEqual(control.phase8MainIntents);
+      }
+    },
+  );
 
   it("rejects a corrupt frozen full FX lot quote before settlement", () => {
     const f = fixture();
