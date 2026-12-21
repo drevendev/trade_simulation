@@ -294,7 +294,36 @@ function* allocatePhase7AggregateTradesCursor(
   const linkDebits = new Map<string, DebitSum>();
   const fxDebits = new Map<string, DebitSum>();
   const reservations: Phase7AggregateReservation[] = [];
-  for (const candidate of rankWithEpsilonTies(requests.map((request) => request.candidate), scoreEpsilon)) {
+  const candidates = requests.map(request => request.candidate);
+  const fullRank = rankWithEpsilonTies(candidates, scoreEpsilon);
+  let ordered = fullRank;
+  if (attemptTrace !== undefined) {
+    // An FX-only excluded route must never become an epsilon-band anchor
+    // for the production allocation. Preserve the rank of the candidates
+    // that pass the ordinary finite own-quantity eligibility gate.
+    const isActual = (candidate: Phase7EligibleTradeCandidate): boolean => {
+      const bound = attemptTrace.fxLimitedOwnQuantityByPlan.get(candidate.tradePlanId)!;
+      return bound > quantityEpsilon && bound >= minimumShipment;
+    };
+    const actualRank = rankWithEpsilonTies(candidates.filter(isActual), scoreEpsilon);
+    const traceOnly = fullRank.filter(candidate => !isActual(candidate));
+    const fullPosition = new Map(fullRank.map((candidate, i) => [candidate.tradePlanId, i]));
+    ordered = [];
+    let traceIndex = 0;
+    for (const candidate of actualRank) {
+      // Insert each excluded request before the first actual candidate
+      // following its full-rank position, without reordering actual trades.
+      // Evaluate against the actual residuals at that point.
+      while (traceIndex < traceOnly.length &&
+          fullPosition.get(traceOnly[traceIndex]!.tradePlanId)! <
+            fullPosition.get(candidate.tradePlanId)!) {
+        ordered.push(traceOnly[traceIndex++]!);
+      }
+      ordered.push(candidate);
+    }
+    ordered.push(...traceOnly.slice(traceIndex));
+  }
+  for (const candidate of ordered) {
     const item = byId.get(candidate.tradePlanId)!;
     const linkId = candidate.linkId;
     const stock = remainingStock.get(item.stockKey)!;
@@ -478,7 +507,7 @@ export interface Phase7RegionalFxAttempt {
  * cursor performs the actual debits and records eligible regional ceilings
  * immediately before each debit. No unlimited allocation is replayed.
  * This is deliberately not yet the live actor/FX-close integration: the
- * caller must preserve canonical candidate order and size actual actor lots.
+ * caller must supply canonical eligible requests and size actual actor lots.
  */
 export function reservePhase7AggregateTradesWithAttempts(
   world: Pick<WorldState, "regions" | "transportLinks">,
