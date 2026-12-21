@@ -35,7 +35,7 @@ import {
 } from "./phase7TradePlan";
 import {
   createFxSettlementId, createTransactionBundleId, createTransactionId,
-  type EconomicTransaction,
+  type EconomicTransaction, type TransactionBundleId,
 } from "./tickOrchestrator";
 import type { WorldState } from "./worldState";
 
@@ -184,7 +184,7 @@ function authenticateDispatchPayments(
 /** Authenticate the physical half independently of the returned monetary receipt. */
 function authenticateDispatchPhysical(
   world: WorldState, gross: TradeShipmentState,
-  bundleId: EconomicTransaction["bundleId"], weightPerUnit: number,
+  bundleId: TransactionBundleId, weightPerUnit: number,
   capacity: ReadonlyMap<TransportLinkId, number>,
   settled: { readonly world: WorldState;
     readonly newTransactions: readonly EconomicTransaction[];
