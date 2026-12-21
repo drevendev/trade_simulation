@@ -802,9 +802,13 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
 
   it.each(["extra loss", "missing loss", "duplicate loss", "wrong loss owner",
     "wrong dispatch amount", "restored capacity", "unrelated capacity",
-    "persisted shipment quantity", "returned FX shipment quantity"] as const)(
+    "persisted FX shipment quantity", "persisted domestic shipment quantity",
+    "persisted FX shipment travel time", "persisted domestic shipment travel time",
+    "returned FX shipment quantity"] as const)(
     "authenticates physical FX and domestic receipts against real dispatch: %s", corruption => {
-      for (const fx of corruption === "returned FX shipment quantity" ? [true] : [true, false]) {
+      const branches = corruption.startsWith("persisted FX") || corruption === "returned FX shipment quantity"
+        ? [true] : corruption.startsWith("persisted domestic") ? [false] : [true, false];
+      for (const fx of branches) {
         const f = fixture();
         const lossRate = corruption === "extra loss" ? 0 : 0.125;
         const links = new Map(f.world.transportLinks);
@@ -844,11 +848,13 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
           const loss = result.newTransactions.find(tx => tx.type === "GOODS_TRANSPORT_LOSS");
           const rows = [...result.newTransactions];
           const capacity = new Map(result.remainingCargoWeightByLink);
-          if (corruption === "persisted shipment quantity") {
+          if (corruption.startsWith("persisted ")) {
             const shipment = [...result.world.shipments!.values()].find(s => s.transportLinkId === linkId)!;
             expect(shipment).toBeDefined();
             const shipments = new Map(result.world.shipments).set(shipment.id,
-              { ...shipment, quantity: shipment.quantity + 0.125 });
+              corruption.endsWith("quantity")
+                ? { ...shipment, quantity: shipment.quantity + 0.125 }
+                : { ...shipment, travelTicksAtDispatch: shipment.travelTicksAtDispatch! + 1 });
             return { ...result, world: { ...result.world, shipments } };
           } else if (corruption === "extra loss") {
             expect(loss).toBeUndefined();
@@ -893,8 +899,13 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
             .mockImplementation((world, request) => corrupt(realDomestic(world, request),
               request.priorTransactions, request.remainingCargoWeightByLink, request.shipment.transportLinkId));
         try {
+          const expectedRefusal = corruption.startsWith("persisted ") && corruption.endsWith("quantity")
+            ? `Phase-7 prepared FX execution: committed ${fx ? "FX" : "domestic"} shipment, owner or journal does not match prepared lot`
+            : corruption.endsWith("travel time") || corruption === "returned FX shipment quantity"
+              ? "Phase-7 prepared FX execution: committed physical shipment does not match frozen dispatch"
+              : /committed (physical journal|cargo capacity|physical shipment) does not match frozen dispatch/;
           expect(() => executePreparedMixedCurrencyTradePlan(opening, input))
-            .toThrow(/committed (physical journal|cargo capacity|physical shipment) does not match frozen dispatch/);
+            .toThrow(expectedRefusal);
           expect(spy).toHaveBeenCalledTimes(1);
           expect({ opening, input }).toEqual(before);
         } finally {
