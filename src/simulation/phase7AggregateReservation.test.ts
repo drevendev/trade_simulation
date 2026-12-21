@@ -152,6 +152,56 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     )).toThrow(/attempt own bound contradicts/);
   });
 
+  it.each([0, 0.5])("does not rerank actual trades when a trace-only candidate anchors an epsilon band (%s)", (minimumFraction) => {
+    const first = { ...edge(foreign), linkId: "link:rank-a" as TransportLinkId };
+    const second = { ...first, linkId: "link:rank-z" as TransportLinkId };
+    const third = { ...first, linkId: "link:rank-b" as TransportLinkId };
+    const epsilon = config.numeric.rateEpsilon!;
+    const make = (id: string, link: TransportLinkState, score: number) => req(id, link, wood, score, {
+      candidate: candidate(id, link, wood, score, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:" + id,
+    });
+    const a = make("a", first, 3);
+    const b = make("b", second, 3 - 0.75 * epsilon);
+    const c = make("c", third, 3 - 1.5 * epsilon);
+    const requests = [a, b, c];
+    const budget = balances(requests, 10, 10, 100, 100);
+    const links = [first, second, third];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const actualBounds = new Map([
+      ["a", minimumFraction * config.trade.shipmentMinimumQuantity!],
+      ["b", 10], ["c", 10],
+    ]);
+    const production = reservePhase7AggregateTrades(
+      worldWith(...links), config, [b, c], budget, factors, eligible,
+    );
+    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["c", 10], ["b", 0]]);
+    const run = (input: readonly Phase7AggregateReservationRequest[]) =>
+      reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, budget, factors, eligible, actualBounds,
+      );
+    const traced = run(requests);
+    expect(traced.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["a", 0], ["c", 10], ["b", 0]]);
+    expect(traced.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
+      .toEqual(production.reservations);
+    expect(traced.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
+      .toEqual([["a", 10], ["c", 10]]);
+    expect(traced.aggregate.remainingExportableByOriginGood)
+      .toEqual(production.remainingExportableByOriginGood);
+    expect(traced.aggregate.remainingBuyerCashByDestinationCurrency)
+      .toEqual(production.remainingBuyerCashByDestinationCurrency);
+    expect(traced.aggregate.remainingFxOutputByPairCurrency)
+      .toEqual(production.remainingFxOutputByPairCurrency);
+    expect(traced.aggregate.remainingImportDemandByDestinationGood)
+      .toEqual(production.remainingImportDemandByDestinationGood);
+    expect(traced.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
+    expect(run([c, a, b])).toEqual(traced);
+    expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
+  });
+
   it("competes across goods for ONE directed link and buyer cash; leaves Phase-8 residuals", () => {
     const link = edge(domestic, 10);
     const a = req("iron", link, iron, 3);
