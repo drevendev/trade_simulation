@@ -801,9 +801,10 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
   );
 
   it.each(["extra loss", "missing loss", "duplicate loss", "wrong loss owner",
-    "wrong dispatch amount", "restored capacity", "unrelated capacity"] as const)(
+    "wrong dispatch amount", "restored capacity", "unrelated capacity",
+    "persisted shipment quantity", "returned FX shipment quantity"] as const)(
     "authenticates physical FX and domestic receipts against real dispatch: %s", corruption => {
-      for (const fx of [true, false]) {
+      for (const fx of corruption === "returned FX shipment quantity" ? [true] : [true, false]) {
         const f = fixture();
         const lossRate = corruption === "extra loss" ? 0 : 0.125;
         const links = new Map(f.world.transportLinks);
@@ -834,6 +835,7 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
         const before = structuredClone({ opening, input });
         const corrupt = <T extends { readonly newTransactions: readonly EconomicTransaction[];
           readonly transactions: readonly EconomicTransaction[];
+          readonly world: WorldState;
           readonly remainingCargoWeightByLink: ReadonlyMap<TransportLinkId, number> }>(
           result: T, prior: readonly EconomicTransaction[],
           previousCapacity: ReadonlyMap<TransportLinkId, number>, linkId: TransportLinkId,
@@ -842,7 +844,13 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
           const loss = result.newTransactions.find(tx => tx.type === "GOODS_TRANSPORT_LOSS");
           const rows = [...result.newTransactions];
           const capacity = new Map(result.remainingCargoWeightByLink);
-          if (corruption === "extra loss") {
+          if (corruption === "persisted shipment quantity") {
+            const shipment = [...result.world.shipments!.values()].find(s => s.transportLinkId === linkId)!;
+            expect(shipment).toBeDefined();
+            const shipments = new Map(result.world.shipments).set(shipment.id,
+              { ...shipment, quantity: shipment.quantity + 0.125 });
+            return { ...result, world: { ...result.world, shipments } };
+          } else if (corruption === "extra loss") {
             expect(loss).toBeUndefined();
             const { destination, ...physical } = dispatch;
             rows.push({ ...physical, type: "GOODS_TRANSPORT_LOSS",
@@ -874,6 +882,10 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
           ? vi.spyOn(crossCurrencyDispatch, "settleCrossCurrencyTradeDispatch")
             .mockImplementation((world, request) => {
               const result = realFx(world, request);
+              if (result && corruption === "returned FX shipment quantity") {
+                return { ...result, shipment: { ...result.shipment,
+                  quantity: result.shipment.quantity + 0.125 } };
+              }
               return result && corrupt(result, request.priorTransactions,
                 request.remainingCargoWeightByLink, request.transportLinkId);
             })
@@ -882,7 +894,7 @@ describe("M5 #673 mixed prepared same-currency + FX execution", () => {
               request.priorTransactions, request.remainingCargoWeightByLink, request.shipment.transportLinkId));
         try {
           expect(() => executePreparedMixedCurrencyTradePlan(opening, input))
-            .toThrow(/committed (physical journal|cargo capacity) does not match frozen dispatch/);
+            .toThrow(/committed (physical journal|cargo capacity|physical shipment) does not match frozen dispatch/);
           expect(spy).toHaveBeenCalledTimes(1);
           expect({ opening, input }).toEqual(before);
         } finally {
