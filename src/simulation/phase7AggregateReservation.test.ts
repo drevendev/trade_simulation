@@ -13,6 +13,7 @@ import {
   phase7RegionCashKey,
   phase7RegionGoodKey,
   reservePhase7AggregateTrades,
+  reservePhase7AggregateTradesWithAttempts,
   previewPhase7PreFxRegionalDemand,
   previewPhase7JointPreFxActorDemand,
   type Phase7AggregateBudgets,
@@ -110,6 +111,47 @@ function reserve(
 }
 
 describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
+  it.each([0, 2, 10])("records ordered regional FX attempts with actual headroom %s", (headroom) => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:m5-fx-redirect" as TransportLinkId };
+    const a = req("a", first, wood, 3, {
+      candidate: candidate("a", first, wood, 3, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:a",
+    });
+    const b = req("b", second, wood, 2, {
+      candidate: candidate("b", second, wood, 2, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:b",
+    });
+    const requests = [a, b];
+    const budget = balances(requests, 10, 10, 100, 100);
+    const links = [first, second];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const actualBounds = new Map([["a", headroom], ["b", 10]]);
+    const result = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, eligible, actualBounds,
+    );
+    expect(result.attempts.map(x => [x.tradePlanId, x.desiredRegionalQuantity]))
+      .toEqual(headroom === 10 ? [["a", 10]] : [["a", 10], ["b", 10 - headroom]]);
+    expect(result.aggregate.reservations.map(x => x.allocatedQuantity))
+      .toEqual([headroom, 10 - headroom]);
+    expect(result.aggregate.remainingExportableByOriginGood.get(
+      phase7RegionGoodKey(first.fromRegionId, wood))).toBe(0);
+    expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
+    expect(reservePhase7AggregateTradesWithAttempts(
+      worldWith(second, first), config, [b, a], budget, factors, eligible, actualBounds,
+    )).toEqual(result);
+    const closed = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, new Set([second.linkId]), actualBounds,
+    );
+    expect(closed.attempts.map(x => [x.tradePlanId, x.desiredRegionalQuantity])).toEqual([["b", 10]]);
+    expect(closed.aggregate.reservations.map(x => x.allocatedQuantity)).toEqual([0, 10]);
+    expect(() => reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, eligible,
+      new Map([["a", 11], ["b", 10]]),
+    )).toThrow(/attempt own bound contradicts/);
+  });
+
   it("competes across goods for ONE directed link and buyer cash; leaves Phase-8 residuals", () => {
     const link = edge(domestic, 10);
     const a = req("iron", link, iron, 3);
