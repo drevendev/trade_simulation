@@ -184,6 +184,10 @@ function* allocatePhase7AggregateTradesCursor(
   beforeFxRationing: boolean,
   actorQuantityCeilings?: ReadonlyMap<string, number>,
   joint = false,
+  attemptTrace?: {
+    readonly fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>;
+    readonly attempts: Phase7RegionalFxAttempt[];
+  },
 ): Generator<{ tradePlanId: string; quantity: number }, Phase7AggregateReservationResult, number> {
   if (!budgets || !infrastructureFactors || !phase1EligibleDirectedLinks) {
     throw new Error("Phase-7 requires explicit shared budgets, infrastructure and frozen Phase-1 eligibility");
@@ -226,6 +230,14 @@ function* allocatePhase7AggregateTradesCursor(
     }
     seenDirectedLinkGoods.add(directedLinkGood);
     positive(c.maximumOwnQuantity, "maximumOwnQuantity");
+    if (attemptTrace !== undefined) {
+      const actualOwn = requiredBudget(attemptTrace.fxLimitedOwnQuantityByPlan,
+        c.tradePlanId, "FX-limited own quantity");
+      if (actualOwn > c.maximumOwnQuantity ||
+          (c.sourceCurrencyId === c.destinationCurrencyId && actualOwn !== c.maximumOwnQuantity)) {
+        throw new Error("Phase-7 attempt own bound contradicts eligible candidate");
+      }
+    }
     positive(request.cargoWeightPerUnit, "cargoWeightPerUnit");
     nonnegative(request.landedGrossUnitCostDest, "landedGrossUnitCostDest");
     const link = world.transportLinks.get(c.linkId);
@@ -303,8 +315,25 @@ function* allocatePhase7AggregateTradesCursor(
       : !usable ? "LINK_UNUSABLE" : null;
 
     if (refusal === null) {
+      const ownQuantity = attemptTrace === undefined ? candidate.maximumOwnQuantity
+        : attemptTrace.fxLimitedOwnQuantityByPlan.get(candidate.tradePlanId)!;
+      if (attemptTrace !== undefined && item.fxKey !== null) {
+        const desired = Math.min(
+          candidate.maximumOwnQuantity, stock, demand, capacity / weight,
+          unitCost > 0 ? cash / unitCost : Number.POSITIVE_INFINITY,
+        );
+        nonnegative(desired, "Phase-7 pre-FX regional attempt");
+        if (desired > quantityEpsilon && desired >= minimumShipment) {
+          attemptTrace.attempts.push(Object.freeze({
+            tradePlanId: candidate.tradePlanId,
+            sourceCurrencyId: candidate.sourceCurrencyId,
+            destinationCurrencyId: candidate.destinationCurrencyId,
+            desiredRegionalQuantity: desired,
+          }));
+        }
+      }
       quantity = Math.min(
-        candidate.maximumOwnQuantity, stock, demand, capacity / weight,
+        ownQuantity, stock, demand, capacity / weight,
         actorQuantityCeilings?.get(candidate.tradePlanId) ?? Number.POSITIVE_INFINITY,
         unitCost > 0 ? cash / unitCost : Number.POSITIVE_INFINITY,
         sourceInvoicePerUnit > 0 ? fx / sourceInvoicePerUnit : Number.POSITIVE_INFINITY,
@@ -430,6 +459,46 @@ export function reservePhase7AggregateTrades(
 ): Phase7AggregateReservationResult {
   return allocatePhase7AggregateTrades(world, config, requests, budgets,
     infrastructureFactors, phase1EligibleDirectedLinks, false);
+}
+
+/** Pre-FX regional ceiling observed before the actual candidate debit.
+ * This is not actor-lot demand, a reservation, or currency-valued evidence.
+ */
+export interface Phase7RegionalFxAttempt {
+  readonly tradePlanId: string;
+  readonly sourceCurrencyId: CurrencyId;
+  readonly destinationCurrencyId: CurrencyId;
+  readonly desiredRegionalQuantity: number;
+}
+
+/**
+ * Opt-in regional allocation seam for ordered desired-flow attribution.
+ * Requests carry pre-FX eligible own bounds; the separately supplied actual
+ * own bounds retain the finite FX cap (zero is allowed). The original
+ * cursor performs the actual debits and records eligible regional ceilings
+ * immediately before each debit. No unlimited allocation is replayed.
+ * This is deliberately not yet the live actor/FX-close integration: the
+ * caller must preserve canonical candidate order and size actual actor lots.
+ */
+export function reservePhase7AggregateTradesWithAttempts(
+  world: Pick<WorldState, "regions" | "transportLinks">,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+  requests: readonly Phase7AggregateReservationRequest[],
+  budgets: Phase7AggregateBudgets,
+  infrastructureFactors: ReadonlyMap<TransportLinkId, number>,
+  phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
+  fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>,
+): { readonly aggregate: Phase7AggregateReservationResult;
+     readonly attempts: readonly Phase7RegionalFxAttempt[] } {
+  const ids = new Set(requests.map(request => request.candidate.tradePlanId));
+  for (const id of fxLimitedOwnQuantityByPlan.keys()) {
+    if (!ids.has(id)) throw new Error("Phase-7 attempt bound for unknown plan");
+  }
+  const attempts: Phase7RegionalFxAttempt[] = [];
+  const aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
+    infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false,
+    { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan), attempts });
+  return { aggregate, attempts: Object.freeze(attempts) };
 }
 
 export interface Phase7PreFxRegionalDemand {
