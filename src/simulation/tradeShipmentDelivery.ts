@@ -11,7 +11,7 @@ import {
   EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
   type ExactStockAmount,
 } from "../domain/exactStockAmount";
-import type { ShipmentId } from "../domain/id";
+import type { GoodId, ShipmentId } from "../domain/id";
 import { readMarketActorInventory } from "./marketSettlementTransition";
 import { validateTradeShipmentRegistry, type TradeShipmentState } from "./tradeShipmentState";
 import {
@@ -197,7 +197,7 @@ export function deliverDueTradeShipments(
   const tolerance = exactFromNumber(epsilon);
   const negativeTolerance = exactNegate(tolerance);
   const totals = new Map<string, {
-    first: number; sum: ExactStockAmount; last: number;
+    goodId: GoodId; first: number; sum: ExactStockAmount; last: number;
   }>();
   let working = world;
   const newTransactions: EconomicTransaction[] = [];
@@ -211,11 +211,13 @@ export function deliverDueTradeShipments(
       shipment.destinationInventoryBucket + "|" + shipment.goodId;
     const before = readMarketActorInventory(working, shipment.beneficialOwner,
       shipment.destinationInventoryBucket, "buyer").get(shipment.goodId) ?? 0;
-    const previous = totals.get(key) ?? { first: before, sum: EXACT_ZERO, last: before };
+    const previous = totals.get(key) ?? {
+      goodId: shipment.goodId, first: before, sum: EXACT_ZERO, last: before,
+    };
     working = creditBuyer(working, shipment, epsilon);
     const last = readMarketActorInventory(working, shipment.beneficialOwner,
       shipment.destinationInventoryBucket, "buyer").get(shipment.goodId) ?? 0;
-    totals.set(key, { first: previous.first,
+    totals.set(key, { goodId: shipment.goodId, first: previous.first,
       sum: exactAdd(previous.sum, exactFromNumber(shipment.quantity)), last });
     newTransactions.push({
       tick: request.tick, phase: request.phase,
@@ -231,12 +233,22 @@ export function deliverDueTradeShipments(
   }
   // Compare both sides as exact dyads; rounding the compensated sum or the
   // endpoint difference first can hide a cumulative physical-stock error.
-  for (const { first, last, sum } of totals.values()) {
+  const goodDrifts = new Map<GoodId, ExactStockAmount>();
+  for (const { goodId, first, last, sum } of totals.values()) {
     const observed = exactSubtract(exactFromNumber(last), exactFromNumber(first));
     const drift = exactSubtract(observed, sum);
     if (exactCompare(drift, tolerance) > 0 ||
         exactCompare(drift, negativeTolerance) < 0) {
       return fail("cumulative destination goods credit loses quantity precision");
+    }
+    goodDrifts.set(goodId, exactAdd(goodDrifts.get(goodId) ?? EXACT_ZERO, drift));
+  }
+  // MTFX-I12: independently bound signed aggregate drift per good at this
+  // arrival boundary; an endpoint failure cannot be cancelled by other stock.
+  for (const drift of goodDrifts.values()) {
+    if (exactCompare(drift, tolerance) > 0 ||
+        exactCompare(drift, negativeTolerance) < 0) {
+      return fail("aggregate destination goods credit loses quantity precision");
     }
   }
   if (due.length > 0) {
