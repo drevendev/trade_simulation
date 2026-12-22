@@ -868,15 +868,18 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
       const prior = structuredClone(priorTransactions);
       const request = { tick: shipment.arrivalTick, phase, priorTransactions };
 
-      function withOwners(a: readonly number[], b: readonly number[], reverse: boolean): WorldState {
+      function withOwners(a: readonly number[], b: readonly number[], reverse: boolean,
+        secondGood: GoodId = GOOD): WorldState {
         const cargo: TradeShipmentState[] = [];
-        for (const [owner, quantities] of [[first!, a], [second!, b]] as const) {
+        for (const [owner, quantities, goodId] of [
+          [first!, a, GOOD], [second!, b, secondGood],
+        ] as const) {
           const buyer: ActorRef = { type: "STATE", stateId: owner.stateId };
           for (const quantity of quantities) {
             const suffix = "owner-precision:" + cargo.length;
             cargo.push({
               ...shipment, id: ("sh:delivery:" + suffix) as ShipmentId,
-              quantity, buyer, beneficialOwner: buyer,
+              goodId, quantity, buyer, beneficialOwner: buyer,
               ...(shipment.fxSettlementId === undefined ? {}
                 : { fxSettlementId: "fxs:delivery:" + suffix }),
             });
@@ -891,7 +894,7 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
           },
           states: new Map(inTransit.states)
             .set(first!.stateId, { ...first!, publicInventory: new Map(first!.publicInventory).set(GOOD, opening) })
-            .set(second!.stateId, { ...second!, publicInventory: new Map(second!.publicInventory).set(GOOD, opening) }),
+            .set(second!.stateId, { ...second!, publicInventory: new Map(second!.publicInventory).set(secondGood, opening) }),
           shipments: new Map(cargo.map(item => [item.id, item])),
         };
       }
@@ -909,7 +912,7 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
 
       for (const reverse of [false, true]) {
         // Both legal controls satisfy endpoint-local AND same-good aggregate
-        // tolerance. They do not select the unresolved same-sign policy.
+        // tolerance; preserve these controls with the aggregate guard.
         for (const [a, b] of [[0.05, 0.04], [0.25, 0.25]] as const) {
           const world = withOwners([a], [b], reverse);
           const before = structuredClone(world);
@@ -927,6 +930,37 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
           expect(delivered.transactions).toEqual([...prior, ...delivered.newTransactions]);
           expect(world).toEqual(before);
         }
+
+        // Each endpoint passes, but their same-good aggregate exceeds the
+        // absolute tolerance. Both signs must refuse without publishing.
+        for (const quantity of [0.05, 0.04]) {
+          const world = withOwners([quantity], [quantity], reverse);
+          const before = structuredClone(world);
+          expect(() => deliverDueTradeShipments(world, request))
+            .toThrow(/aggregate destination goods credit loses quantity precision/);
+          expect(world).toEqual(before);
+          expect(priorTransactions).toEqual(prior);
+        }
+
+        // A global scalar rather than a per-GoodId sum would falsely reject
+        // these individually valid, equally signed credits of different goods.
+        const wood = "good:wood" as GoodId;
+        const separate = withOwners([0.05], [0.05], reverse, wood);
+        const separateBefore = structuredClone(separate);
+        const split = deliverDueTradeShipments(separate, request);
+        expect(split.world.states.get(first.stateId)!.publicInventory.get(GOOD)).toBe(opening + 0.05);
+        expect(split.world.states.get(second.stateId)!.publicInventory.get(wood)).toBe(opening + 0.05);
+        const splitIds = [...separate.shipments!.keys()].sort();
+        expect(split.deliveredShipmentIds).toEqual(splitIds);
+        expect(split.newTransactions.map(tx => [tx.goodId, tx.quantity, tx.destination]))
+          .toEqual(splitIds.map(id => {
+            const item = separate.shipments!.get(id)!;
+            return [item.goodId, item.quantity, item.beneficialOwner];
+          }));
+        expect(split.world.shipments?.size).toBe(0);
+        expect(split.transactions).toEqual([...prior, ...split.newTransactions]);
+        expect(separate).toEqual(separateBefore);
+        expect(priorTransactions).toEqual(prior);
 
         // A good-only/bucket-only key would conflate the two owners. Even
         // though their signed errors cancel in aggregate, each is excessive.
