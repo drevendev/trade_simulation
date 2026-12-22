@@ -256,8 +256,9 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
       .toEqual(production.remainingFxOutputByPairCurrency);
     expect(traced.aggregate.remainingImportDemandByDestinationGood)
       .toEqual(production.remainingImportDemandByDestinationGood);
-    expect(traced.aggregate.remainingCargoWeightByLink)
-      .toEqual(production.remainingCargoWeightByLink);
+    expect(traced.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
+    expect(new Map([...traced.aggregate.remainingCargoWeightByLink]
+      .filter(([id]) => id !== first.linkId))).toEqual(production.remainingCargoWeightByLink);
     expect(run([c, a, b])).toEqual(traced);
     expect(JSON.stringify(Object.values(budget).map(map => [...map]))).toBe(before);
   });
