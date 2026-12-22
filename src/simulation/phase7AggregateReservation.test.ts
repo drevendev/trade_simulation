@@ -7,7 +7,7 @@ import type { CohortId, GoodId, ProductionUnitId, RegionId, TransportLinkId } fr
 import { createMarketIntentId } from "./marketIntent";
 import { phase7BuyerActorCashKey, phase7SellerEndpointKey,
   type Phase7ActorResidualIntent } from "./phase7IntentMatching";
-import type { Phase7EligibleTradeCandidate, Phase7CandidateEvidence } from "./tradeCandidateSelection";
+import { rankWithEpsilonTies, type Phase7EligibleTradeCandidate, type Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import {
   phase7FxOutputKey,
   phase7RegionCashKey,
@@ -200,6 +200,66 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     expect(traced.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
     expect(run([c, a, b])).toEqual(traced);
     expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
+  });
+
+  // Characterization of SLOPSTER's inversion witness, not a normative choice
+  // of telemetry precedence. Only preservation of actual allocation is a
+  // contract assertion here; the current trace amounts expose the unresolved
+  // insertion decision for the operator before live actor integration.
+  it("characterizes conflicting full and finite epsilon-band ranks without changing reservations", () => {
+    const first = { ...edge(foreign), linkId: "link:inversion-z" as TransportLinkId };
+    const second = { ...first, linkId: "link:inversion-b" as TransportLinkId };
+    const third = { ...first, linkId: "link:inversion-a" as TransportLinkId };
+    const epsilon = config.numeric.rateEpsilon!;
+    const make = (id: string, link: TransportLinkState, score: number) => req(id, link, wood, score, {
+      candidate: candidate(id, link, wood, score, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:" + id,
+    });
+    const a = make("a", first, 3);
+    const b = make("b", second, 3 - 0.75 * epsilon);
+    const c = make("c", third, 3 - 1.5 * epsilon);
+    const requests = [a, b, c];
+    const budget = balances(requests, 10, 10, 100, 100);
+    const links = [first, second, third];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const actualBounds = new Map([["a", 0], ["b", 10], ["c", 10]]);
+    const before = JSON.stringify(Object.values(budget).map(map => [...map]));
+    const rank = (input: readonly Phase7AggregateReservationRequest[]) =>
+      rankWithEpsilonTies(input.map(r => r.candidate), epsilon).map(r => r.tradePlanId);
+    expect(rank(requests)).toEqual(["b", "a", "c"]);
+    expect(rank([b, c])).toEqual(["c", "b"]);
+    const production = reservePhase7AggregateTrades(
+      worldWith(...links), config, [b, c], budget, factors, eligible,
+    );
+    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["c", 10], ["b", 0]]);
+    const run = (input: readonly Phase7AggregateReservationRequest[]) =>
+      reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, budget, factors, eligible, actualBounds,
+      );
+    const traced = run(requests);
+    expect(traced.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
+      .toEqual(production.reservations);
+    expect(traced.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["a", 0], ["c", 10], ["b", 0]]);
+    // Current insertion is A,C,B: A sees ten units. If A follows C, the
+    // residual stock is zero. This witness must be revised if the operator
+    // selects a different precedence; it does not authorize either policy.
+    expect(traced.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
+      .toEqual([["a", 10], ["c", 10]]);
+    expect(traced.aggregate.remainingExportableByOriginGood)
+      .toEqual(production.remainingExportableByOriginGood);
+    expect(traced.aggregate.remainingBuyerCashByDestinationCurrency)
+      .toEqual(production.remainingBuyerCashByDestinationCurrency);
+    expect(traced.aggregate.remainingFxOutputByPairCurrency)
+      .toEqual(production.remainingFxOutputByPairCurrency);
+    expect(traced.aggregate.remainingImportDemandByDestinationGood)
+      .toEqual(production.remainingImportDemandByDestinationGood);
+    expect(traced.aggregate.remainingCargoWeightByLink)
+      .toEqual(production.remainingCargoWeightByLink);
+    expect(run([c, a, b])).toEqual(traced);
+    expect(JSON.stringify(Object.values(budget).map(map => [...map]))).toBe(before);
   });
 
   it("competes across goods for ONE directed link and buyer cash; leaves Phase-8 residuals", () => {
