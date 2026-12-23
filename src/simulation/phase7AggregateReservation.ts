@@ -187,6 +187,8 @@ function* allocatePhase7AggregateTradesCursor(
   attemptTrace?: {
     readonly fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>;
     readonly attempts: Phase7RegionalFxAttempt[];
+    readonly actualPlanOrder: string[];
+    hasRankConflict: boolean;
   },
 ): Generator<{ tradePlanId: string; quantity: number }, Phase7AggregateReservationResult, number> {
   if (!budgets || !infrastructureFactors || !phase1EligibleDirectedLinks) {
@@ -306,6 +308,9 @@ function* allocatePhase7AggregateTradesCursor(
       return bound > quantityEpsilon && bound >= minimumShipment;
     };
     const actualRank = rankWithEpsilonTies(candidates.filter(isActual), scoreEpsilon);
+    attemptTrace.actualPlanOrder.push(...actualRank.map(candidate => candidate.tradePlanId));
+    attemptTrace.hasRankConflict = fullRank.filter(isActual).some((candidate, i) =>
+      candidate.tradePlanId !== actualRank[i]!.tradePlanId);
     const traceOnly = fullRank.filter(candidate => !isActual(candidate));
     const fullPosition = new Map(fullRank.map((candidate, i) => [candidate.tradePlanId, i]));
     ordered = [];
@@ -323,6 +328,7 @@ function* allocatePhase7AggregateTradesCursor(
     }
     ordered.push(...traceOnly.slice(traceIndex));
   }
+  let actualPrefixLength = 0;
   for (const candidate of ordered) {
     const item = byId.get(candidate.tradePlanId)!;
     const linkId = candidate.linkId;
@@ -358,6 +364,7 @@ function* allocatePhase7AggregateTradesCursor(
             sourceCurrencyId: candidate.sourceCurrencyId,
             destinationCurrencyId: candidate.destinationCurrencyId,
             desiredRegionalQuantity: desired,
+            actualPrefixLength,
           }));
         }
       }
@@ -446,6 +453,10 @@ function* allocatePhase7AggregateTradesCursor(
       fxPoolOutputReservedSource: fxUse,
       refusal,
     });
+    if (attemptTrace !== undefined &&
+        attemptTrace.actualPlanOrder[actualPrefixLength] === candidate.tradePlanId) {
+      actualPrefixLength++;
+    }
   }
 
   // An individually acceptable binary64 subtraction can still accumulate
@@ -498,6 +509,8 @@ export interface Phase7RegionalFxAttempt {
   readonly sourceCurrencyId: CurrencyId;
   readonly destinationCurrencyId: CurrencyId;
   readonly desiredRegionalQuantity: number;
+  /** Number of finite-ranked plans processed before this attempt (not a fill count). */
+  readonly actualPrefixLength: number;
 }
 
 /**
@@ -518,16 +531,23 @@ export function reservePhase7AggregateTradesWithAttempts(
   phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
   fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>,
 ): { readonly aggregate: Phase7AggregateReservationResult;
-     readonly attempts: readonly Phase7RegionalFxAttempt[] } {
+     readonly attempts: readonly Phase7RegionalFxAttempt[];
+     readonly actualPlanOrder: readonly string[];
+     readonly hasRankConflict: boolean } {
   const ids = new Set(requests.map(request => request.candidate.tradePlanId));
   for (const id of fxLimitedOwnQuantityByPlan.keys()) {
     if (!ids.has(id)) throw new Error("Phase-7 attempt bound for unknown plan");
   }
   const attempts: Phase7RegionalFxAttempt[] = [];
+  const trace = { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan),
+    attempts, actualPlanOrder: [] as string[], hasRankConflict: false };
   const aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
-    infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false,
-    { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan), attempts });
-  return { aggregate, attempts: Object.freeze(attempts) };
+    infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false, trace);
+  // Expose the finite production order independently of trace-only insertion.
+  // A downstream actor-prefix consumer must not silently resolve a conflict.
+  return { aggregate, attempts: Object.freeze(attempts),
+    actualPlanOrder: Object.freeze(trace.actualPlanOrder),
+    hasRankConflict: trace.hasRankConflict };
 }
 
 export interface Phase7PreFxRegionalDemand {
