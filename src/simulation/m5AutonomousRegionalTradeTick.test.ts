@@ -8,6 +8,7 @@ import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { GoodId } from "../domain/id";
 import { cargoCapacityUse, effectiveTransportLinkCapacity } from "./transportCapacity";
 import type { PhaseHandler } from "./tickOrchestrator";
+import { marketPriceKey } from "./phase6MarketPriceFormation";
 import type { FxLedgerLeg } from "./fxSettlement";
 import type { M4ClosedEconomyOptions } from "./m4ClosedEconomyOrchestrator";
 import {
@@ -230,9 +231,20 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
       phase1TradeLawProvider: q => q.goodId === IRON &&
         (q.linkId === f.link.linkId || q.linkId === secondLink.linkId) ? null : undefined,
     };
+    // Observe the canonical pre-dispatch NET price independently of desired-FX evidence.
+    let sourceNet: number | undefined;
+    const sourceMarket = [...world.markets.values()].find(m =>
+      m.seed.regionKey === f.source.seed.key)!;
     const baseline = executeM5AutonomousRegionalTradeTick(
       world, 7, households, (_phase, w) => w, options,
+      (phase, before, _after, ctx) => {
+        if (phase === 7) {
+          sourceNet = ctx.marketPrices.get(marketPriceKey(sourceMarket.marketId, IRON)) ??
+            before.markets.get(sourceMarket.marketId)?.priceByGood.get(IRON);
+        }
+      },
     );
+    expect(sourceNet).toBeGreaterThan(0);
     expect(baseline.phaseBoundaryError).toBeUndefined();
     expect(baseline.reconciliationErrors).toBeNull();
     const cargos = [...(baseline.world.shipments?.values() ?? [])];
@@ -257,6 +269,38 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(closed.world.shipments).toEqual(baseline.world.shipments);
     expect(closed.context.fxMonetaryClose?.activateTick).toBe(8);
     expect(closed.context.fxMonetaryClose?.pools).toHaveLength(2);
+    // This fixture has a strictly preferred first route, not an epsilon-rank
+    // inversion. Its first request sees all ten units; the second sees only
+    // the actual residual. Both buyers have ample cash. Derive expected
+    // currency amounts from the frozen source NET and fixture spot=1, not
+    // from the desired map under test. Only realized quantities debit stock.
+    const expected = [
+      { pair: firstPair, requested: 10, filled: quantity(f.link.linkId) },
+      { pair: secondPair, requested: 10 - quantity(f.link.linkId),
+        filled: quantity(secondLink.linkId) },
+    ];
+    const desired = [...closed.context.phase7DesiredFxFlowByLotOrdinal!.values()];
+    for (const { pair, requested, filled } of expected) {
+      const sourceIsBase = pair.baseCurrencyId === sourceCurrency;
+      const direction = sourceIsBase ? "QUOTE_TO_BASE" : "BASE_TO_QUOTE";
+      const inputPerOutput = sourceIsBase
+        ? 1 + pair.transactionSpread : 1 / (1 - pair.transactionSpread);
+      const output = requested * sourceNet!;
+      const entries = desired.filter(q => q.pairId === pair.pairId);
+      expect(entries.every(q => q.tick === 7 && q.direction === direction)).toBe(true);
+      expect(entries.reduce((sum, q) => sum + q.desiredOutputAmount, 0))
+        .toBeCloseTo(output, 7);
+      expect(entries.reduce((sum, q) => sum + q.requiredInputAmountAtDesiredOutput, 0))
+        .toBeCloseTo(output * inputPerOutput, 7);
+      if (requested === 0) expect(entries).toHaveLength(0);
+      else expect(entries.length).toBeGreaterThan(0);
+      const poolClose = closed.context.fxMonetaryClose!.pools.find(p => p.pairId === pair.pairId)!;
+      expect(poolClose.desiredDemandForBase).toBeCloseTo(sourceIsBase ? output : 0, 7);
+      expect(poolClose.desiredSupplyOfBase).toBeCloseTo(sourceIsBase ? 0 : output * inputPerOutput, 7);
+      expect(poolClose.filledDemandForBase).toBeCloseTo(sourceIsBase ? filled * sourceNet! : 0, 7);
+      expect(poolClose.filledSupplyOfBase).toBeCloseTo(sourceIsBase ? 0 : filled * sourceNet! * inputPerOutput, 7);
+    }
+    expect(new Set(desired.map(q => q.pairId)).size).toBe(headroom === 1024 ? 1 : 2);
     expect(world.productionUnits.get(seller.productionUnitId)?.inputInventory.get(IRON)).toBe(10);
     expect(world.shipments?.size ?? 0).toBe(0);
   });
