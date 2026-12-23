@@ -5,7 +5,7 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { CohortId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
 import { createMarketIntentId } from "./marketIntent";
-import { phase7BuyerActorCashKey, phase7SellerEndpointKey,
+import { matchPhase7ActorIntents, phase7BuyerActorCashKey, phase7SellerEndpointKey,
   type Phase7ActorResidualIntent } from "./phase7IntentMatching";
 import { rankWithEpsilonTies, type Phase7EligibleTradeCandidate, type Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import {
@@ -16,6 +16,7 @@ import {
   reservePhase7AggregateTradesWithAttempts,
   previewPhase7PreFxRegionalDemand,
   previewPhase7JointPreFxActorDemand,
+  previewPhase7ActorDemandAfterActualPrefix,
   type Phase7AggregateBudgets,
   type Phase7AggregateReservationRequest,
 } from "./phase7AggregateReservation";
@@ -960,6 +961,51 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     expect(() => run(world, false, missingPair, invalid)).toThrow(/Unknown canonical FX pair/);
     expect(snapshot()).toBe(before);
     expect(run(world)).toEqual(valued);
+  });
+
+
+  it.each([0, 4, 16])("previews a later actor attempt from actual prefix at FX output %s", headroom => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:actual-prefix-alternate" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const seller = actorSeller("actual-prefix-shared", first.fromRegionId, 20);
+    const buyer = actorBuyer("actual-prefix-shared", first.toRegionId);
+    // Different intent, same physical wallet: the untouched intent's opening
+    // spend must not recreate cash already debited by the actual prefix.
+    const other = { ...buyer, intent: { ...buyer.intent,
+      id: createMarketIntentId("mi:actual-prefix-other") } };
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const reservation = reserve([a], balances([a], 8, 8, 16, headroom), [first]).reservations[0]!;
+    expect(reservation.allocatedQuantity).toBe(headroom / 2);
+    const prefix = matchPhase7ActorIntents([{
+      candidate: a.candidate, reservation, sellers: [seller], buyers: [buyer],
+      landedGrossUnitCostDest: a.landedGrossUnitCostDest,
+    }], actorBudgets, config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+    config.numeric.moneyEpsilon!);
+    const snapshot = () => JSON.stringify([...Object.values(actorBudgets),
+      prefix.remainingSellerByIntent, prefix.remainingBuyerByIntent,
+      prefix.remainingSellerByEndpoint, prefix.remainingBuyerCashByActorCurrency,
+      prefix.remainingBuyerSpendByIntent].map(map => [...map]));
+    const before = snapshot();
+    const run = (entry = other, actual = prefix) => previewPhase7ActorDemandAfterActualPrefix({
+      candidate: b.candidate, sellers: [seller], buyers: [entry],
+      landedGrossUnitCostDest: b.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
+    }, actual, config);
+    const remaining = 8 - headroom / 2;
+    expect(run().map(lot => [lot.buyerIntentId, lot.desiredQuantity]))
+      .toEqual(remaining ? [[other.intent.id, remaining]] : []);
+    expect(run(buyer).map(lot => lot.desiredQuantity)).toEqual(remaining ? [remaining] : []);
+    expect(run()).toEqual(run());
+    expect(snapshot()).toBe(before);
+    expect(() => run(buyer, { ...prefix, remainingBuyerByIntent: new Map(
+      [[buyer.intent.id, buyer.residualQuantity + 1]]) }))
+      .toThrow(/actual-prefix intent residual increased/);
+    expect(snapshot()).toBe(before);
   });
 
 });
