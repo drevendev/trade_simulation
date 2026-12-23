@@ -969,8 +969,8 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     const second = { ...first, linkId: "link:actual-prefix-alternate" as TransportLinkId };
     const a = req("a", first, wood, 3, { fxPoolPairId: pair });
     const b = req("b", second, wood, 2, { fxPoolPairId: pair });
-    const seller = actorSeller("actual-prefix-shared", first.fromRegionId, 20);
-    const buyer = actorBuyer("actual-prefix-shared", first.toRegionId);
+    const seller = actorSeller("actual-prefix-shared-seller", first.fromRegionId, 20);
+    const buyer = actorBuyer("actual-prefix-shared-buyer", first.toRegionId);
     // Different intent, same physical wallet: the untouched intent's opening
     // spend must not recreate cash already debited by the actual prefix.
     const other = { ...buyer, intent: { ...buyer.intent,
@@ -986,11 +986,18 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     };
     const reservation = reserve([a], balances([a], 8, 8, 16, headroom), [first]).reservations[0]!;
     expect(reservation.allocatedQuantity).toBe(headroom / 2);
-    const prefix = matchPhase7ActorIntents([{
+    const request = {
       candidate: a.candidate, reservation, sellers: [seller], buyers: [buyer],
       landedGrossUnitCostDest: a.landedGrossUnitCostDest,
-    }], actorBudgets, config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
-    config.numeric.moneyEpsilon!);
+    };
+    const match = (entry = request) => matchPhase7ActorIntents([entry],
+      actorBudgets, config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!);
+    // Opposite-side actors still need globally distinct intent IDs.
+    const duplicate = { ...buyer, intent: { ...buyer.intent, id: seller.intent.id } };
+    expect(() => match({ ...request, buyers: [duplicate] }))
+      .toThrow(/duplicate Phase-7 actor intent in plan/);
+    const prefix = match();
     const snapshot = () => JSON.stringify([...Object.values(actorBudgets),
       prefix.remainingSellerByIntent, prefix.remainingBuyerByIntent,
       prefix.remainingSellerByEndpoint, prefix.remainingBuyerCashByActorCurrency,
