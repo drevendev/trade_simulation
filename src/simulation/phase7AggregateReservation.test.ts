@@ -975,9 +975,13 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     // spend must not recreate cash already debited by the actual prefix.
     const other = { ...buyer, intent: { ...buyer.intent,
       id: createMarketIntentId("mi:actual-prefix-other") } };
+    const independentSeller = actorSeller("actual-prefix-independent-seller", first.fromRegionId, 20);
+    const independentBuyer = actorBuyer("actual-prefix-independent-buyer", first.toRegionId);
     const actorBudgets = {
-      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8],
+        [phase7SellerEndpointKey(independentSeller.intent), 8]]),
       buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16], [phase7BuyerActorCashKey(independentBuyer.intent.actor,
         a.candidate.destinationCurrencyId), 16]]),
     };
     const reservation = reserve([a], balances([a], 8, 8, 16, headroom), [first]).reservations[0]!;
@@ -992,14 +996,22 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
       prefix.remainingSellerByEndpoint, prefix.remainingBuyerCashByActorCurrency,
       prefix.remainingBuyerSpendByIntent].map(map => [...map]));
     const before = snapshot();
-    const run = (entry = other, actual = prefix) => previewPhase7ActorDemandAfterActualPrefix({
-      candidate: b.candidate, sellers: [seller], buyers: [entry],
+    const run = (entry = other, actual = prefix, source = seller) => previewPhase7ActorDemandAfterActualPrefix({
+      candidate: b.candidate, sellers: [source], buyers: [entry],
       landedGrossUnitCostDest: b.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
     }, actual, config);
     const remaining = 8 - headroom / 2;
     expect(run().map(lot => [lot.buyerIntentId, lot.desiredQuantity]))
       .toEqual(remaining ? [[other.intent.id, remaining]] : []);
     expect(run(buyer).map(lot => lot.desiredQuantity)).toEqual(remaining ? [remaining] : []);
+    // Isolate each constraint: an independent seller cannot recreate the
+    // shared wallet, and an independent wallet cannot recreate shared stock.
+    expect(run(other, prefix, independentSeller).map(lot => lot.desiredQuantity))
+      .toEqual(remaining ? [remaining] : []);
+    expect(run(independentBuyer).map(lot => lot.desiredQuantity))
+      .toEqual(remaining ? [remaining] : []);
+    expect(run(independentBuyer, prefix, independentSeller).map(lot => lot.desiredQuantity))
+      .toEqual([8]);
     expect(run()).toEqual(run());
     expect(snapshot()).toBe(before);
     expect(() => run(buyer, { ...prefix, remainingBuyerByIntent: new Map(
