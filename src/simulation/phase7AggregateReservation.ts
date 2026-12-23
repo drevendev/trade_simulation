@@ -25,7 +25,7 @@ import {
 } from "./tradeCandidateSelection";
 import type { WorldState } from "./worldState";
 import { previewPhase7PreFxActorDemand, type Phase7ActorMatchBudgets,
-  type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot } from "./phase7IntentMatching";
+  type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot, type Phase7ActorMatchResult } from "./phase7IntentMatching";
 
 export function phase7RegionGoodKey(region: RegionId, good: GoodId): string {
   return JSON.stringify([region, good]);
@@ -664,4 +664,59 @@ export function previewPhase7JointPreFxActorDemand(
     });
   if (!step.done) throw new Error("Phase-7 joint regional replay did not finish");
   return lots;
+}
+
+
+/**
+ * Preview a SINGLE eligible foreign attempt against the actor residuals of
+ * the actual preceding match prefix, not a counterfactual unlimited-FX run.
+ * The orchestration layer must establish the order, regional ceiling and
+ * prefix from its own authenticated matcher. This helper neither selects
+ * that order nor grants settlement authority.
+ *
+ * Intents absent from the prefix have not participated in earlier matches;
+ * keep their opening intent residuals, but always use the prefix's shared
+ * endpoint and wallet budgets (including aliases of those untouched intents).
+ */
+export function previewPhase7ActorDemandAfterActualPrefix(
+  request: Phase7PreFxActorDemandRequest,
+  prefix: Phase7ActorMatchResult,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+): readonly Phase7PreFxActorDemandLot[] {
+  const { rateEpsilon, quantityEpsilon, moneyEpsilon } = config.numeric;
+  const minimum = config.trade.shipmentMinimumQuantity;
+  if (rateEpsilon === undefined || quantityEpsilon === undefined ||
+      moneyEpsilon === undefined || minimum === undefined) {
+    throw new Error("Phase-7 actual-prefix preview requires resolved tolerances");
+  }
+  function remaining(opening: number, observed: number | undefined): number {
+    nonnegative(opening, "Phase-7 actual-prefix opening intent residual");
+    const amount = observed ?? opening;
+    nonnegative(amount, "Phase-7 actual-prefix intent residual");
+    if (amount > opening) throw new Error("Phase-7 actual-prefix intent residual increased");
+    return amount;
+  }
+  return previewPhase7PreFxActorDemand([{
+    ...request,
+    sellers: request.sellers.map(entry => ({
+      ...entry,
+      residualQuantity: remaining(entry.residualQuantity,
+        prefix.remainingSellerByIntent.get(entry.intent.id)),
+    })),
+    buyers: request.buyers.map(entry => {
+      if (entry.remainingBuyerSpend === undefined) {
+        throw new Error("Phase-7 actual-prefix preview missing opening buyer spend");
+      }
+      return {
+        ...entry,
+        residualQuantity: remaining(entry.residualQuantity,
+          prefix.remainingBuyerByIntent.get(entry.intent.id)),
+        remainingBuyerSpend: remaining(entry.remainingBuyerSpend,
+          prefix.remainingBuyerSpendByIntent.get(entry.intent.id)),
+      };
+    }),
+  }], {
+    sellerExportableByEndpoint: prefix.remainingSellerByEndpoint,
+    buyerCashByActorCurrency: prefix.remainingBuyerCashByActorCurrency,
+  }, rateEpsilon, quantityEpsilon, moneyEpsilon, minimum);
 }
