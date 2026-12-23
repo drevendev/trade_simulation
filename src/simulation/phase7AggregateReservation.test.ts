@@ -136,6 +136,12 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
       .toEqual(headroom === 10 ? [["a", 10]] : [["a", 10], ["b", 10 - headroom]]);
     expect(result.aggregate.reservations.map(x => x.allocatedQuantity))
       .toEqual([headroom, 10 - headroom]);
+    expect(result.actualPlanOrder).toEqual(headroom === 0 ? ["b"] : ["a", "b"]);
+    expect(result.hasRankConflict).toBe(false);
+    expect(result.attempts.map(x => x.actualPrefixLength))
+      .toEqual(headroom === 10 ? [0] : [0, headroom === 0 ? 0 : 1]);
+    expect(Object.isFrozen(result.actualPlanOrder)).toBe(true);
+    expect(result.attempts.every(Object.isFrozen)).toBe(true);
     expect(result.aggregate.remainingExportableByOriginGood.get(
       phase7RegionGoodKey(first.fromRegionId, wood))).toBe(0);
     expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
@@ -147,6 +153,9 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     );
     expect(closed.attempts.map(x => [x.tradePlanId, x.desiredRegionalQuantity])).toEqual([["b", 10]]);
     expect(closed.aggregate.reservations.map(x => x.allocatedQuantity)).toEqual([0, 10]);
+    // A finite-ranked but refused route is still a processed matcher entry;
+    // a trace-only route is not. Neither can debit actual resources.
+    expect(closed.attempts[0]!.actualPrefixLength).toBe(headroom === 0 ? 0 : 1);
     expect(() => reservePhase7AggregateTradesWithAttempts(
       worldWith(...links), config, requests, budget, factors, eligible,
       new Map([["a", 11], ["b", 10]]),
@@ -249,6 +258,9 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     // selects a different precedence; it does not authorize either policy.
     expect(traced.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
       .toEqual([["a", 10], ["c", 10]]);
+    expect(traced.actualPlanOrder).toEqual(["c", "b"]);
+    expect(traced.hasRankConflict).toBe(true);
+    expect(traced.attempts.map(r => r.actualPrefixLength)).toEqual([0, 0]);
     expect(traced.aggregate.remainingExportableByOriginGood)
       .toEqual(production.remainingExportableByOriginGood);
     expect(traced.aggregate.remainingBuyerCashByDestinationCurrency)
