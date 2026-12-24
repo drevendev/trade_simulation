@@ -1095,6 +1095,84 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
   });
 
 
+  it.each([false, true])("debits actual owner-sized reservations before FX-only excluded attempts (domestic=%s)", withDomestic => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:finite-actor-excluded" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: "fx:a" });
+    const b = req("b", second, wood, 2, { fxPoolPairId: "fx:b" });
+    const source = baseline.regions.get(first.fromRegionId)!;
+    const target = [...baseline.regions.values()].find(region =>
+      region.regionId !== source.regionId &&
+      region.settlementCurrencyId === source.settlementCurrencyId)!;
+    const local = { ...first, linkId: "link:finite-actor-domestic" as TransportLinkId,
+      toRegionId: target.regionId };
+    const d = req("domestic", local, wood, 4);
+    const requests = withDomestic ? [d, a, b] : [a, b];
+    const links = withDomestic ? [local, first, second] : [first, second];
+    const regional = balances(requests, 8, 8, 100, 16);
+    const seller = actorSeller("finite-owner-seller", first.fromRegionId, 20);
+    const buyerA = { ...actorBuyer("finite-owner-a", first.toRegionId), residualQuantity: 2 };
+    const buyerB = actorBuyer("finite-owner-b", second.toRegionId);
+    const buyerD = { ...actorBuyer("finite-owner-domestic", local.toRegionId), residualQuantity: 1 };
+    const actors = new Map([
+      ["a", { sellers: [seller], buyers: [buyerA] }],
+      ["b", { sellers: [seller], buyers: [buyerB] }],
+      ...(withDomestic ? [["domestic", { sellers: [seller], buyers: [buyerD] }] as const] : []),
+    ]);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([
+        [phase7BuyerActorCashKey(buyerA.intent.actor, a.candidate.destinationCurrencyId), 100],
+        [phase7BuyerActorCashKey(buyerB.intent.actor, b.candidate.destinationCurrencyId), 100],
+        [phase7BuyerActorCashKey(buyerD.intent.actor, d.candidate.destinationCurrencyId), 100],
+      ]),
+    };
+    const bounds = new Map([["a", 8], ["b", 0]]);
+    if (withDomestic) bounds.set("domestic", 8);
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)]
+      .map(map => [...map]));
+    const run = (reverse: boolean) => {
+      const input = reverse ? [...requests].reverse() : requests;
+      const trace = reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, regional, factors, eligible, bounds,
+        { actorsByPlan: actors, budgets: actorBudgets },
+      );
+      const residual = withDomestic ? 5 : 6;
+      expect(trace.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+        .toEqual(withDomestic ? [["domestic", 1], ["a", 2], ["b", 0]] : [["a", 2], ["b", 0]]);
+      expect(trace.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
+        .toEqual([["a", withDomestic ? 7 : 8], ["b", residual]]);
+      expect(trace.aggregate.remainingExportableByOriginGood.get(
+        phase7RegionGoodKey(first.fromRegionId, wood))).toBe(residual);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
+        phase7FxOutputKey("fx:a", a.candidate.sourceCurrencyId))).toBe(12);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
+        phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId))).toBe(16);
+      const actual = input.filter(r => r.candidate.tradePlanId !== "b").map(r => ({
+        candidate: r.candidate, ...actors.get(r.candidate.tradePlanId)!,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        reservation: trace.aggregate.reservations.find(x => x.tradePlanId === r.candidate.tradePlanId)!,
+      }));
+      const preFx = input.map(r => ({
+        candidate: r.candidate, ...actors.get(r.candidate.tradePlanId)!,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
+      }));
+      const lots = previewPhase7ActorDemandFromActualAttempts(trace, actual, preFx, actorBudgets, config);
+      expect(lots.map(l => [l.tradePlanId, l.desiredQuantity])).toEqual([["a", 2], ["b", residual]]);
+      expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)]
+        .map(map => [...map]))).toBe(before);
+      return { trace, lots };
+    };
+    expect(run(true)).toEqual(run(false));
+    // The old region-only path debits the ceiling, not the actor fill.
+    const provisional = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, regional, factors, eligible, bounds,
+    );
+    expect(provisional.attempts.some(r => r.tradePlanId === "b")).toBe(false);
+  });
+
   it.each([0, 2, 8])("binds regional FX attempts to strict finite actor prefixes (%s)", fill => {
     const first = edge(foreign);
     const second = { ...first, linkId: "link:joint-actual-attempt" as TransportLinkId };
