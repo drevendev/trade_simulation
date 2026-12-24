@@ -420,6 +420,7 @@ function* allocatePhase7AggregateTradesCursor(
       fxUse = quantity * sourceInvoicePerUnit;
       if (quantity > 0 && (cargoUse === 0 || (unitCost > 0 && cashUse === 0) ||
           cargoUse > capacity || cashUse > cash ||
+          (item.fxKey !== null && (fxUse === 0 || !Number.isFinite(fxUse) || fxUse > fx)) ||
           !Number.isFinite(cashUse))) {
         throw new Error("Phase-7 joint matched quantity cannot safely debit regional resources");
       }
@@ -530,6 +531,8 @@ export function reservePhase7AggregateTradesWithAttempts(
   infrastructureFactors: ReadonlyMap<TransportLinkId, number>,
   phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
   fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>,
+  actorSizing?: { readonly actorsByPlan: ReadonlyMap<string, Phase7JointActorInputs>;
+    readonly budgets: Phase7ActorMatchBudgets },
 ): { readonly aggregate: Phase7AggregateReservationResult;
      readonly attempts: readonly Phase7RegionalFxAttempt[];
      readonly actualPlanOrder: readonly string[];
@@ -541,8 +544,58 @@ export function reservePhase7AggregateTradesWithAttempts(
   const attempts: Phase7RegionalFxAttempt[] = [];
   const trace = { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan),
     attempts, actualPlanOrder: [] as string[], hasRankConflict: false };
-  const aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
-    infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false, trace);
+  let aggregate: Phase7AggregateReservationResult;
+  if (actorSizing === undefined) {
+    aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
+      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false, trace);
+  } else {
+    // The regional cursor owns final finite reservations. Size each finite
+    // candidate with the same actor allocator before committing its regional
+    // debit; trace-only FX exclusions must never consume actor resources.
+    for (const id of actorSizing.actorsByPlan.keys()) {
+      if (!ids.has(id)) throw new Error("Phase-7 joint actor inputs for unknown plan");
+    }
+    const cursor = allocatePhase7AggregateTradesCursor(world, config, requests, budgets,
+      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, true, trace);
+    let step = cursor.next();
+    const actualIds = new Set(trace.actualPlanOrder);
+    const skipExcluded = (): void => {
+      while (!step.done && !actualIds.has(step.value.tradePlanId)) {
+        if (step.value.quantity !== 0) {
+          throw new Error("Phase-7 excluded attempt has a finite regional ceiling");
+        }
+        step = cursor.next(0);
+      }
+    };
+    skipExcluded();
+    const actorRequests = requests.filter(r => actualIds.has(r.candidate.tradePlanId)).map(r => {
+      const id = r.candidate.tradePlanId;
+      const actors = actorSizing.actorsByPlan.get(id);
+      if (!actors) throw new Error("missing Phase-7 finite actor inputs for " + id);
+      return { candidate: r.candidate, sellers: actors.sellers, buyers: actors.buyers,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        desiredRegionalQuantity: trace.fxLimitedOwnQuantityByPlan.get(id)! };
+    });
+    previewPhase7PreFxActorDemand(actorRequests, actorSizing.budgets,
+      config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!, config.trade.shipmentMinimumQuantity!, {
+        resolveRegionalCeiling(id, ownCeiling) {
+          if (step.done || step.value.tradePlanId !== id || step.value.quantity > ownCeiling) {
+            throw new Error("Phase-7 finite joint regional and actor rank mismatch");
+          }
+          return step.value.quantity;
+        },
+        recordMatchedQuantity(id, quantity) {
+          if (step.done || step.value.tradePlanId !== id) {
+            throw new Error("Phase-7 finite joint regional and actor record mismatch");
+          }
+          step = cursor.next(quantity);
+          skipExcluded();
+        },
+      });
+    if (!step.done) throw new Error("Phase-7 finite joint allocation did not finish");
+    aggregate = step.value;
+  }
   // Expose the finite production order independently of trace-only insertion.
   // A downstream actor-prefix consumer must not silently resolve a conflict.
   return { aggregate, attempts: Object.freeze(attempts),
