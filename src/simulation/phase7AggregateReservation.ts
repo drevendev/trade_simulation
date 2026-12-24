@@ -24,7 +24,7 @@ import {
   type Phase7CandidateScorePolicy,
 } from "./tradeCandidateSelection";
 import type { WorldState } from "./worldState";
-import { previewPhase7PreFxActorDemand, type Phase7ActorMatchBudgets,
+import { matchPhase7ActorIntentsWithPrefixes, previewPhase7PreFxActorDemand, type Phase7ActorMatchRequest, type Phase7ActorMatchBudgets,
   type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot, type Phase7ActorMatchResult } from "./phase7IntentMatching";
 
 export function phase7RegionGoodKey(region: RegionId, good: GoodId): string {
@@ -739,4 +739,81 @@ export function previewPhase7ActorDemandAfterActualPrefix(
     sellerExportableByEndpoint: prefix.remainingSellerByEndpoint,
     buyerCashByActorCurrency: prefix.remainingBuyerCashByActorCurrency,
   }, rateEpsilon, quantityEpsilon, moneyEpsilon, minimum);
+}
+
+
+/**
+ * Bind regional attempts to strict finite reservations and actor prefixes.
+ * Both sides must describe the same actual plan order and reservation values.
+ * A full/finite rank conflict is deliberately not resolved here. No attempt
+ * may debit stock, grant settlement authority, or become a duplicate request.
+ */
+export function previewPhase7ActorDemandFromActualAttempts(
+  trace: ReturnType<typeof reservePhase7AggregateTradesWithAttempts>,
+  actual: readonly Phase7ActorMatchRequest[],
+  preFx: readonly Phase7PreFxActorDemandRequest[],
+  budgets: Phase7ActorMatchBudgets,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+): readonly Phase7PreFxActorDemandLot[] {
+  if (trace.hasRankConflict) {
+    throw new Error("Phase-7 actual attempt rank conflict requires explicit disposition");
+  }
+  const { rateEpsilon, quantityEpsilon, moneyEpsilon } = config.numeric;
+  if (rateEpsilon === undefined || quantityEpsilon === undefined || moneyEpsilon === undefined) {
+    throw new Error("Phase-7 actual attempts require resolved tolerances");
+  }
+  const actualById = new Map(actual.map(request => [request.candidate.tradePlanId, request]));
+  const originalById = new Map(preFx.map(request => [request.candidate.tradePlanId, request]));
+  const tracedById = new Map(trace.aggregate.reservations.map(r => [r.tradePlanId, r]));
+  if (actualById.size !== actual.length || originalById.size !== preFx.length ||
+      tracedById.size !== trace.aggregate.reservations.length ||
+      trace.actualPlanOrder.length !== actual.length ||
+      new Set(trace.actualPlanOrder).size !== actual.length) {
+    throw new Error("Phase-7 actual attempt plan identity mismatch");
+  }
+  for (const id of trace.actualPlanOrder) {
+    const reservation = actualById.get(id)?.reservation;
+    const observed = tracedById.get(id);
+    if (!reservation || !observed ||
+        reservation.tradePlanId !== observed.tradePlanId ||
+        reservation.linkId !== observed.linkId || reservation.goodId !== observed.goodId ||
+        reservation.allocatedQuantity !== observed.allocatedQuantity ||
+        reservation.cargoWeightReserved !== observed.cargoWeightReserved ||
+        reservation.buyerCashReservedDest !== observed.buyerCashReservedDest ||
+        reservation.fxPoolOutputReservedSource !== observed.fxPoolOutputReservedSource ||
+        reservation.refusal !== observed.refusal) {
+      throw new Error("Phase-7 actual attempt reservation mismatch");
+    }
+  }
+  for (const reservation of trace.aggregate.reservations) {
+    if (!actualById.has(reservation.tradePlanId) && reservation.allocatedQuantity !== 0) {
+      throw new Error("Phase-7 excluded attempt has an actual reservation");
+    }
+  }
+  const matched = matchPhase7ActorIntentsWithPrefixes(actual, budgets,
+    rateEpsilon, quantityEpsilon, moneyEpsilon,
+    new Set(trace.attempts.map(attempt => attempt.actualPrefixLength)));
+  if (matched.actualPlanOrder.some((id, i) => id !== trace.actualPlanOrder[i])) {
+    throw new Error("Phase-7 actual attempt actor order mismatch");
+  }
+  const seen = new Set<string>();
+  const lots: Phase7PreFxActorDemandLot[] = [];
+  for (const attempt of trace.attempts) {
+    const original = originalById.get(attempt.tradePlanId);
+    const prefix = matched.prefixes.get(attempt.actualPrefixLength);
+    const finiteIndex = trace.actualPlanOrder.indexOf(attempt.tradePlanId);
+    if (!original || !prefix || seen.has(attempt.tradePlanId) ||
+        (finiteIndex >= 0 && finiteIndex !== attempt.actualPrefixLength) ||
+        original.candidate.sourceCurrencyId !== attempt.sourceCurrencyId ||
+        original.candidate.destinationCurrencyId !== attempt.destinationCurrencyId ||
+        attempt.sourceCurrencyId === attempt.destinationCurrencyId ||
+        attempt.desiredRegionalQuantity > original.desiredRegionalQuantity) {
+      throw new Error("Phase-7 actual attempt identity or prefix mismatch");
+    }
+    seen.add(attempt.tradePlanId);
+    lots.push(...previewPhase7ActorDemandAfterActualPrefix({
+      ...original, desiredRegionalQuantity: attempt.desiredRegionalQuantity,
+    }, prefix, config));
+  }
+  return Object.freeze(lots);
 }
