@@ -5,7 +5,8 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { CohortId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
 import { createMarketIntentId } from "./marketIntent";
-import { matchPhase7ActorIntents, phase7BuyerActorCashKey, phase7SellerEndpointKey,
+import { matchPhase7ActorIntents, matchPhase7ActorIntentsWithPrefixes,
+  phase7BuyerActorCashKey, phase7SellerEndpointKey,
   type Phase7ActorResidualIntent } from "./phase7IntentMatching";
 import { rankWithEpsilonTies, type Phase7EligibleTradeCandidate, type Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import {
@@ -975,6 +976,59 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     expect(run(world)).toEqual(valued);
   });
 
+
+  it.each([0, 2])("captures actual processed-plan prefixes, not lot indices (first fill=%s)", firstFill => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:finite-refused" as TransportLinkId };
+    const excluded = { ...first, linkId: "link:fx-excluded" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const later = req("excluded", excluded, wood, 1, { fxPoolPairId: pair });
+    const seller = actorSeller("prefix-boundary-seller", first.fromRegionId, 20);
+    const otherSeller = { ...seller, intent: { ...seller.intent,
+      id: createMarketIntentId("mi:prefix-boundary-other-seller") } };
+    const buyer = actorBuyer("prefix-boundary-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const firstReservation = reserve([a], balances([a], 8, 8, 16, firstFill * 2), [first]).reservations[0]!;
+    const refusedReservation = reserve([b], balances([b], 8, 8, 16, 0), [second]).reservations[0]!;
+    const actual = [
+      { candidate: a.candidate, reservation: firstReservation, sellers: [seller, otherSeller],
+        buyers: [buyer], landedGrossUnitCostDest: a.landedGrossUnitCostDest },
+      { candidate: b.candidate, reservation: refusedReservation, sellers: [seller],
+        buyers: [buyer], landedGrossUnitCostDest: b.landedGrossUnitCostDest },
+    ];
+    const eps = [config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!] as const;
+    const before = JSON.stringify(Object.values(actorBudgets).map(map => [...map]));
+    const run = (requests = actual, indices = new Set([0, 1, 2])) =>
+      matchPhase7ActorIntentsWithPrefixes(requests, actorBudgets, ...eps, indices);
+    const traced = run();
+    expect(traced.result).toEqual(matchPhase7ActorIntents(actual, actorBudgets, ...eps));
+    expect(traced.actualPlanOrder).toEqual(["a", "b"]);
+    expect(traced.prefixes.get(0)!.lots).toHaveLength(0);
+    expect(traced.prefixes.get(1)!.lots).toHaveLength(firstFill === 0 ? 0 : 2);
+    expect(traced.prefixes.get(2)).toEqual(traced.prefixes.get(1));
+    expect(traced.prefixes.get(1)!.remainingSellerByEndpoint.get(
+      phase7SellerEndpointKey(seller.intent))).toBe(8 - firstFill);
+    expect(traced.prefixes.get(1)!.remainingBuyerCashByActorCurrency.get(
+      phase7BuyerActorCashKey(buyer.intent.actor, a.candidate.destinationCurrencyId))).toBe(16 - 2 * firstFill);
+    const request = { candidate: later.candidate, sellers: [seller], buyers: [buyer],
+      landedGrossUnitCostDest: later.landedGrossUnitCostDest, desiredRegionalQuantity: 8 };
+    for (const index of [1, 2]) {
+      const prefix = traced.prefixes.get(index)!;
+      const preview = () => previewPhase7ActorDemandAfterActualPrefix(request, prefix, config);
+      expect(preview().map(lot => lot.desiredQuantity)).toEqual([8 - firstFill]);
+      expect(preview()).toEqual(preview());
+    }
+    expect(run([...actual].reverse())).toEqual(traced);
+    expect([...run(actual, new Set([1])).prefixes.keys()]).toEqual([1]);
+    expect(() => run(actual, new Set([3]))).toThrow(/invalid actual actor prefix length/);
+    expect(JSON.stringify(Object.values(actorBudgets).map(map => [...map]))).toBe(before);
+  });
 
   it.each([0, 4, 16])("previews a later actor attempt from actual prefix at FX output %s", headroom => {
     const first = edge(foreign);
