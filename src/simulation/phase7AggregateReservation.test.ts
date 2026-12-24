@@ -1109,7 +1109,9 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     const d = req("domestic", local, wood, 4);
     const requests = withDomestic ? [d, a, b] : [a, b];
     const links = withDomestic ? [local, first, second] : [first, second];
-    const regional = balances(requests, 8, 8, 100, 16);
+    const opening = balances(requests, 8, 8, 100, 16);
+    const regional = { ...opening, fxOutputByPairCurrency: new Map(opening.fxOutputByPairCurrency)
+      .set(phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId), 0) };
     const seller = actorSeller("finite-owner-seller", first.fromRegionId, 20);
     const buyerA = { ...actorBuyer("finite-owner-a", first.toRegionId), residualQuantity: 2 };
     const buyerB = actorBuyer("finite-owner-b", second.toRegionId);
@@ -1149,7 +1151,7 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
       expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
         phase7FxOutputKey("fx:a", a.candidate.sourceCurrencyId))).toBe(12);
       expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
-        phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId))).toBe(16);
+        phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId))).toBe(0);
       const actual = input.filter(r => r.candidate.tradePlanId !== "b").map(r => ({
         candidate: r.candidate, ...actors.get(r.candidate.tradePlanId)!,
         landedGrossUnitCostDest: r.landedGrossUnitCostDest,
