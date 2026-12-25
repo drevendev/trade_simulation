@@ -157,7 +157,10 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
   // SLP-1221-01: two independently funded destinations compete for one
   // seller's residual physical stock. The control without monetary close
   // proves the production replay can reroute stock when A's pool is rationed.
-  it.each([0, 2, 1024])("preserves legal redirected trade at source reserve headroom %s", (headroom) => {
+  it.each([
+    { headroom: 0, spot: 1 }, { headroom: 2, spot: 1 }, { headroom: 1024, spot: 1 },
+    { headroom: 0, spot: 1.25 }, { headroom: 2, spot: 1.25 }, { headroom: 1024, spot: 1.25 },
+  ])("preserves legal redirected trade at source reserve headroom $headroom, spot $spot", ({ headroom, spot }) => {
     const f = fixture();
     const initial = buildInitialWorld(
       baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42,
@@ -191,7 +194,7 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
         .map(([key, pool]) => {
           const floor = sourceCurrency === pool.baseCurrencyId
             ? pool.minOperationalReserveBase : pool.minOperationalReserveQuote;
-          return [key, { ...pool, spotRateQuotePerBase: 1,
+          return [key, { ...pool, spotRateQuotePerBase: spot,
             cash: new Map(pool.cash).set(sourceCurrency,
               floor + (key === firstPair.pairId ? headroom : 1024)),
           }] as const;
@@ -266,13 +269,16 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(closed.reconciliationErrors).toBeNull();
     expect(closed.phaseTrace).toEqual([...Array(16).keys()]);
     expect(closed.context.transactions).toEqual(baseline.context.transactions);
+    expect(closed.context.phase7CommittedLots).toEqual(baseline.context.phase7CommittedLots);
+    expect(closed.context.phase7FxReservations).toEqual(baseline.context.phase7FxReservations);
     expect(closed.world.shipments).toEqual(baseline.world.shipments);
+    expect(closed.world.productionUnits).toEqual(baseline.world.productionUnits);
     expect(closed.context.fxMonetaryClose?.activateTick).toBe(8);
     expect(closed.context.fxMonetaryClose?.pools).toHaveLength(2);
     // This fixture has a strictly preferred first route, not an epsilon-rank
     // inversion. Its first request sees all ten units; the second sees only
     // the actual residual. Both buyers have ample cash. Derive expected
-    // currency amounts from the frozen source NET and fixture spot=1, not
+    // currency amounts from the frozen source NET and fixture spot, not
     // from the desired map under test. Only realized quantities debit stock.
     const expected = [
       { pair: firstPair, requested: 10, filled: quantity(f.link.linkId) },
@@ -284,7 +290,7 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
       const sourceIsBase = pair.baseCurrencyId === sourceCurrency;
       const direction = sourceIsBase ? "QUOTE_TO_BASE" : "BASE_TO_QUOTE";
       const inputPerOutput = sourceIsBase
-        ? 1 + pair.transactionSpread : 1 / (1 - pair.transactionSpread);
+        ? spot * (1 + pair.transactionSpread) : 1 / (spot * (1 - pair.transactionSpread));
       const output = requested * sourceNet!;
       const entries = desired.filter(q => q.pairId === pair.pairId);
       expect(entries.every(q => q.tick === 7 && q.direction === direction)).toBe(true);
