@@ -6,6 +6,7 @@ import type { GoodId, ShipmentId } from "../domain/id";
 import type { ActorRef } from "../domain/genesisLedger";
 import { createFxSettlementId, createTransactionBundleId, createTransactionId } from "./tickOrchestrator";
 import { deliverDueTradeShipments } from "./tradeShipmentDelivery";
+import { executeM5ShipmentDeliveryTick } from "./m5ShipmentDeliveryTick";
 import { validateTradeShipmentRegistry, type TradeShipmentState } from "./tradeShipmentState";
 import { buildInitialWorld, type WorldState } from "./worldState";
 
@@ -940,6 +941,74 @@ describe("M5 #674 deterministic Phase-1 and zero-travel Phase-7 shipment arrival
             .toThrow(/aggregate destination goods credit loses quantity precision/);
           expect(world).toEqual(before);
           expect(priorTransactions).toEqual(prior);
+        }
+
+        // At both real tick arrival boundaries, the exact aggregate limit
+        // is inclusive. One binary64 step below it must refuse atomically,
+        // even though each individual named credit still fits the limit.
+        for (const [quantity, aggregate] of [
+          [0.05, 2 * positive], [0.04, -2 * negative],
+        ] as const) {
+          const ulp = 2 ** (Math.floor(Math.log2(aggregate)) - 52);
+          const below = aggregate - ulp;
+          expect(below).toBeLessThan(aggregate);
+          expect(below).toBeGreaterThan(aggregate / 2);
+          for (const [limit, shouldAccept] of [
+            [aggregate, true], [below, false],
+          ] as const) {
+            const cargo = withOwners([quantity], [quantity], reverse);
+            const staged: WorldState = {
+              ...cargo,
+              simulationConfig: {
+                ...cargo.simulationConfig,
+                numeric: { ...cargo.simulationConfig.numeric, quantityEpsilon: limit },
+              },
+            };
+            const openingWorld: WorldState = phase === 1 ? staged
+              : { ...staged, shipments: new Map() };
+            const openingBefore = structuredClone(openingWorld);
+            const stagedBefore = structuredClone(staged);
+            const journal = [{
+              tick: shipment.arrivalTick, phase: 0, type: "OTHER" as const,
+              transactionId: createTransactionId("tx:arrival:aggregate:prior"), amount: 1,
+            }];
+            const journalBefore = structuredClone(journal);
+            const handled: number[] = [];
+            const observed: number[] = [];
+            const execute = () => executeM5ShipmentDeliveryTick(
+              openingWorld, shipment.arrivalTick,
+              (_world, context) => {
+                handled.push(context.phase);
+                return context.phase === 0 ? { ...context, transactions: journal } : context;
+              },
+              (p, current) => p === 7 && phase === 7 ? staged : current,
+              (p, _before, after, context) => {
+                observed.push(p);
+                const delivered = p >= phase;
+                expect(after.states.get(first.stateId)!.publicInventory.get(GOOD))
+                  .toBe(delivered ? opening + quantity : opening);
+                expect(after.states.get(second.stateId)!.publicInventory.get(GOOD))
+                  .toBe(delivered ? opening + quantity : opening);
+                const receipts = context.transactions.filter(tx => tx.type === "SHIPMENT_DELIVERY");
+                expect(receipts.map(tx => [tx.quantity, tx.phase]))
+                  .toEqual(delivered ? [[quantity, phase], [quantity, phase]] : []);
+              },
+            );
+            if (shouldAccept) {
+              const result = execute();
+              expect(result.reconciliationErrors).toBeNull();
+              expect(result.world.shipments?.size).toBe(0);
+              expect(result.context.transactions.slice(0, 1)).toEqual(journal);
+              expect(observed).toEqual(Array.from({ length: 16 }, (_, i) => i));
+            } else {
+              expect(execute).toThrow(/aggregate destination goods credit loses quantity precision/);
+              expect(handled).toEqual(Array.from({ length: phase + 1 }, (_, i) => i));
+              expect(observed).toEqual(Array.from({ length: phase }, (_, i) => i));
+            }
+            expect(openingWorld).toEqual(openingBefore);
+            expect(staged).toEqual(stagedBefore);
+            expect(journal).toEqual(journalBefore);
+          }
         }
 
         // A global scalar rather than a per-GoodId sum would falsely reject
