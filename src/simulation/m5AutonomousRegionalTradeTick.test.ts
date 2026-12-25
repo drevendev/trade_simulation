@@ -158,9 +158,13 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
   // seller's residual physical stock. The control without monetary close
   // proves the production replay can reroute stock when A's pool is rationed.
   it.each([
-    { headroom: 0, spot: 1 }, { headroom: 2, spot: 1 }, { headroom: 1024, spot: 1 },
-    { headroom: 0, spot: 1.25 }, { headroom: 2, spot: 1.25 }, { headroom: 1024, spot: 1.25 },
-  ])("preserves legal redirected trade at source reserve headroom $headroom, spot $spot", ({ headroom, spot }) => {
+    { headroom: 0, spot: 1, firstLegal: true }, { headroom: 2, spot: 1, firstLegal: true },
+    { headroom: 1024, spot: 1, firstLegal: true },
+    { headroom: 0, spot: 1.25, firstLegal: true }, { headroom: 2, spot: 1.25, firstLegal: true },
+    { headroom: 1024, spot: 1.25, firstLegal: true },
+    { headroom: 0, spot: 1.25, firstLegal: false },
+    { headroom: 1024, spot: 1.25, firstLegal: false },
+  ])("preserves redirected trade at source reserve headroom $headroom, spot $spot, first route legal $firstLegal", ({ headroom, spot, firstLegal }) => {
     const f = fixture();
     const initial = buildInitialWorld(
       baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42,
@@ -232,7 +236,7 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
       ...f.options, settleMainMarketInPhase8: true,
       infrastructureFactors: new Map([[f.link.linkId, 1], [secondLink.linkId, 1]]),
       phase1TradeLawProvider: q => q.goodId === IRON &&
-        (q.linkId === f.link.linkId || q.linkId === secondLink.linkId) ? null : undefined,
+        ((firstLegal && q.linkId === f.link.linkId) || q.linkId === secondLink.linkId) ? null : undefined,
     };
     // Observe the canonical pre-dispatch NET price independently of desired-FX evidence.
     let sourceNet: number | undefined;
@@ -254,9 +258,9 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     const quantity = (linkId: typeof f.link.linkId) => cargos
       .filter(c => c.transportLinkId === linkId).reduce((n, c) => n + c.quantity, 0);
     // Explicit non-vacuous ranking and redirection controls.
-    if (headroom === 0) expect(quantity(f.link.linkId)).toBe(0);
+    if (!firstLegal || headroom === 0) expect(quantity(f.link.linkId)).toBe(0);
     else expect(quantity(f.link.linkId)).toBeGreaterThan(0);
-    if (headroom < 1024) expect(quantity(secondLink.linkId)).toBeGreaterThan(0);
+    if (!firstLegal || headroom < 1024) expect(quantity(secondLink.linkId)).toBeGreaterThan(0);
     else expect(quantity(secondLink.linkId)).toBe(0);
     expect(quantity(f.link.linkId) + quantity(secondLink.linkId)).toBeCloseTo(10, 7);
     const policy = { flowPressureAlpha: 0.25, flowCoefficient: 0.08,
@@ -273,6 +277,17 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     expect(closed.context.phase7FxReservations).toEqual(baseline.context.phase7FxReservations);
     expect(closed.world.shipments).toEqual(baseline.world.shipments);
     expect(closed.world.productionUnits).toEqual(baseline.world.productionUnits);
+    // Monetary close may schedule a new quote, but it must not change actual
+    // reserve transfers relative to the ordinary finite settlement path.
+    const poolCash = (w: WorldState) => new Map(
+      [...w.monetaryAuthorities.values()].flatMap(a =>
+        [...a.fxPools].map(([id, pool]) => [id, pool.cash] as const)),
+    );
+    expect(poolCash(closed.world)).toEqual(poolCash(baseline.world));
+    if (!firstLegal) {
+      expect(poolCash(closed.world).get(firstPair.pairId))
+        .toEqual(poolCash(world).get(firstPair.pairId));
+    }
     expect(closed.context.fxMonetaryClose?.activateTick).toBe(8);
     expect(closed.context.fxMonetaryClose?.pools).toHaveLength(2);
     // This fixture has a strictly preferred first route, not an epsilon-rank
@@ -281,7 +296,7 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
     // currency amounts from the frozen source NET and fixture spot, not
     // from the desired map under test. Only realized quantities debit stock.
     const expected = [
-      { pair: firstPair, requested: 10, filled: quantity(f.link.linkId) },
+      { pair: firstPair, requested: firstLegal ? 10 : 0, filled: quantity(f.link.linkId) },
       { pair: secondPair, requested: 10 - quantity(f.link.linkId),
         filled: quantity(secondLink.linkId) },
     ];
@@ -306,7 +321,8 @@ describe("M5 #675 autonomous Phase-11 FX close", () => {
       expect(poolClose.filledDemandForBase).toBeCloseTo(sourceIsBase ? filled * sourceNet! : 0, 7);
       expect(poolClose.filledSupplyOfBase).toBeCloseTo(sourceIsBase ? 0 : filled * sourceNet! * inputPerOutput, 7);
     }
-    expect(new Set(desired.map(q => q.pairId)).size).toBe(headroom === 1024 ? 1 : 2);
+    expect(new Set(desired.map(q => q.pairId)).size)
+      .toBe(!firstLegal || headroom === 1024 ? 1 : 2);
     expect(world.productionUnits.get(seller.productionUnitId)?.inputInventory.get(IRON)).toBe(10);
     expect(world.shipments?.size ?? 0).toBe(0);
   });
