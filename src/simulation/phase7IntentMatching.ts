@@ -9,6 +9,8 @@
  * only after atomic Phase-7 dispatch commits the same lots.
  */
 import type { CurrencyId } from "../domain/id";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount } from "../domain/exactStockAmount";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import { validateMarketIntent, type MarketIntent, type MarketIntentId } from "./marketIntent";
 import type { Phase7AggregateReservation } from "./phase7AggregateReservation";
@@ -107,6 +109,66 @@ function observableDebits(
   if (!Number.isFinite(total)) throw new Error(label + " observed debit total not finite");
   return total;
 }
+/** Exact aggregate evidence: never project the opening-minus-closing or
+ * cumulative reservations to Number before the signed tolerance check.
+ * The existing per-plan checks and Number-valued planning balances remain.
+ */
+function exactObservableDebits(
+  before: ReadonlyMap<string, number>,
+  after: ReadonlyMap<string, number>,
+  label: string,
+): ExactStockAmount {
+  let total = EXACT_ZERO;
+  for (const [key, closing] of after) {
+    const opening = before.get(key);
+    if (opening === undefined) throw new Error(label + " introduced an unknown owner");
+    validNonnegative(opening, label + " opening");
+    validNonnegative(closing, label + " closing");
+    if (closing > opening) throw new Error(label + " observed debit must be non-negative");
+    total = exactAdd(total, exactSubtract(exactFromNumber(opening), exactFromNumber(closing)));
+  }
+  return total;
+}
+
+function outsideDebitTolerance(
+  observed: ExactStockAmount,
+  requested: ExactStockAmount,
+  tolerance: number,
+): boolean {
+  const error = exactSubtract(observed, requested);
+  const epsilon = exactFromNumber(tolerance);
+  return exactCompare(error, epsilon) > 0 || exactCompare(error, exactNegate(epsilon)) < 0;
+}
+
+/** Accumulate concrete lot debits, rather than provisional proportional fills. */
+function recordConcreteOwnerDebit(
+  totals: Map<string, ExactStockAmount>, key: string, value: number,
+): void {
+  totals.set(key, exactAdd(totals.get(key) ?? EXACT_ZERO, exactFromNumber(value)));
+}
+
+/** A reconciliation tolerance never authorizes borrowing from another owner. */
+function reconcileConcreteOwnerDebits(
+  opening: ReadonlyMap<string, number>,
+  closing: ReadonlyMap<string, number>,
+  committed: ReadonlyMap<string, ExactStockAmount>,
+  epsilon: number,
+  label: string,
+): void {
+  // Also inspect owners with a staged debit but no emitted lot.
+  for (const key of new Set([...closing.keys(), ...committed.keys()])) {
+    const debit = committed.get(key) ?? EXACT_ZERO;
+    const before = exactFromNumber(mustHave(opening, key, label));
+    const after = exactFromNumber(mustHave(closing, key, label));
+    if (exactCompare(debit, before) > 0) {
+      throw new Error("Phase-7 concrete " + label + " exceeds exact opening budget");
+    }
+    if (outsideDebitTolerance(exactSubtract(before, after), debit, epsilon)) {
+      throw new Error("Phase-7 concrete " + label + " cannot reconcile owner residual");
+    }
+  }
+}
+
 /**
  * A per-intent Phase-8 residual is a separate accounting identity from the
  * shared physical owner. Opposite rounding errors can cancel at the owner,
@@ -350,10 +412,14 @@ function matchActorIntents(
   const allocatedSeller = new Map<MarketIntentId, number>();
   const allocatedBuyer = new Map<MarketIntentId, number>();
   const allocatedSpend = new Map<MarketIntentId, number>();
+  const concreteEndpointDebits = new Map<string, ExactStockAmount>();
+  const concreteWalletDebits = new Map<string, ExactStockAmount>();
   const lots: Phase7ActorMatchLot[] = [];
   const ranked = rankWithEpsilonTies(requests.map((r) => r.candidate), scoreEpsilon);
   let totalReservedQuantity = 0;
   let totalReservedBuyerCash = 0;
+  let exactReservedQuantity = EXACT_ZERO;
+  let exactReservedBuyerCash = EXACT_ZERO;
   for (const c of ranked) {
     const request = byPlan.get(c.tradePlanId)!;
     const ownCeiling = request.reservation.allocatedQuantity;
@@ -528,6 +594,13 @@ function matchActorIntents(
         seller: se.actor, buyer: be.actor,
         sellerInventoryBucket: bucket(se), buyerInventoryBucket: bucket(be), quantity: amount,
       });
+      const lotPayment = amount * quote;
+      if (!Number.isFinite(lotPayment) || (quote > 0 && lotPayment === 0)) {
+        throw new Error("Phase-7 concrete buyer payment lost numeric precision");
+      }
+      recordConcreteOwnerDebit(concreteEndpointDebits, phase7SellerEndpointKey(se), amount);
+      recordConcreteOwnerDebit(concreteWalletDebits,
+        phase7BuyerActorCashKey(be.actor, c.destinationCurrencyId), lotPayment);
       sLeft -= amount; bLeft -= amount;
     }
     const totalLots = planned.reduce((acc, lot) => acc + lot.quantity, 0);
@@ -551,16 +624,18 @@ function matchActorIntents(
     for (const [k, v] of nextCash) actorCash.set(k, v);
     totalReservedQuantity += quantity;
     totalReservedBuyerCash += reservedBuyerCash;
+    exactReservedQuantity = exactAdd(exactReservedQuantity, exactFromNumber(quantity));
+    exactReservedBuyerCash = exactAdd(exactReservedBuyerCash, exactFromNumber(reservedBuyerCash));
     previewFeedback?.recordMatchedQuantity(c.tradePlanId, quantity);
   }
   // Per-plan tolerated binary64 drift must not accumulate across plans.
   // Snapshot original physical owners (not intent IDs), including keys
   // shared by several accepted plans, to avoid double counting.
   if (!Number.isFinite(totalReservedQuantity) || !Number.isFinite(totalReservedBuyerCash) ||
-      Math.abs(observableDebits(budgets.sellerExportableByEndpoint, endpoint, "seller endpoint") -
-        totalReservedQuantity) > quantityEpsilon ||
-      Math.abs(observableDebits(budgets.buyerCashByActorCurrency, actorCash, "buyer wallet") -
-        totalReservedBuyerCash) > moneyEpsilon) {
+      outsideDebitTolerance(exactObservableDebits(budgets.sellerExportableByEndpoint, endpoint, "seller endpoint"),
+        exactReservedQuantity, quantityEpsilon) ||
+      outsideDebitTolerance(exactObservableDebits(budgets.buyerCashByActorCurrency, actorCash, "buyer wallet"),
+        exactReservedBuyerCash, moneyEpsilon)) {
     throw new Error("Phase-7 cumulative observable actor debits cannot reconcile reservations");
   }
   // An owner-level total alone cannot prove Phase-8 intent residuals: distinct
@@ -568,6 +643,10 @@ function matchActorIntents(
   reconcileIntentDebits(originalSeller, sellerRemain, allocatedSeller, quantityEpsilon, "seller intent");
   reconcileIntentDebits(originalBuyer, buyerRemain, allocatedBuyer, quantityEpsilon, "buyer intent");
   reconcileIntentDebits(originalSpend, buyerSpend, allocatedSpend, moneyEpsilon, "buyer intent spend");
+  reconcileConcreteOwnerDebits(budgets.sellerExportableByEndpoint, endpoint,
+    concreteEndpointDebits, quantityEpsilon, "seller endpoint");
+  reconcileConcreteOwnerDebits(budgets.buyerCashByActorCurrency, actorCash,
+    concreteWalletDebits, moneyEpsilon, "buyer wallet");
   return {
     lots,
     remainingSellerByIntent: sellerRemain,
