@@ -267,6 +267,62 @@ describe("M5 / #673 prepared actor lots -> real same-currency settlements", () =
     expect(f.world.shipments?.size).toBe(0);
   });
 
+  // #1294: planning and post-Phase-4 MAIN authorization are distinct inputs.
+  // Leave the prepared lot and live wallets/cargo legal, then change only a
+  // MAIN envelope. The specific projector error establishes a late refusal,
+  // rather than an early quote, actor-authentication or settlement refusal.
+  it.each([
+    { target: "seller quantity", sellerQuantity: 1, buyerQuantity: 5, maxSpend: 20 },
+    { target: "buyer quantity", sellerQuantity: 5, buyerQuantity: 1, maxSpend: 20 },
+    { target: "buyer destination-currency spend", sellerQuantity: 5, buyerQuantity: 5, maxSpend: 7 },
+  ])("keeps all live owners and evidence unchanged on late $target refusal", ({
+    target, sellerQuantity, buyerQuantity, maxSpend,
+  }) => {
+    const f = fixture();
+    const liveStocks = () => ({
+      regions: f.world.regions, states: f.world.states,
+      monetaryAuthorities: f.world.monetaryAuthorities, clans: f.world.clans,
+      cohorts: f.world.cohorts, productionUnits: f.world.productionUnits,
+      markets: f.world.markets, transportLinks: f.world.transportLinks,
+      shipments: f.world.shipments, pendingTransitions: f.world.pendingTransitions,
+    });
+    const opening = structuredClone(liveStocks());
+    const legalInput = structuredClone(f.input);
+    const legal = executePreparedSameCurrencyTradePlan(f.world, f.input);
+    expect(legal.committedLots).toHaveLength(1);
+    expect(legal.committedLots[0]).toMatchObject({
+      dispatchedQuantity: 2, buyerTotalDebitDest: 8,
+    });
+    expect(legal.transactions).toHaveLength(5);
+    expect(legal.remainingCargoWeightByLink.get(f.link.linkId)).toBe(48);
+    expect(legal.world.shipments?.size).toBe(1);
+    expect(legal.phase8MainIntents).toContainEqual({
+      ...f.buyerIntent, desiredQuantity: 3, maxSpend: 12,
+    });
+    expect(legal.phase8MainIntents).toContainEqual({
+      ...f.sellerIntent, desiredQuantity: 3,
+    });
+    expect(liveStocks()).toEqual(opening);
+    expect(f.input).toEqual(legalInput);
+
+    for (const reverse of [false, true]) {
+      const phase8MainIntents: MarketIntent[] = [
+        { ...f.sellerIntent, desiredQuantity: sellerQuantity },
+        { ...f.buyerIntent, desiredQuantity: buyerQuantity, maxSpend },
+      ];
+      if (reverse) phase8MainIntents.reverse();
+      const refusedInput = { ...f.input, phase8MainIntents };
+      const refusedBefore = structuredClone(refusedInput);
+      expect(() => executePreparedSameCurrencyTradePlan(f.world, refusedInput))
+        .toThrow(new RegExp("Phase-7 committed residual " + target +
+          " exceeds remaining intent budget"));
+      expect(liveStocks()).toEqual(opening);
+      expect(refusedInput).toEqual(refusedBefore);
+      expect(f.input).toEqual(legalInput);
+      expect(executePreparedSameCurrencyTradePlan(f.world, f.input)).toEqual(legal);
+    }
+  });
+
   it("does not spend or consume MAIN intents when no eligible candidate is selected", () => {
     const f = fixture();
     const empty = executePreparedSameCurrencyTradePlan(f.world, {
