@@ -174,6 +174,30 @@ function validateCumulativeDebits(
  * reserves cargo capacity before checking money, goods, demand and FX: a
  * refused candidate must not take capacity away from the following one.
  */
+/**
+ * Earliest finite prefix containing all full-rank finite predecessors.
+ * Finite candidates themselves observe their own ordinary reservation index.
+ */
+function actualAttemptPrefixes(
+  fullRank: readonly Phase7EligibleTradeCandidate[],
+  actualPlanOrder: readonly string[],
+): Map<string, number> {
+  const actualPositions = new Map(actualPlanOrder.map((id, i) => [id, i]));
+  const prefixes = new Map<string, number>();
+  let predecessorPrefix = 0;
+  for (const candidate of fullRank) {
+    const id = candidate.tradePlanId;
+    const index = actualPositions.get(id);
+    if (index === undefined) {
+      prefixes.set(id, predecessorPrefix);
+    } else {
+      prefixes.set(id, index);
+      predecessorPrefix = Math.max(predecessorPrefix, index + 1);
+    }
+  }
+  return prefixes;
+}
+
 function* allocatePhase7AggregateTradesCursor(
   world: Pick<WorldState, "regions" | "transportLinks">,
   config: Pick<SimulationConfig, "numeric" | "trade">,
@@ -311,22 +335,21 @@ function* allocatePhase7AggregateTradesCursor(
     attemptTrace.actualPlanOrder.push(...actualRank.map(candidate => candidate.tradePlanId));
     attemptTrace.hasRankConflict = fullRank.filter(isActual).some((candidate, i) =>
       candidate.tradePlanId !== actualRank[i]!.tradePlanId);
-    const traceOnly = fullRank.filter(candidate => !isActual(candidate));
-    const fullPosition = new Map(fullRank.map((candidate, i) => [candidate.tradePlanId, i]));
+    // HANDOFF-REPAIR-M5-006: bucket excluded attempts at the earliest
+    // actual prefix containing all their full-rank finite predecessors.
+    // The full-rank traversal preserves order within a shared prefix.
+    const prefixes = actualAttemptPrefixes(fullRank, attemptTrace.actualPlanOrder);
+    const excludedByPrefix: Phase7EligibleTradeCandidate[][] =
+      Array.from({ length: actualRank.length + 1 }, () => []);
+    for (const candidate of fullRank) {
+      if (!isActual(candidate)) excludedByPrefix[prefixes.get(candidate.tradePlanId)!]!.push(candidate);
+    }
     ordered = [];
-    let traceIndex = 0;
-    for (const candidate of actualRank) {
-      // Insert each excluded request before the first actual candidate
-      // following its full-rank position, without reordering actual trades.
-      // Evaluate against the actual residuals at that point.
-      while (traceIndex < traceOnly.length &&
-          fullPosition.get(traceOnly[traceIndex]!.tradePlanId)! <
-            fullPosition.get(candidate.tradePlanId)!) {
-        ordered.push(traceOnly[traceIndex++]!);
-      }
+    for (const [index, candidate] of actualRank.entries()) {
+      for (const excluded of excludedByPrefix[index]!) ordered.push(excluded);
       ordered.push(candidate);
     }
-    ordered.push(...traceOnly.slice(traceIndex));
+    for (const excluded of excludedByPrefix[actualRank.length]!) ordered.push(excluded);
   }
   let actualPrefixLength = 0;
   for (const candidate of ordered) {
@@ -597,7 +620,7 @@ export function reservePhase7AggregateTradesWithAttempts(
     aggregate = step.value;
   }
   // Expose the finite production order independently of trace-only insertion.
-  // A downstream actor-prefix consumer must not silently resolve a conflict.
+  // Rank disagreement is diagnostic; the canonical prefix rule resolves placement.
   return { aggregate, attempts: Object.freeze(attempts),
     actualPlanOrder: Object.freeze(trace.actualPlanOrder),
     hasRankConflict: trace.hasRankConflict };
@@ -798,8 +821,8 @@ export function previewPhase7ActorDemandAfterActualPrefix(
 /**
  * Bind regional attempts to strict finite reservations and actor prefixes.
  * Both sides must describe the same actual plan order and reservation values.
- * A full/finite rank conflict is deliberately not resolved here. No attempt
- * may debit stock, grant settlement authority, or become a duplicate request.
+ * Validate the canonical prefix for every attempt, including rank inversions.
+ * No attempt may debit stock, grant settlement authority, or become a duplicate request.
  */
 export function previewPhase7ActorDemandFromActualAttempts(
   trace: ReturnType<typeof reservePhase7AggregateTradesWithAttempts>,
@@ -808,9 +831,6 @@ export function previewPhase7ActorDemandFromActualAttempts(
   budgets: Phase7ActorMatchBudgets,
   config: Pick<SimulationConfig, "numeric" | "trade">,
 ): readonly Phase7PreFxActorDemandLot[] {
-  if (trace.hasRankConflict) {
-    throw new Error("Phase-7 actual attempt rank conflict requires explicit disposition");
-  }
   const { rateEpsilon, quantityEpsilon, moneyEpsilon } = config.numeric;
   if (rateEpsilon === undefined || quantityEpsilon === undefined || moneyEpsilon === undefined) {
     throw new Error("Phase-7 actual attempts require resolved tolerances");
@@ -843,6 +863,14 @@ export function previewPhase7ActorDemandFromActualAttempts(
       throw new Error("Phase-7 excluded attempt has an actual reservation");
     }
   }
+  const fullRank = rankWithEpsilonTies(preFx.map(request => request.candidate), rateEpsilon);
+  const fullFiniteOrder = fullRank.filter(candidate => actualById.has(candidate.tradePlanId));
+  if (fullFiniteOrder.length !== actual.length ||
+      trace.hasRankConflict !== fullFiniteOrder.some((candidate, i) =>
+        candidate.tradePlanId !== trace.actualPlanOrder[i])) {
+    throw new Error("Phase-7 actual attempt rank conflict evidence mismatch");
+  }
+  const expectedPrefixes = actualAttemptPrefixes(fullRank, trace.actualPlanOrder);
   const matched = matchPhase7ActorIntentsWithPrefixes(actual, budgets,
     rateEpsilon, quantityEpsilon, moneyEpsilon,
     new Set(trace.attempts.map(attempt => attempt.actualPrefixLength)));
@@ -854,9 +882,8 @@ export function previewPhase7ActorDemandFromActualAttempts(
   for (const attempt of trace.attempts) {
     const original = originalById.get(attempt.tradePlanId);
     const prefix = matched.prefixes.get(attempt.actualPrefixLength);
-    const finiteIndex = trace.actualPlanOrder.indexOf(attempt.tradePlanId);
     if (!original || !prefix || seen.has(attempt.tradePlanId) ||
-        (finiteIndex >= 0 && finiteIndex !== attempt.actualPrefixLength) ||
+        expectedPrefixes.get(attempt.tradePlanId) !== attempt.actualPrefixLength ||
         original.candidate.sourceCurrencyId !== attempt.sourceCurrencyId ||
         original.candidate.destinationCurrencyId !== attempt.destinationCurrencyId ||
         attempt.sourceCurrencyId === attempt.destinationCurrencyId ||

@@ -214,70 +214,6 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
   });
 
-  // Characterization of SLOPSTER's inversion witness, not a normative choice
-  // of telemetry precedence. Only preservation of actual allocation is a
-  // contract assertion here; the current trace amounts expose the unresolved
-  // insertion decision for the operator before live actor integration.
-  it("characterizes conflicting full and finite epsilon-band ranks without changing reservations", () => {
-    const first = { ...edge(foreign), linkId: "link:inversion-z" as TransportLinkId };
-    const second = { ...first, linkId: "link:inversion-b" as TransportLinkId };
-    const third = { ...first, linkId: "link:inversion-a" as TransportLinkId };
-    const epsilon = config.numeric.rateEpsilon!;
-    const make = (id: string, link: TransportLinkState, score: number) => req(id, link, wood, score, {
-      candidate: candidate(id, link, wood, score, { maximumOwnQuantity: 10 }),
-      fxPoolPairId: "fx:" + id,
-    });
-    const a = make("a", first, 3);
-    const b = make("b", second, 3 - 0.75 * epsilon);
-    const c = make("c", third, 3 - 1.5 * epsilon);
-    const requests = [a, b, c];
-    const budget = balances(requests, 10, 10, 100, 100);
-    const links = [first, second, third];
-    const factors = new Map(links.map(l => [l.linkId, 1]));
-    const eligible = new Set(links.map(l => l.linkId));
-    const actualBounds = new Map([["a", 0], ["b", 10], ["c", 10]]);
-    const before = JSON.stringify(Object.values(budget).map(map => [...map]));
-    const rank = (input: readonly Phase7AggregateReservationRequest[]) =>
-      rankWithEpsilonTies(input.map(r => r.candidate), epsilon).map(r => r.tradePlanId);
-    expect(rank(requests)).toEqual(["b", "a", "c"]);
-    expect(rank([b, c])).toEqual(["c", "b"]);
-    const production = reservePhase7AggregateTrades(
-      worldWith(...links), config, [b, c], budget, factors, eligible,
-    );
-    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
-      .toEqual([["c", 10], ["b", 0]]);
-    const run = (input: readonly Phase7AggregateReservationRequest[]) =>
-      reservePhase7AggregateTradesWithAttempts(
-        worldWith(...links), config, input, budget, factors, eligible, actualBounds,
-      );
-    const traced = run(requests);
-    expect(traced.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
-      .toEqual(production.reservations);
-    expect(traced.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
-      .toEqual([["a", 0], ["c", 10], ["b", 0]]);
-    // Current insertion is A,C,B: A sees ten units. If A follows C, the
-    // residual stock is zero. This witness must be revised if the operator
-    // selects a different precedence; it does not authorize either policy.
-    expect(traced.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
-      .toEqual([["a", 10], ["c", 10]]);
-    expect(traced.actualPlanOrder).toEqual(["c", "b"]);
-    expect(traced.hasRankConflict).toBe(true);
-    expect(traced.attempts.map(r => r.actualPrefixLength)).toEqual([0, 0]);
-    expect(traced.aggregate.remainingExportableByOriginGood)
-      .toEqual(production.remainingExportableByOriginGood);
-    expect(traced.aggregate.remainingBuyerCashByDestinationCurrency)
-      .toEqual(production.remainingBuyerCashByDestinationCurrency);
-    expect(traced.aggregate.remainingFxOutputByPairCurrency)
-      .toEqual(production.remainingFxOutputByPairCurrency);
-    expect(traced.aggregate.remainingImportDemandByDestinationGood)
-      .toEqual(production.remainingImportDemandByDestinationGood);
-    expect(traced.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
-    expect(new Map([...traced.aggregate.remainingCargoWeightByLink]
-      .filter(([id]) => id !== first.linkId))).toEqual(production.remainingCargoWeightByLink);
-    expect(run([c, a, b])).toEqual(traced);
-    expect(JSON.stringify(Object.values(budget).map(map => [...map]))).toBe(before);
-  });
-
   it("competes across goods for ONE directed link and buyer cash; leaves Phase-8 residuals", () => {
     const link = edge(domestic, 10);
     const a = req("iron", link, iron, 3);
@@ -816,6 +752,87 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
       desiredQuantity: 20, maxSpend: 100, sourcePlanId: "plan:" + id,
     }};
   }
+
+  it.each([false, true])("attributes inverted FX-only attempts to all finite predecessors (residual=%s)", residual => {
+    const first = { ...edge(foreign), linkId: "link:inversion-z" as TransportLinkId };
+    const second = { ...first, linkId: "link:inversion-b" as TransportLinkId };
+    const third = { ...first, linkId: "link:inversion-a" as TransportLinkId };
+    const epsilon = config.numeric.rateEpsilon!;
+    const make = (id: string, link: TransportLinkState, score: number, maximumOwnQuantity: number) =>
+      req(id, link, wood, score, {
+        candidate: candidate(id, link, wood, score, { maximumOwnQuantity }),
+        fxPoolPairId: "fx:" + id,
+      });
+    const a = make("a", first, 3, 10);
+    const b = make("b", second, 3 - 0.75 * epsilon, residual ? 3 : 10);
+    const c = make("c", third, 3 - 1.5 * epsilon, residual ? 4 : 10);
+    const requests = [a, b, c];
+    const opening = residual ? 15 : 10;
+    const baseRegional = balances(requests, opening, opening, 100, 100);
+    const regional = { ...baseRegional, fxOutputByPairCurrency: new Map(baseRegional.fxOutputByPairCurrency)
+      .set(phase7FxOutputKey("fx:a", a.candidate.sourceCurrencyId), 0) };
+    const links = [first, second, third];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const bounds = new Map([["a", 0], ["b", b.candidate.maximumOwnQuantity], ["c", c.candidate.maximumOwnQuantity]]);
+    const seller = actorSeller("inversion-seller", first.fromRegionId, opening);
+    const buyer = actorBuyer("inversion-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), opening]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 100]]),
+    };
+    const actors = { sellers: [seller], buyers: [buyer] };
+    const actorsByPlan = new Map(requests.map(r => [r.candidate.tradePlanId, actors]));
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(m => [...m]));
+    const rank = (input: readonly Phase7AggregateReservationRequest[]) =>
+      rankWithEpsilonTies(input.map(r => r.candidate), epsilon).map(r => r.tradePlanId);
+    expect(rank(requests)).toEqual(["b", "a", "c"]);
+    expect(rank([b, c])).toEqual(["c", "b"]);
+    const production = reservePhase7AggregateTrades(worldWith(...links), config, [b, c],
+      regional, factors, eligible);
+    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual(residual ? [["c", 4], ["b", 3]] : [["c", 10], ["b", 0]]);
+    const run = (input: readonly Phase7AggregateReservationRequest[]) => {
+      const trace = reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, regional, factors, eligible, bounds,
+        { actorsByPlan, budgets: actorBudgets },
+      );
+      expect(trace.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
+        .toEqual(production.reservations);
+      expect(trace.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+        .toEqual(residual ? [["c", 4], ["b", 3], ["a", 0]] : [["c", 10], ["b", 0], ["a", 0]]);
+      expect(trace.actualPlanOrder).toEqual(["c", "b"]);
+      expect(trace.hasRankConflict).toBe(true);
+      expect(trace.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity, r.actualPrefixLength]))
+        .toEqual(residual ? [["c", 4, 0], ["b", 3, 1], ["a", 8, 2]] : [["c", 10, 0]]);
+      expect(trace.aggregate.remainingExportableByOriginGood).toEqual(production.remainingExportableByOriginGood);
+      expect(trace.aggregate.remainingImportDemandByDestinationGood).toEqual(production.remainingImportDemandByDestinationGood);
+      expect(trace.aggregate.remainingBuyerCashByDestinationCurrency).toEqual(production.remainingBuyerCashByDestinationCurrency);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency).toEqual(production.remainingFxOutputByPairCurrency);
+      expect(trace.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
+      expect(new Map([...trace.aggregate.remainingCargoWeightByLink].filter(([id]) => id !== first.linkId)))
+        .toEqual(production.remainingCargoWeightByLink);
+      const actual = [b, c].map(r => ({
+        candidate: r.candidate, ...actors, landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        reservation: production.reservations.find(x => x.tradePlanId === r.candidate.tradePlanId)!,
+      }));
+      const preFx = input.map(r => ({ candidate: r.candidate, ...actors,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest, desiredRegionalQuantity: r.candidate.maximumOwnQuantity }));
+      const preview = (evidence = trace) =>
+        previewPhase7ActorDemandFromActualAttempts(evidence, actual, preFx, actorBudgets, config);
+      const lots = preview();
+      expect(lots.map(l => [l.tradePlanId, l.desiredQuantity]))
+        .toEqual(residual ? [["c", 4], ["b", 3], ["a", 8]] : [["c", 10]]);
+      if (residual) {
+        expect(() => preview({ ...trace, attempts: trace.attempts.map(r => r.tradePlanId === "a"
+          ? { ...r, actualPrefixLength: 1 } : r) })).toThrow(/identity or prefix mismatch/);
+      }
+      expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(m => [...m]))).toBe(before);
+      return { trace, lots };
+    };
+    expect(run([c, a, b])).toEqual(run(requests));
+  });
 
   it.each([2, 0])("joint replay reclaims actual actor capacity (first match=%s)", firstQuantity => {
     const first = edge(foreign);
