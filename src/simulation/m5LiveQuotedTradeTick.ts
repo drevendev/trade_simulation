@@ -29,7 +29,12 @@ import type {
 } from "./phase7LiveWorldPlan";
 import { deliverDueTradeShipments } from "./tradeShipmentDelivery";
 import { quotePhase7ActualMatchedLots } from "./phase7ActualLotQuote";
-import { reservePhase7QuotedFxLots } from "./phase7AutoFxReservations";
+import { reservePhase7QuotedFxLots, type Phase7DesiredFxFlow } from "./phase7AutoFxReservations";
+import { buildPhase7LiveWorldPlanInput } from "./phase7LiveWorldPlan";
+import { previewPhase7RankedCandidatesBeforeFx } from "./tradeCandidateSelection";
+import { reservePhase7AggregateTradesWithAttempts, previewPhase7ActorDemandFromActualAttempts } from "./phase7AggregateReservation";
+import { valuePhase7PreFxActorDemand } from "./phase7PreFxCurrencyDemand";
+import type { Phase7PreparedTradePlan } from "./phase7TradePlan";
 import type { FxReservation } from "./fxQuoteReservation";
 import { derivePhase7PostProcurementIntents } from "./phase7PostProcurementIntents";
 import {
@@ -54,6 +59,70 @@ import {
   derivePhase7CanonicalFxOutputBudgets,
   derivePhase7UnambiguousCanonicalFxPairs,
 } from "./phase7CanonicalFxPairDiscovery";
+
+/**
+ * Attribute desired foreign lots to the actual finite reservation prefix.
+ * Replay only detached regional evidence and require exact agreement with
+ * the ordinary, strict owner plan; never resize that plan or alter settlement.
+ * FX-only excluded candidates are evidence, not actual resource consumers.
+ */
+function capturePhase7DesiredFromFinitePlan(
+  world: WorldState,
+  pricing: Phase7LivePricingContext,
+  input: Phase7LiveWorldPlanInput,
+  actual: Phase7PreparedTradePlan,
+) {
+  const config = world.simulationConfig;
+  const built = buildPhase7LiveWorldPlanInput(world, pricing, input);
+  const ranked = previewPhase7RankedCandidatesBeforeFx(
+    world, config, built.opportunities, built.infrastructureFactors,
+    built.eligibleDirectedLinkIdsAtPhase1, built.scorePolicy,
+  );
+  const originalById = new Map(built.opportunities.map(q => [q.planId, q]));
+  const finiteById = new Map(actual.rankedCandidates.map(q => [q.tradePlanId, q]));
+  const reservationById = new Map(actual.aggregate.reservations.map(r => [r.tradePlanId, r]));
+  const pairByPlan = built.fxPairIdByTradePlanId ?? new Map<string, string>();
+  const regionalRequests = ranked.map(({ desiredOwnQuantity, ...candidate }) => {
+    const original = originalById.get(candidate.tradePlanId);
+    if (!original) throw new Error("Phase-7 actual demand lacks frozen quote");
+    const pair = pairByPlan.get(candidate.tradePlanId);
+    return {
+      candidate: { ...candidate, maximumOwnQuantity: desiredOwnQuantity },
+      cargoWeightPerUnit: original.cargoWeightPerUnit,
+      landedGrossUnitCostDest: original.landedGrossUnitCostDest,
+      ...(pair === undefined ? {} : { fxPoolPairId: pair }),
+    };
+  });
+  const trace = reservePhase7AggregateTradesWithAttempts(
+    world, config, regionalRequests, built.aggregateBudgets,
+    built.infrastructureFactors, built.eligibleDirectedLinkIdsAtPhase1,
+    new Map(ranked.map(q => [
+      q.tradePlanId, finiteById.get(q.tradePlanId)?.maximumOwnQuantity ?? 0,
+    ] as const)),
+  );
+  const actualRequests = actual.rankedCandidates.map(candidate => {
+    const id = candidate.tradePlanId;
+    const actors = built.actorsByTradePlanId.get(id);
+    const original = originalById.get(id);
+    const reservation = reservationById.get(id);
+    if (!actors || !original || !reservation) {
+      throw new Error("Phase-7 actual demand lacks finite owner evidence");
+    }
+    return { candidate, reservation, ...actors,
+      landedGrossUnitCostDest: original.landedGrossUnitCostDest };
+  });
+  const preFxRequests = regionalRequests.map(r => {
+    const actors = built.actorsByTradePlanId.get(r.candidate.tradePlanId);
+    if (!actors) throw new Error("Phase-7 actual demand lacks pre-FX actor evidence");
+    return { candidate: r.candidate, ...actors,
+      landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+      desiredRegionalQuantity: r.candidate.maximumOwnQuantity };
+  });
+  const desired = previewPhase7ActorDemandFromActualAttempts(
+    trace, actualRequests, preFxRequests, built.actorBudgets, config,
+  );
+  return valuePhase7PreFxActorDemand(world, pricing.tick, desired, ranked, pairByPlan);
+}
 
 /** Explicit frozen policy-owner facts; the live tick supplies all other context. */
 export type Phase7LiveTickPolicy = Pick<
@@ -308,6 +377,7 @@ export function executeM5LiveQuotedTradeTick(
   phase1TariffLawProvider?: Phase7Phase1TariffLawProvider,
   phase1TradeLawProvider?: Phase7Phase1TradeLawProvider,
   phase1ConsumptionTaxProvider?: TaxPolicyProvider,
+  captureOriginalFxDemand?: (flows: ReadonlyMap<number, Phase7DesiredFxFlow>) => void,
 ): StatefulTickExecutionResult {
   // Phase-1 captures the only authoritative law rates. The context exposes a
   // separate read-only copy for handlers, never the private settlement source.
@@ -428,6 +498,13 @@ export function executeM5LiveQuotedTradeTick(
               ? request.policy.phase1ConsumptionTaxes : capturedPhase1ConsumptionTaxes,
             transportFeeCostPolicy: request.policy.transportFeeCostPolicy,
           };
+          // Quote the ordinary finite plan without modifying any live stock.
+          // The optional demand witness must reconcile against this exact plan,
+          // not an independent unlimited-FX allocation.
+          const actual = request.dispatch.autoReserveFx === true || captureOriginalFxDemand !== undefined
+            ? quotePhase7ActualMatchedLots(world, pricing, request.plan) : undefined;
+          const originalDesired = captureOriginalFxDemand === undefined ? undefined
+            : capturePhase7DesiredFromFinitePlan(world, pricing, request.plan, actual!.preparedPlan);
           let fxReservationByLotOrdinal: ReadonlyMap<number, FxReservation>;
           if (request.dispatch.autoReserveFx === true) {
             if ("fxReservationByLotOrdinal" in request.dispatch) {
@@ -437,9 +514,8 @@ export function executeM5LiveQuotedTradeTick(
             // liquidity BEFORE matching. Re-quote those reduced lots once and
             // reserve them strictly. A second scarcity retry after this point
             // would be dead code without a demonstrated independent shortage.
-            const actual = quotePhase7ActualMatchedLots(world, pricing, request.plan);
             fxReservationByLotOrdinal = reservePhase7QuotedFxLots(
-              world, context.tick, actual.quotes,
+              world, context.tick, actual!.quotes,
             );
           } else {
             if (!(request.dispatch.fxReservationByLotOrdinal instanceof Map)) {
@@ -457,6 +533,12 @@ export function executeM5LiveQuotedTradeTick(
           const committed = executePhase7LiveQuotedMixedTradePlan(
             world, pricing, request.plan, state,
           );
+          if (originalDesired !== undefined) {
+            // Original lot ordinals are independent of final dispatch ordinals.
+            // Values are frozen by the preview; the close owner gets a fresh map.
+            captureOriginalFxDemand!(new Map(originalDesired.map((lot, ordinal) =>
+              [ordinal, lot] as const)));
+          }
           world = committed.world;
           nextContext = {
             ...context,
@@ -634,6 +716,7 @@ export function executeM5CanonicalIntakeTradeTick(
   phase1TradeLawProvider?: Phase7Phase1TradeLawProvider,
   phase1ConsumptionTaxProvider?: TaxPolicyProvider,
   canonicalPhase6PriceConfig?: Phase6PriceConfig,
+  captureOriginalFxDemand?: (flows: ReadonlyMap<number, Phase7DesiredFxFlow>) => void,
 ): StatefulTickExecutionResult {
   const phaseHandler = canonicalPhase6PriceConfig === undefined
     ? handler
@@ -742,5 +825,6 @@ export function executeM5CanonicalIntakeTradeTick(
     phase1TariffLawProvider,
     phase1TradeLawProvider,
     phase1ConsumptionTaxProvider,
+    captureOriginalFxDemand,
   );
 }

@@ -253,6 +253,7 @@ function matchActorIntents(
   moneyEpsilon: number,
   minimumPreviewShipment?: number,
   previewFeedback?: Phase7PreFxRegionalFeedback,
+  prefixCapture?: { requested: ReadonlySet<number>; snapshots: Map<number, Phase7ActorMatchResult>; order: string[] },
 ): Phase7ActorMatchResult {
   if (!Number.isFinite(scoreEpsilon) || scoreEpsilon <= 0 ||
       !Number.isFinite(quantityEpsilon) || quantityEpsilon < 0 ||
@@ -352,9 +353,26 @@ function matchActorIntents(
   const allocatedSpend = new Map<MarketIntentId, number>();
   const lots: Phase7ActorMatchLot[] = [];
   const ranked = rankWithEpsilonTies(requests.map((r) => r.candidate), scoreEpsilon);
+  // Capture only selected processed-plan boundaries, never a flattened lot
+  // index. These detached snapshots stay private until whole-call reconciliation.
+  const capturePrefix = (length: number): void => {
+    if (!prefixCapture?.requested.has(length)) return;
+    prefixCapture.snapshots.set(length, {
+      lots: Object.freeze(lots.map(lot => Object.freeze({ ...lot }))),
+      remainingSellerByIntent: new Map(sellerRemain),
+      remainingBuyerByIntent: new Map(buyerRemain),
+      remainingSellerByEndpoint: new Map(endpoint),
+      remainingBuyerCashByActorCurrency: new Map(actorCash),
+      remainingBuyerSpendByIntent: new Map(buyerSpend),
+    });
+  };
+  if (prefixCapture !== undefined) {
+    prefixCapture.order.push(...ranked.map(c => c.tradePlanId));
+  }
   let totalReservedQuantity = 0;
   let totalReservedBuyerCash = 0;
-  for (const c of ranked) {
+  for (const [planIndex, c] of ranked.entries()) {
+    capturePrefix(planIndex);
     const request = byPlan.get(c.tradePlanId)!;
     const ownCeiling = request.reservation.allocatedQuantity;
     const regionalQuantity = previewFeedback === undefined ? ownCeiling
@@ -568,6 +586,7 @@ function matchActorIntents(
   reconcileIntentDebits(originalSeller, sellerRemain, allocatedSeller, quantityEpsilon, "seller intent");
   reconcileIntentDebits(originalBuyer, buyerRemain, allocatedBuyer, quantityEpsilon, "buyer intent");
   reconcileIntentDebits(originalSpend, buyerSpend, allocatedSpend, moneyEpsilon, "buyer intent spend");
+  capturePrefix(ranked.length);
   return {
     lots,
     remainingSellerByIntent: sellerRemain,
@@ -587,6 +606,37 @@ export function matchPhase7ActorIntents(
   moneyEpsilon: number,
 ): Phase7ActorMatchResult {
   return matchActorIntents(requests, budgets, scoreEpsilon, quantityEpsilon, moneyEpsilon);
+}
+
+/**
+ * Run the strict production matcher once and expose only explicitly requested
+ * residual boundaries. A zero-fill finite plan still advances the boundary,
+ * while multiple lots from one plan advance it only once. Excluded plans must
+ * not be passed as actual requests. The caller must bind the returned order to
+ * its authenticated finite candidate order before attributing desired demand.
+ * This is diagnostic evidence; no regional reservation is resized.
+ */
+export function matchPhase7ActorIntentsWithPrefixes(
+  requests: readonly Phase7ActorMatchRequest[],
+  budgets: Phase7ActorMatchBudgets,
+  scoreEpsilon: number,
+  quantityEpsilon: number,
+  moneyEpsilon: number,
+  requestedPrefixes: ReadonlySet<number>,
+): { readonly result: Phase7ActorMatchResult;
+     readonly actualPlanOrder: readonly string[];
+     readonly prefixes: ReadonlyMap<number, Phase7ActorMatchResult> } {
+  const requested = new Set(requestedPrefixes);
+  for (const length of requested) {
+    if (!Number.isSafeInteger(length) || length < 0 || length > requests.length) {
+      throw new Error("Phase-7 invalid actual actor prefix length");
+    }
+  }
+  const snapshots = new Map<number, Phase7ActorMatchResult>();
+  const order: string[] = [];
+  const result = matchActorIntents(requests, budgets, scoreEpsilon, quantityEpsilon,
+    moneyEpsilon, undefined, undefined, { requested, snapshots, order });
+  return { result, actualPlanOrder: Object.freeze(order), prefixes: snapshots };
 }
 
 export interface Phase7PreFxActorDemandRequest extends Omit<Phase7ActorMatchRequest, "reservation"> {

@@ -5,16 +5,20 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { CohortId, GoodId, ProductionUnitId, RegionId, TransportLinkId } from "../domain/id";
 import { createMarketIntentId } from "./marketIntent";
-import { phase7BuyerActorCashKey, phase7SellerEndpointKey,
+import { matchPhase7ActorIntents, matchPhase7ActorIntentsWithPrefixes,
+  phase7BuyerActorCashKey, phase7SellerEndpointKey,
   type Phase7ActorResidualIntent } from "./phase7IntentMatching";
-import type { Phase7EligibleTradeCandidate, Phase7CandidateEvidence } from "./tradeCandidateSelection";
+import { rankWithEpsilonTies, type Phase7EligibleTradeCandidate, type Phase7CandidateEvidence } from "./tradeCandidateSelection";
 import {
   phase7FxOutputKey,
   phase7RegionCashKey,
   phase7RegionGoodKey,
   reservePhase7AggregateTrades,
+  reservePhase7AggregateTradesWithAttempts,
   previewPhase7PreFxRegionalDemand,
   previewPhase7JointPreFxActorDemand,
+  previewPhase7ActorDemandAfterActualPrefix,
+  previewPhase7ActorDemandFromActualAttempts,
   type Phase7AggregateBudgets,
   type Phase7AggregateReservationRequest,
 } from "./phase7AggregateReservation";
@@ -110,6 +114,106 @@ function reserve(
 }
 
 describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
+  it.each([0, 2, 10])("records ordered regional FX attempts with actual headroom %s", (headroom) => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:m5-fx-redirect" as TransportLinkId };
+    const a = req("a", first, wood, 3, {
+      candidate: candidate("a", first, wood, 3, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:a",
+    });
+    const b = req("b", second, wood, 2, {
+      candidate: candidate("b", second, wood, 2, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:b",
+    });
+    const requests = [a, b];
+    const budget = balances(requests, 10, 10, 100, 100);
+    const links = [first, second];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const actualBounds = new Map([["a", headroom], ["b", 10]]);
+    const result = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, eligible, actualBounds,
+    );
+    expect(result.attempts.map(x => [x.tradePlanId, x.desiredRegionalQuantity]))
+      .toEqual(headroom === 10 ? [["a", 10]] : [["a", 10], ["b", 10 - headroom]]);
+    expect(result.aggregate.reservations.map(x => x.allocatedQuantity))
+      .toEqual([headroom, 10 - headroom]);
+    expect(result.actualPlanOrder).toEqual(headroom === 0 ? ["b"] : ["a", "b"]);
+    expect(result.hasRankConflict).toBe(false);
+    expect(result.attempts.map(x => x.actualPrefixLength))
+      .toEqual(headroom === 10 ? [0] : [0, headroom === 0 ? 0 : 1]);
+    expect(Object.isFrozen(result.actualPlanOrder)).toBe(true);
+    expect(result.attempts.every(Object.isFrozen)).toBe(true);
+    expect(result.aggregate.remainingExportableByOriginGood.get(
+      phase7RegionGoodKey(first.fromRegionId, wood))).toBe(0);
+    expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
+    expect(reservePhase7AggregateTradesWithAttempts(
+      worldWith(second, first), config, [b, a], budget, factors, eligible, actualBounds,
+    )).toEqual(result);
+    const closed = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, new Set([second.linkId]), actualBounds,
+    );
+    expect(closed.attempts.map(x => [x.tradePlanId, x.desiredRegionalQuantity])).toEqual([["b", 10]]);
+    expect(closed.aggregate.reservations.map(x => x.allocatedQuantity)).toEqual([0, 10]);
+    // A finite-ranked but refused route is still a processed matcher entry;
+    // a trace-only route is not. Neither can debit actual resources.
+    expect(closed.attempts[0]!.actualPrefixLength).toBe(headroom === 0 ? 0 : 1);
+    expect(() => reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, budget, factors, eligible,
+      new Map([["a", 11], ["b", 10]]),
+    )).toThrow(/attempt own bound contradicts/);
+  });
+
+  it.each([0, 0.5])("does not rerank actual trades when a trace-only candidate anchors an epsilon band (%s)", (minimumFraction) => {
+    const first = { ...edge(foreign), linkId: "link:rank-a" as TransportLinkId };
+    const second = { ...first, linkId: "link:rank-z" as TransportLinkId };
+    const third = { ...first, linkId: "link:rank-b" as TransportLinkId };
+    const epsilon = config.numeric.rateEpsilon!;
+    const make = (id: string, link: TransportLinkState, score: number) => req(id, link, wood, score, {
+      candidate: candidate(id, link, wood, score, { maximumOwnQuantity: 10 }),
+      fxPoolPairId: "fx:" + id,
+    });
+    const a = make("a", first, 3);
+    const b = make("b", second, 3 - 0.75 * epsilon);
+    const c = make("c", third, 3 - 1.5 * epsilon);
+    const requests = [a, b, c];
+    const budget = balances(requests, 10, 10, 100, 100);
+    const links = [first, second, third];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const actualBounds = new Map([
+      ["a", minimumFraction * config.trade.shipmentMinimumQuantity!],
+      ["b", 10], ["c", 10],
+    ]);
+    const production = reservePhase7AggregateTrades(
+      worldWith(...links), config, [b, c], budget, factors, eligible,
+    );
+    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["c", 10], ["b", 0]]);
+    const run = (input: readonly Phase7AggregateReservationRequest[]) =>
+      reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, budget, factors, eligible, actualBounds,
+      );
+    const traced = run(requests);
+    expect(traced.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual([["a", 0], ["c", 10], ["b", 0]]);
+    expect(traced.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
+      .toEqual(production.reservations);
+    expect(traced.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
+      .toEqual([["a", 10], ["c", 10]]);
+    expect(traced.aggregate.remainingExportableByOriginGood)
+      .toEqual(production.remainingExportableByOriginGood);
+    expect(traced.aggregate.remainingBuyerCashByDestinationCurrency)
+      .toEqual(production.remainingBuyerCashByDestinationCurrency);
+    expect(traced.aggregate.remainingFxOutputByPairCurrency)
+      .toEqual(production.remainingFxOutputByPairCurrency);
+    expect(traced.aggregate.remainingImportDemandByDestinationGood)
+      .toEqual(production.remainingImportDemandByDestinationGood);
+    expect(traced.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
+    expect(run([c, a, b])).toEqual(traced);
+    expect(budget.exportableByOriginGood.get(phase7RegionGoodKey(first.fromRegionId, wood))).toBe(10);
+  });
+
   it("competes across goods for ONE directed link and buyer cash; leaves Phase-8 residuals", () => {
     const link = edge(domestic, 10);
     const a = req("iron", link, iron, 3);
@@ -649,6 +753,87 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     }};
   }
 
+  it.each([false, true])("attributes inverted FX-only attempts to all finite predecessors (residual=%s)", residual => {
+    const first = { ...edge(foreign), linkId: "link:inversion-z" as TransportLinkId };
+    const second = { ...first, linkId: "link:inversion-b" as TransportLinkId };
+    const third = { ...first, linkId: "link:inversion-a" as TransportLinkId };
+    const epsilon = config.numeric.rateEpsilon!;
+    const make = (id: string, link: TransportLinkState, score: number, maximumOwnQuantity: number) =>
+      req(id, link, wood, score, {
+        candidate: candidate(id, link, wood, score, { maximumOwnQuantity }),
+        fxPoolPairId: "fx:" + id,
+      });
+    const a = make("a", first, 3, 10);
+    const b = make("b", second, 3 - 0.75 * epsilon, residual ? 3 : 10);
+    const c = make("c", third, 3 - 1.5 * epsilon, residual ? 4 : 10);
+    const requests = [a, b, c];
+    const opening = residual ? 15 : 10;
+    const baseRegional = balances(requests, opening, opening, 100, 100);
+    const regional = { ...baseRegional, fxOutputByPairCurrency: new Map(baseRegional.fxOutputByPairCurrency)
+      .set(phase7FxOutputKey("fx:a", a.candidate.sourceCurrencyId), 0) };
+    const links = [first, second, third];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const bounds = new Map([["a", 0], ["b", b.candidate.maximumOwnQuantity], ["c", c.candidate.maximumOwnQuantity]]);
+    const seller = actorSeller("inversion-seller", first.fromRegionId, opening);
+    const buyer = actorBuyer("inversion-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), opening]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 100]]),
+    };
+    const actors = { sellers: [seller], buyers: [buyer] };
+    const actorsByPlan = new Map(requests.map(r => [r.candidate.tradePlanId, actors]));
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(m => [...m]));
+    const rank = (input: readonly Phase7AggregateReservationRequest[]) =>
+      rankWithEpsilonTies(input.map(r => r.candidate), epsilon).map(r => r.tradePlanId);
+    expect(rank(requests)).toEqual(["b", "a", "c"]);
+    expect(rank([b, c])).toEqual(["c", "b"]);
+    const production = reservePhase7AggregateTrades(worldWith(...links), config, [b, c],
+      regional, factors, eligible);
+    expect(production.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+      .toEqual(residual ? [["c", 4], ["b", 3]] : [["c", 10], ["b", 0]]);
+    const run = (input: readonly Phase7AggregateReservationRequest[]) => {
+      const trace = reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, regional, factors, eligible, bounds,
+        { actorsByPlan, budgets: actorBudgets },
+      );
+      expect(trace.aggregate.reservations.filter(r => r.tradePlanId !== "a"))
+        .toEqual(production.reservations);
+      expect(trace.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+        .toEqual(residual ? [["c", 4], ["b", 3], ["a", 0]] : [["c", 10], ["b", 0], ["a", 0]]);
+      expect(trace.actualPlanOrder).toEqual(["c", "b"]);
+      expect(trace.hasRankConflict).toBe(true);
+      expect(trace.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity, r.actualPrefixLength]))
+        .toEqual(residual ? [["c", 4, 0], ["b", 3, 1], ["a", 8, 2]] : [["c", 10, 0]]);
+      expect(trace.aggregate.remainingExportableByOriginGood).toEqual(production.remainingExportableByOriginGood);
+      expect(trace.aggregate.remainingImportDemandByDestinationGood).toEqual(production.remainingImportDemandByDestinationGood);
+      expect(trace.aggregate.remainingBuyerCashByDestinationCurrency).toEqual(production.remainingBuyerCashByDestinationCurrency);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency).toEqual(production.remainingFxOutputByPairCurrency);
+      expect(trace.aggregate.remainingCargoWeightByLink.get(first.linkId)).toBe(100);
+      expect(new Map([...trace.aggregate.remainingCargoWeightByLink].filter(([id]) => id !== first.linkId)))
+        .toEqual(production.remainingCargoWeightByLink);
+      const actual = [b, c].map(r => ({
+        candidate: r.candidate, ...actors, landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        reservation: production.reservations.find(x => x.tradePlanId === r.candidate.tradePlanId)!,
+      }));
+      const preFx = input.map(r => ({ candidate: r.candidate, ...actors,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest, desiredRegionalQuantity: r.candidate.maximumOwnQuantity }));
+      const preview = (evidence = trace) =>
+        previewPhase7ActorDemandFromActualAttempts(evidence, actual, preFx, actorBudgets, config);
+      const lots = preview();
+      expect(lots.map(l => [l.tradePlanId, l.desiredQuantity]))
+        .toEqual(residual ? [["c", 4], ["b", 3], ["a", 8]] : [["c", 10]]);
+      if (residual) {
+        expect(() => preview({ ...trace, attempts: trace.attempts.map(r => r.tradePlanId === "a"
+          ? { ...r, actualPrefixLength: 1 } : r) })).toThrow(/identity or prefix mismatch/);
+      }
+      expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)].map(m => [...m]))).toBe(before);
+      return { trace, lots };
+    };
+    expect(run([c, a, b])).toEqual(run(requests));
+  });
+
   it.each([2, 0])("joint replay reclaims actual actor capacity (first match=%s)", firstQuantity => {
     const first = edge(foreign);
     const second = { ...first, linkId: "link:joint-alternate" as TransportLinkId };
@@ -807,6 +992,261 @@ describe("M5 #1204 pre-FX regional demand is not independent route demand", () =
     expect(() => run(world, false, missingPair, invalid)).toThrow(/Unknown canonical FX pair/);
     expect(snapshot()).toBe(before);
     expect(run(world)).toEqual(valued);
+  });
+
+
+  it.each([0, 2])("captures actual processed-plan prefixes, not lot indices (first fill=%s)", firstFill => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:finite-refused" as TransportLinkId };
+    const excluded = { ...first, linkId: "link:fx-excluded" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const later = req("excluded", excluded, wood, 1, { fxPoolPairId: pair });
+    const seller = actorSeller("prefix-boundary-seller", first.fromRegionId, 20);
+    const otherSeller = { ...seller, intent: { ...seller.intent,
+      id: createMarketIntentId("mi:prefix-boundary-other-seller") } };
+    const buyer = actorBuyer("prefix-boundary-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const firstReservation = reserve([a], balances([a], 8, 8, 16, firstFill * 2), [first]).reservations[0]!;
+    const refusedReservation = reserve([b], balances([b], 8, 8, 16, 0), [second]).reservations[0]!;
+    const actual = [
+      { candidate: a.candidate, reservation: firstReservation, sellers: [seller, otherSeller],
+        buyers: [buyer], landedGrossUnitCostDest: a.landedGrossUnitCostDest },
+      { candidate: b.candidate, reservation: refusedReservation, sellers: [seller],
+        buyers: [buyer], landedGrossUnitCostDest: b.landedGrossUnitCostDest },
+    ];
+    const eps = [config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!] as const;
+    const before = JSON.stringify(Object.values(actorBudgets).map(map => [...map]));
+    const run = (requests = actual, indices = new Set([0, 1, 2])) =>
+      matchPhase7ActorIntentsWithPrefixes(requests, actorBudgets, ...eps, indices);
+    const traced = run();
+    expect(traced.result).toEqual(matchPhase7ActorIntents(actual, actorBudgets, ...eps));
+    expect(traced.actualPlanOrder).toEqual(["a", "b"]);
+    expect(traced.prefixes.get(0)!.lots).toHaveLength(0);
+    expect(traced.prefixes.get(1)!.lots).toHaveLength(firstFill === 0 ? 0 : 2);
+    expect(traced.prefixes.get(2)).toEqual(traced.prefixes.get(1));
+    expect(traced.prefixes.get(1)!.remainingSellerByEndpoint.get(
+      phase7SellerEndpointKey(seller.intent))).toBe(8 - firstFill);
+    expect(traced.prefixes.get(1)!.remainingBuyerCashByActorCurrency.get(
+      phase7BuyerActorCashKey(buyer.intent.actor, a.candidate.destinationCurrencyId))).toBe(16 - 2 * firstFill);
+    const request = { candidate: later.candidate, sellers: [seller], buyers: [buyer],
+      landedGrossUnitCostDest: later.landedGrossUnitCostDest, desiredRegionalQuantity: 8 };
+    for (const index of [1, 2]) {
+      const prefix = traced.prefixes.get(index)!;
+      const preview = () => previewPhase7ActorDemandAfterActualPrefix(request, prefix, config);
+      expect(preview().map(lot => lot.desiredQuantity)).toEqual([8 - firstFill]);
+      expect(preview()).toEqual(preview());
+    }
+    expect(run([...actual].reverse())).toEqual(traced);
+    expect([...run(actual, new Set([1])).prefixes.keys()]).toEqual([1]);
+    expect(() => run(actual, new Set([3]))).toThrow(/invalid actual actor prefix length/);
+    expect(JSON.stringify(Object.values(actorBudgets).map(map => [...map]))).toBe(before);
+  });
+
+  it.each([0, 4, 16])("previews a later actor attempt from actual prefix at FX output %s", headroom => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:actual-prefix-alternate" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: pair });
+    const b = req("b", second, wood, 2, { fxPoolPairId: pair });
+    const seller = actorSeller("actual-prefix-shared-seller", first.fromRegionId, 20);
+    const buyer = actorBuyer("actual-prefix-shared-buyer", first.toRegionId);
+    // Different intent, same physical wallet: the untouched intent's opening
+    // spend must not recreate cash already debited by the actual prefix.
+    const other = { ...buyer, intent: { ...buyer.intent,
+      id: createMarketIntentId("mi:actual-prefix-other") } };
+    const independentSeller = actorSeller("actual-prefix-independent-seller", first.fromRegionId, 20);
+    const independentBuyer = actorBuyer("actual-prefix-independent-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8],
+        [phase7SellerEndpointKey(independentSeller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16], [phase7BuyerActorCashKey(independentBuyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const reservation = reserve([a], balances([a], 8, 8, 16, headroom), [first]).reservations[0]!;
+    expect(reservation.allocatedQuantity).toBe(headroom / 2);
+    const request = {
+      candidate: a.candidate, reservation, sellers: [seller], buyers: [buyer],
+      landedGrossUnitCostDest: a.landedGrossUnitCostDest,
+    };
+    const match = (entry = request) => matchPhase7ActorIntents([entry],
+      actorBudgets, config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!);
+    // Opposite-side actors still need globally distinct intent IDs.
+    const duplicate = { ...buyer, intent: { ...buyer.intent, id: seller.intent.id } };
+    expect(() => match({ ...request, buyers: [duplicate] }))
+      .toThrow(/duplicate Phase-7 actor intent in plan/);
+    const prefix = match();
+    const snapshot = () => JSON.stringify([...Object.values(actorBudgets),
+      prefix.remainingSellerByIntent, prefix.remainingBuyerByIntent,
+      prefix.remainingSellerByEndpoint, prefix.remainingBuyerCashByActorCurrency,
+      prefix.remainingBuyerSpendByIntent].map(map => [...map]));
+    const before = snapshot();
+    const run = (entry = other, actual = prefix, source = seller) => previewPhase7ActorDemandAfterActualPrefix({
+      candidate: b.candidate, sellers: [source], buyers: [entry],
+      landedGrossUnitCostDest: b.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
+    }, actual, config);
+    const remaining = 8 - headroom / 2;
+    expect(run().map(lot => [lot.buyerIntentId, lot.desiredQuantity]))
+      .toEqual(remaining ? [[other.intent.id, remaining]] : []);
+    expect(run(buyer).map(lot => lot.desiredQuantity)).toEqual(remaining ? [remaining] : []);
+    // Isolate each constraint: an independent seller cannot recreate the
+    // shared wallet, and an independent wallet cannot recreate shared stock.
+    expect(run(other, prefix, independentSeller).map(lot => lot.desiredQuantity))
+      .toEqual(remaining ? [remaining] : []);
+    expect(run(independentBuyer).map(lot => lot.desiredQuantity))
+      .toEqual(remaining ? [remaining] : []);
+    expect(run(independentBuyer, prefix, independentSeller).map(lot => lot.desiredQuantity))
+      .toEqual([8]);
+    expect(run()).toEqual(run());
+    expect(snapshot()).toBe(before);
+    expect(() => run(buyer, { ...prefix, remainingBuyerByIntent: new Map(
+      [[buyer.intent.id, buyer.residualQuantity + 1]]) }))
+      .toThrow(/actual-prefix intent residual increased/);
+    expect(snapshot()).toBe(before);
+  });
+
+
+  it.each([false, true])("debits actual owner-sized reservations before FX-only excluded attempts (domestic=%s)", withDomestic => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:finite-actor-excluded" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: "fx:a" });
+    const b = req("b", second, wood, 2, { fxPoolPairId: "fx:b" });
+    const source = baseline.regions.get(first.fromRegionId)!;
+    const target = [...baseline.regions.values()].find(region =>
+      region.regionId !== source.regionId &&
+      region.settlementCurrencyId === source.settlementCurrencyId)!;
+    const local = { ...first, linkId: "link:finite-actor-domestic" as TransportLinkId,
+      toRegionId: target.regionId };
+    const d = req("domestic", local, wood, 4);
+    const requests = withDomestic ? [d, a, b] : [a, b];
+    const links = withDomestic ? [local, first, second] : [first, second];
+    const opening = balances(requests, 8, 8, 100, 16);
+    const regional = { ...opening, fxOutputByPairCurrency: new Map(opening.fxOutputByPairCurrency)
+      .set(phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId), 0) };
+    const seller = actorSeller("finite-owner-seller", first.fromRegionId, 20);
+    const buyerA = { ...actorBuyer("finite-owner-a", first.toRegionId), residualQuantity: 2 };
+    const buyerB = actorBuyer("finite-owner-b", second.toRegionId);
+    const buyerD = { ...actorBuyer("finite-owner-domestic", local.toRegionId), residualQuantity: 1 };
+    const actors = new Map([
+      ["a", { sellers: [seller], buyers: [buyerA] }],
+      ["b", { sellers: [seller], buyers: [buyerB] }],
+      ...(withDomestic ? [["domestic", { sellers: [seller], buyers: [buyerD] }] as const] : []),
+    ]);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([
+        [phase7BuyerActorCashKey(buyerA.intent.actor, a.candidate.destinationCurrencyId), 100],
+        [phase7BuyerActorCashKey(buyerB.intent.actor, b.candidate.destinationCurrencyId), 100],
+        [phase7BuyerActorCashKey(buyerD.intent.actor, d.candidate.destinationCurrencyId), 100],
+      ]),
+    };
+    const bounds = new Map([["a", 8], ["b", 0]]);
+    if (withDomestic) bounds.set("domestic", 8);
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const before = JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)]
+      .map(map => [...map]));
+    const run = (reverse: boolean) => {
+      const input = reverse ? [...requests].reverse() : requests;
+      const trace = reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, input, regional, factors, eligible, bounds,
+        { actorsByPlan: actors, budgets: actorBudgets },
+      );
+      const residual = withDomestic ? 5 : 6;
+      expect(trace.aggregate.reservations.map(r => [r.tradePlanId, r.allocatedQuantity]))
+        .toEqual(withDomestic ? [["domestic", 1], ["a", 2], ["b", 0]] : [["a", 2], ["b", 0]]);
+      expect(trace.attempts.map(r => [r.tradePlanId, r.desiredRegionalQuantity]))
+        .toEqual([["a", withDomestic ? 7 : 8], ["b", residual]]);
+      expect(trace.aggregate.remainingExportableByOriginGood.get(
+        phase7RegionGoodKey(first.fromRegionId, wood))).toBe(residual);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
+        phase7FxOutputKey("fx:a", a.candidate.sourceCurrencyId))).toBe(12);
+      expect(trace.aggregate.remainingFxOutputByPairCurrency.get(
+        phase7FxOutputKey("fx:b", b.candidate.sourceCurrencyId))).toBe(0);
+      const actual = input.filter(r => r.candidate.tradePlanId !== "b").map(r => ({
+        candidate: r.candidate, ...actors.get(r.candidate.tradePlanId)!,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        reservation: trace.aggregate.reservations.find(x => x.tradePlanId === r.candidate.tradePlanId)!,
+      }));
+      const preFx = input.map(r => ({
+        candidate: r.candidate, ...actors.get(r.candidate.tradePlanId)!,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
+      }));
+      const lots = previewPhase7ActorDemandFromActualAttempts(trace, actual, preFx, actorBudgets, config);
+      expect(lots.map(l => [l.tradePlanId, l.desiredQuantity])).toEqual([["a", 2], ["b", residual]]);
+      expect(JSON.stringify([...Object.values(regional), ...Object.values(actorBudgets)]
+        .map(map => [...map]))).toBe(before);
+      return { trace, lots };
+    };
+    expect(run(true)).toEqual(run(false));
+    // The old region-only path debits the ceiling, not the actor fill.
+    const provisional = reservePhase7AggregateTradesWithAttempts(
+      worldWith(...links), config, requests, regional, factors, eligible, bounds,
+    );
+    expect(provisional.attempts.some(r => r.tradePlanId === "b")).toBe(false);
+  });
+
+  it.each([0, 2, 8])("binds regional FX attempts to strict finite actor prefixes (%s)", fill => {
+    const first = edge(foreign);
+    const second = { ...first, linkId: "link:joint-actual-attempt" as TransportLinkId };
+    const a = req("a", first, wood, 3, { fxPoolPairId: "fx:a" });
+    const b = req("b", second, wood, 2, { fxPoolPairId: "fx:b" });
+    const requests = [a, b];
+    const regional = balances(requests, 8, 8, 16, 16);
+    const links = [first, second];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const bounds = new Map([["a", fill], ["b", 8]]);
+    const seller = actorSeller("joint-actual-seller", first.fromRegionId, 20);
+    const buyer = actorBuyer("joint-actual-buyer", first.toRegionId);
+    const actorBudgets = {
+      sellerExportableByEndpoint: new Map([[phase7SellerEndpointKey(seller.intent), 8]]),
+      buyerCashByActorCurrency: new Map([[phase7BuyerActorCashKey(buyer.intent.actor,
+        a.candidate.destinationCurrencyId), 16]]),
+    };
+    const snapshot = () => JSON.stringify([...Object.values(regional),
+      ...Object.values(actorBudgets)].map(map => [...map]));
+    const before = snapshot();
+    const run = (reverse = false) => {
+      const ordered = reverse ? [...requests].reverse() : requests;
+      const trace = reservePhase7AggregateTradesWithAttempts(
+        worldWith(...links), config, ordered, regional, factors, eligible, bounds);
+      const finite = ordered.filter(r => bounds.get(r.candidate.tradePlanId)! > 0)
+        .map(r => ({ ...r, candidate: { ...r.candidate,
+          maximumOwnQuantity: bounds.get(r.candidate.tradePlanId)! } }));
+      const aggregate = reserve(finite, regional, links);
+      const actual = finite.map(r => ({
+        candidate: r.candidate, sellers: [seller], buyers: [buyer],
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        reservation: aggregate.reservations.find(x => x.tradePlanId === r.candidate.tradePlanId)!,
+      }));
+      const preFx = ordered.map(r => ({
+        candidate: r.candidate, sellers: [seller], buyers: [buyer],
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest, desiredRegionalQuantity: 8,
+      }));
+      const preview = (evidence = trace, matched = actual) =>
+        previewPhase7ActorDemandFromActualAttempts(evidence, matched, preFx, actorBudgets, config);
+      const lots = preview();
+      expect(lots.map(l => [l.tradePlanId, l.desiredQuantity]))
+        .toEqual(fill === 8 ? [["a", 8]] : [["a", 8], ["b", 8 - fill]]);
+      expect(Object.isFrozen(lots)).toBe(true);
+      expect(() => preview({ ...trace, hasRankConflict: true })).toThrow(/rank conflict/);
+      expect(() => preview({ ...trace, attempts: [...trace.attempts, trace.attempts[0]!] }))
+        .toThrow(/identity or prefix mismatch/);
+      const wrong = actual.map((r, index) => index === 0 ? { ...r,
+        reservation: { ...r.reservation, allocatedQuantity: r.reservation.allocatedQuantity + 1 },
+      } : r);
+      expect(() => preview(trace, wrong)).toThrow(/reservation mismatch/);
+      expect(snapshot()).toBe(before);
+      return lots;
+    };
+    expect(run(true)).toEqual(run());
   });
 
 });
