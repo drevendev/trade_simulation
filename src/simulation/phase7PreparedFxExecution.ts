@@ -9,10 +9,13 @@
  * The FX-only public entry point still rejects mixed batches. The opt-in
  * mixed entry point shares one ordered LIVE-state execution and Phase-8 commit.
  */
-import type { RegionId, ShipmentId, StateId, TransportLinkId } from "../domain/id";
-import { actorRefKey } from "../domain/genesisLedger";
-import type { MarketIntent } from "./marketIntent";
+import type { CurrencyId, RegionId, ShipmentId, StateId, TransportLinkId } from "../domain/id";
+import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
+import type { FxLedgerAccountRef, FxLedgerLeg } from "./fxSettlement";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, type ExactStockAmount } from "../domain/exactStockAmount";
+import type { MarketIntent, MarketIntentId } from "./marketIntent";
 import {
+  capPhase7IntentDispatchQuantity, exactCommittedBuyerDebit,
   projectPhase8CommittedTradeResiduals,
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
@@ -20,6 +23,8 @@ import { settleCrossCurrencyTradeDispatch } from "./phase7CrossCurrencyDispatch"
 import { settleSameCurrencyTradeDispatch } from "./phase7SameCurrencyDispatch";
 import type { Phase7SameCurrencyPriceTerms } from "./phase7PreparedSameCurrencyExecution";
 import type { TradeShipmentState } from "./tradeShipmentState";
+import { applyRoutineDispatchLoss } from "./routineDispatchLoss";
+import { cargoCapacityUse } from "./transportCapacity";
 import type { FxReservation } from "./fxQuoteReservation";
 import { quoteFxForPool } from "./fxQuoteReservation";
 import { resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
@@ -29,8 +34,8 @@ import {
   type Phase7PreparedTradePlanInput,
 } from "./phase7TradePlan";
 import {
-  createFxSettlementId, createTransactionBundleId,
-  type EconomicTransaction,
+  createFxSettlementId, createTransactionBundleId, createTransactionId,
+  type EconomicTransaction, type TransactionBundleId,
 } from "./tickOrchestrator";
 import type { WorldState } from "./worldState";
 
@@ -83,6 +88,167 @@ export interface Phase7PreparedFxExecutionResult {
 function refuse(reason: string): never {
   throw new Error("Phase-7 prepared FX execution: " + reason);
 }
+interface ExpectedPayment {
+  readonly type: string;
+  readonly id: string;
+  readonly amount: number;
+  readonly currencyId: CurrencyId;
+  readonly source?: ActorRef;
+  readonly destination?: ActorRef | undefined;
+  readonly sourceRegionId?: RegionId;
+  readonly destinationRegionId?: RegionId;
+  readonly fxSettlementId?: EconomicTransaction["fxSettlementId"];
+  readonly fxReservationRequestId?: string;
+  readonly fromAccount?: FxLedgerAccountRef;
+  readonly toAccount?: FxLedgerAccountRef;
+  readonly goodId?: EconomicTransaction["goodId"];
+  readonly quantity?: number;
+  readonly unitPrice?: number;
+  readonly originatingTransactionId?: string;
+  readonly buyerDebit: boolean;
+}
+
+function sameActor(actual: ActorRef | undefined, expected: ActorRef | undefined): boolean {
+  return actual === undefined || expected === undefined
+    ? actual === expected : actorRefKey(actual) === actorRefKey(expected);
+}
+
+function sameAccount(
+  actual: FxLedgerAccountRef | undefined, expected: FxLedgerAccountRef | undefined,
+): boolean {
+  if (actual === undefined || expected === undefined) return actual === expected;
+  if (actual.type === "ACTOR" && expected.type === "ACTOR") {
+    return sameActor(actual.actor, expected.actor);
+  }
+  return actual.type === "FX_POOL" && expected.type === "FX_POOL" &&
+    actual.owningAuthorityId === expected.owningAuthorityId && actual.pairId === expected.pairId;
+}
+
+/** Authenticate journal identity and individual amounts before granting MAIN debit authority.
+ * The FX sale annotation and output are evidence, not additional buyer debits.
+ */
+function authenticateDispatchPayments(
+  prior: readonly EconomicTransaction[],
+  settled: { readonly transactions: readonly EconomicTransaction[];
+    readonly newTransactions: readonly EconomicTransaction[] },
+  tick: number, bundleId: EconomicTransaction["bundleId"],
+  expected: readonly ExpectedPayment[], error: string,
+): number[] {
+  const rows = settled.newTransactions;
+  if (settled.transactions.length !== prior.length + rows.length ||
+      prior.some((row, i) => settled.transactions[i] !== row) ||
+      rows.some((row, i) => settled.transactions[prior.length + i] !== row)) {
+    refuse(error + ": committed journal is not the exact prior prefix plus new dispatch rows");
+  }
+  const paymentTypes = ["TRADE_GOODS_SALE", "FX_INPUT", "FX_OUTPUT",
+    "TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"];
+  const payments = rows.filter(row => paymentTypes.includes(row.type));
+  const ids = new Set(prior.map(row => row.transactionId));
+  if (rows.some(row => {
+    if (ids.has(row.transactionId)) return true;
+    ids.add(row.transactionId);
+    return row.bundleId !== bundleId || row.tick !== tick || row.phase !== 7 ||
+      (!paymentTypes.includes(row.type) &&
+        (row.type !== "SHIPMENT_DISPATCH" && row.type !== "GOODS_TRANSPORT_LOSS" ||
+          row.moneyAmount !== undefined || row.currencyId !== undefined ||
+          row.grossMoneyAmount !== undefined || row.assessedTaxAmount !== undefined ||
+          row.taxAmount !== undefined));
+  }) || payments.length !== expected.length || expected.some(part => {
+    const matches = payments.filter(row => row.type === part.type);
+    const row = matches[0];
+    if (matches.length !== 1 || !row) return true;
+    const fx: Partial<FxLedgerLeg> = row as Partial<FxLedgerLeg>;
+    return row.transactionId !== part.id || row.currencyId !== part.currencyId ||
+      row.moneyAmount !== part.amount || row.amount !== part.amount ||
+      !Number.isFinite(part.amount) || part.amount < 0 ||
+      !sameActor(row.source, part.source) || !sameActor(row.destination, part.destination) ||
+      row.sourceRegionId !== part.sourceRegionId ||
+      row.destinationRegionId !== part.destinationRegionId ||
+      row.fxSettlementId !== part.fxSettlementId ||
+      fx.fxReservationRequestId !== part.fxReservationRequestId ||
+      !sameAccount(fx.fromAccount, part.fromAccount) ||
+      !sameAccount(fx.toAccount, part.toAccount) ||
+      row.goodId !== part.goodId || row.quantity !== part.quantity ||
+      row.unitPrice !== part.unitPrice ||
+      row.originatingTransactionId !== part.originatingTransactionId ||
+      row.grossMoneyAmount !== undefined || row.assessedTaxAmount !== undefined ||
+      row.taxAmount !== undefined;
+  })) {
+    refuse(error + ": committed named payment does not match frozen dispatch leg");
+  }
+  // Keep the actual journal order; optional zero charges are not rows.
+  return payments.filter(row => expected.some(part =>
+    part.type === row.type && part.buyerDebit)).map(row => row.moneyAmount!);
+}
+
+/** Authenticate the physical half independently of the returned monetary receipt. */
+function authenticateDispatchPhysical(
+  world: WorldState, gross: TradeShipmentState,
+  bundleId: TransactionBundleId, weightPerUnit: number,
+  capacity: ReadonlyMap<TransportLinkId, number>,
+  settled: { readonly world: WorldState;
+    readonly newTransactions: readonly EconomicTransaction[];
+    readonly remainingCargoWeightByLink: ReadonlyMap<TransportLinkId, number>;
+    readonly shipment?: TradeShipmentState },
+): void {
+  const link = world.transportLinks.get(gross.transportLinkId);
+  if (!link || link.travelTicks === undefined) refuse("physical receipt lacks frozen travel time");
+  const expected = applyRoutineDispatchLoss(world,
+    { ...gross, travelTicksAtDispatch: link.travelTicks }, bundleId);
+  const target = expected.survivingShipment;
+  const fields = ["id", "goodId", "quantity", "originRegionId", "destinationRegionId",
+    "transportLinkId", "departureTick", "arrivalTick", "travelTicksAtDispatch",
+    "status", "invoiceCurrencyId", "buyerPaymentCurrencyId", "sellerNetUnitPrice",
+    "buyerGoodsPaymentAmount", "transportFeeAmount", "tariffAmount",
+    "consumptionTaxAmount", "fxSettlementId", "destinationInventoryBucket"] as const;
+  const matchesShipment = (actual: TradeShipmentState | undefined): boolean =>
+    !!actual && fields.every(field => actual[field] === target[field]) &&
+    sameActor(actual.seller, target.seller) && sameActor(actual.buyer, target.buyer) &&
+    sameActor(actual.beneficialOwner, target.beneficialOwner) &&
+    Array.isArray(actual.routeLinkIds) && actual.routeLinkIds.length === target.routeLinkIds.length &&
+    target.routeLinkIds.every((id, i) => actual.routeLinkIds[i] === id);
+  if (!matchesShipment(settled.world.shipments?.get(gross.id)) ||
+      (gross.fxSettlementId !== undefined && !matchesShipment(settled.shipment))) {
+    refuse("committed physical shipment does not match frozen dispatch");
+  }
+  const available = capacity.get(gross.transportLinkId);
+  const returned = settled.remainingCargoWeightByLink;
+  if (available === undefined || !(returned instanceof Map) || returned.size !== capacity.size ||
+      returned.get(gross.transportLinkId) !== available - cargoCapacityUse(gross.quantity, weightPerUnit) ||
+      [...capacity].some(([id, value]) => id !== gross.transportLinkId &&
+        (!returned.has(id) || !Object.is(returned.get(id), value)))) {
+    refuse("committed cargo capacity does not match frozen dispatch");
+  }
+  const matchesRow = (row: EconomicTransaction, wanted: EconomicTransaction): boolean => {
+    const fx = row as Partial<FxLedgerLeg>;
+    return row.type === wanted.type && row.transactionId === wanted.transactionId &&
+      row.bundleId === wanted.bundleId && row.tick === wanted.tick && row.phase === wanted.phase &&
+      row.goodId === wanted.goodId && row.quantity === wanted.quantity && row.amount === wanted.amount &&
+      row.reason === wanted.reason && row.sourceRegionId === wanted.sourceRegionId &&
+      row.destinationRegionId === wanted.destinationRegionId &&
+      sameActor(row.source, wanted.source) && sameActor(row.destination, wanted.destination) &&
+      row.currencyId === undefined && row.moneyAmount === undefined &&
+      row.grossMoneyAmount === undefined && row.assessedTaxAmount === undefined &&
+      row.taxAmount === undefined && row.unitPrice === undefined &&
+      row.fxSettlementId === undefined && row.originatingTransactionId === undefined &&
+      fx.fxReservationRequestId === undefined && fx.fromAccount === undefined && fx.toAccount === undefined;
+  };
+  const dispatches = settled.newTransactions.filter(row => row.type === "SHIPMENT_DISPATCH");
+  const losses = settled.newTransactions.filter(row => row.type === "GOODS_TRANSPORT_LOSS");
+  const wantedDispatch: EconomicTransaction = {
+    type: "SHIPMENT_DISPATCH", transactionId: createTransactionId(`tx:${bundleId}:dispatch`),
+    bundleId, tick: gross.departureTick, phase: 7, goodId: gross.goodId,
+    quantity: target.quantity, amount: target.quantity, source: gross.seller,
+    destination: gross.buyer, sourceRegionId: gross.originRegionId,
+    destinationRegionId: gross.destinationRegionId, reason: "PHASE7_TRANSFER_TO_IN_TRANSIT_STOCK",
+  };
+  if (dispatches.length !== 1 || !matchesRow(dispatches[0]!, wantedDispatch) ||
+      losses.length !== (expected.destruction ? 1 : 0) ||
+      (expected.destruction && !matchesRow(losses[0]!, expected.destruction))) {
+    refuse("committed physical journal does not match frozen dispatch");
+  }
+}
+
 function nonnegative(value: number, label: string): void {
   if (!Number.isFinite(value) || value < 0) refuse(label + " must be finite and nonnegative");
 }
@@ -267,6 +433,24 @@ function executePreparedCurrencyTradePlan(
   let transactions: readonly EconomicTransaction[] = input.priorTransactions;
   let capacity: ReadonlyMap<TransportLinkId, number> = input.remainingCargoWeightByLink;
   const committed: CommittedPhase7ShipmentLot[] = [];
+  const committedQuantity = new Map<MarketIntentId, ExactStockAmount>();
+  const committedSpend = new Map<MarketIntentId, ExactStockAmount>();
+  const recordCommitted = (receipt: CommittedPhase7ShipmentLot, tradePlanId: string): void => {
+    const exactDebit = exactCommittedBuyerDebit(receipt, moneyEpsilon);
+    const total = exactAdd(committedSpend.get(receipt.buyerIntentId) ?? EXACT_ZERO, exactDebit);
+    const authorized = input.planInput.actorsByTradePlanId.get(tradePlanId)?.buyers
+      .find(entry => entry.intent.id === receipt.buyerIntentId)?.remainingBuyerSpend;
+    if (authorized === undefined || !Number.isFinite(authorized) || authorized < 0 ||
+        exactCompare(total, exactFromNumber(authorized)) > 0) {
+      refuse("buyer destination-currency spend exceeds exact matched BUY intent budget");
+    }
+    committedSpend.set(receipt.buyerIntentId, total);
+    committed.push(receipt);
+    const quantity = exactFromNumber(receipt.dispatchedQuantity);
+    for (const id of [receipt.sellerIntentId, receipt.buyerIntentId]) {
+      committedQuantity.set(id, exactAdd(committedQuantity.get(id) ?? EXACT_ZERO, quantity));
+    }
+  };
   const unfilled: number[] = [];
 
   for (const [ordinal, lot] of prepared.actorMatches.lots.entries()) {
@@ -370,21 +554,40 @@ function executePreparedCurrencyTradePlan(
           actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
         refuse("committed domestic shipment, owner or journal does not match prepared lot");
       }
-      const charged = settled.newTransactions.filter(tx =>
-        tx.bundleId === bundleId && ["TRADE_GOODS_SALE", "TRANSPORT_FEE",
-          "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(tx.type),
-      ).reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
+      authenticateDispatchPhysical(world, shipment, bundleId, opportunity.cargoWeightPerUnit, capacity, settled);
+      const controller = input.effectiveJurisdictionByRegion.get(candidate.destinationRegionId);
+      const treasury = controller == null ? undefined : { type: "STATE" as const, stateId: controller };
+      const payment = {
+        source: lot.buyer, currencyId: candidate.destinationCurrencyId,
+        sourceRegionId: candidate.originRegionId, destinationRegionId: candidate.destinationRegionId,
+        buyerDebit: true,
+      };
+      const expected: ExpectedPayment[] = [
+        { ...payment, type: "TRADE_GOODS_SALE", id: `tx:${bundleId}:goods`,
+          destination: lot.seller, amount: invoice, goodId: candidate.goodId,
+          quantity: lot.quantity, unitPrice: quote.sellerNetUnitPrice },
+        { ...payment, type: "TRANSPORT_FEE", id: `tx:${bundleId}:transport`,
+          destination: link.feeReceiver ?? undefined, amount: fee },
+        { ...payment, type: "IMPORT_TARIFF", id: `tx:${bundleId}:tariff`,
+          destination: treasury, amount: tariff },
+        { ...payment, type: "CONSUMPTION_TAX", id: `tx:${bundleId}:tax`,
+          destination: treasury, amount: tax },
+      ];
+      const debitAmounts = authenticateDispatchPayments(transactions, settled, input.tick, bundleId,
+        expected.filter(part => part.type === "TRADE_GOODS_SALE" || part.amount > 0),
+        "actual domestic buyer debit contradicts gross quote");
+      const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
       if (!nearly(charged, gross, moneyEpsilon)) {
         refuse("actual domestic buyer debit contradicts gross quote");
       }
-      committed.push({
+      recordCommitted({
         shipmentId, sellerIntentId: lot.sellerIntentId,
         buyerIntentId: lot.buyerIntentId,
         originRegionId: candidate.originRegionId,
         destinationRegionId: candidate.destinationRegionId,
         goodId: candidate.goodId, dispatchedQuantity: lot.quantity,
-        buyerTotalDebitDest: charged,
-      });
+        buyerTotalDebitDest: charged, buyerDebitAmountsDest: debitAmounts,
+      }, lot.tradePlanId);
       world = settled.world;
       transactions = settled.transactions;
       capacity = settled.remainingCargoWeightByLink;
@@ -407,7 +610,7 @@ function executePreparedCurrencyTradePlan(
     }
     // Reconcile the frozen gross unit price to the canonical live spot/spread
     // before ANY lot settles. The FX primitive itself rechecks live liquidity.
-    const pool = resolveCanonicalFxPool(world, pair).pool;
+    const { pool, owningAuthorityId } = resolveCanonicalFxPool(world, pair);
     const unitFxInput = quoteFxForPool(
       pool, candidate.destinationCurrencyId, candidate.sourceCurrencyId,
       terms.sourceSellerNetUnitPrice,
@@ -427,6 +630,18 @@ function executePreparedCurrencyTradePlan(
     const settlementId = createFxSettlementId(
       `fxs:m5fx:${input.tick}:${candidate.tradePlanId}:${ordinal}`,
     );
+    // The prepared quantity is a maximum, not authority to exceed an
+    // opening intent. Earlier authenticated receipts can leave an exact
+    // remainder just below its rounded Number planning residual.
+    const cappedSeller = capPhase7IntentDispatchQuantity(
+      lot.quantity, mains.get(lot.sellerIntentId)!.desiredQuantity,
+      committedQuantity.get(lot.sellerIntentId) ?? EXACT_ZERO, quantityEpsilon,
+    );
+    const cappedBuyer = capPhase7IntentDispatchQuantity(
+      lot.quantity, mains.get(lot.buyerIntentId)!.desiredQuantity,
+      committedQuantity.get(lot.buyerIntentId) ?? EXACT_ZERO, quantityEpsilon,
+    );
+    const dispatchQuantity = Math.min(cappedSeller, cappedBuyer);
     const settled = settleCrossCurrencyTradeDispatch(world, {
       tick: input.tick, bundleId, settlementId,
       shipmentId: shipmentId as import("../domain/id").ShipmentId,
@@ -436,7 +651,7 @@ function executePreparedCurrencyTradePlan(
       seller: lot.seller, buyer: lot.buyer,
       sellerInventoryBucket: lot.sellerInventoryBucket,
       destinationInventoryBucket: lot.buyerInventoryBucket,
-      plannedQuantity: lot.quantity,
+      plannedQuantity: dispatchQuantity,
       sourceSellerNetUnitPrice: terms.sourceSellerNetUnitPrice,
       cargoWeightPerUnit: opportunity.cargoWeightPerUnit,
       transportFeePerUnitDest: terms.transportFeePerUnitDest,
@@ -457,7 +672,7 @@ function executePreparedCurrencyTradePlan(
     const realized = settled.sizing.quantity;
     if (sale.length !== 1 || inputLeg.length !== 1 ||
         outputLeg.length !== 1 || dispatch.length !== 1 || !persisted ||
-        realized <= 0 || realized > lot.quantity ||
+        realized <= 0 || realized > dispatchQuantity ||
         sale[0]!.quantity !== realized ||
         sale[0]!.goodId !== candidate.goodId ||
         actorRefKey(sale[0]!.source!) !== actorRefKey(lot.buyer) ||
@@ -475,23 +690,79 @@ function executePreparedCurrencyTradePlan(
         actorRefKey(dispatch[0]!.destination!) !== actorRefKey(lot.buyer)) {
       refuse("committed FX shipment, owner or journal does not match prepared lot");
     }
-    const charged = settled.newTransactions.filter(tx =>
-      tx.type === "FX_INPUT" || tx.type === "TRANSPORT_FEE" ||
-      tx.type === "IMPORT_TARIFF" || tx.type === "CONSUMPTION_TAX",
-    ).reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
+    const link = world.transportLinks.get(candidate.linkId);
+    if (!link) refuse("committed FX shipment lacks directed link");
+    const controller = input.effectiveJurisdictionByRegion.get(candidate.destinationRegionId);
+    const treasury = controller == null ? undefined : { type: "STATE" as const, stateId: controller };
+    // A clipped dispatch owes only the actual realized quantity. Rebuild the
+    // individual monetary obligations from the live pre-dispatch pool and terms,
+    // not from the untrusted returned aggregate or its named rows.
+    const invoice = realized * terms.sourceSellerNetUnitPrice;
+    const principal = quoteFxForPool(pool, candidate.destinationCurrencyId,
+      candidate.sourceCurrencyId, invoice).requiredInputAmountAtDesiredOutput;
+    const fee = realized * terms.transportFeePerUnitDest;
+    const tariff = realized * terms.tariffPerUnitDest;
+    const tax = realized * terms.consumptionTaxPerUnitDest;
+    if (link.travelTicks === undefined) refuse("committed FX shipment lacks travel-time evidence");
+    const grossShipment: TradeShipmentState = {
+      id: shipmentId as ShipmentId, goodId: candidate.goodId, quantity: realized,
+      originRegionId: candidate.originRegionId, destinationRegionId: candidate.destinationRegionId,
+      seller: lot.seller, buyer: lot.buyer, beneficialOwner: lot.buyer,
+      routeLinkIds: [candidate.linkId], transportLinkId: candidate.linkId,
+      departureTick: input.tick, arrivalTick: input.tick + link.travelTicks,
+      travelTicksAtDispatch: link.travelTicks, status: "IN_TRANSIT",
+      invoiceCurrencyId: candidate.sourceCurrencyId, buyerPaymentCurrencyId: candidate.destinationCurrencyId,
+      sellerNetUnitPrice: terms.sourceSellerNetUnitPrice, buyerGoodsPaymentAmount: principal,
+      transportFeeAmount: fee, tariffAmount: tariff, consumptionTaxAmount: tax,
+      fxSettlementId: settlementId, destinationInventoryBucket: lot.buyerInventoryBucket,
+    };
+    authenticateDispatchPhysical(world, grossShipment, bundleId, opportunity.cargoWeightPerUnit, capacity, settled);
+    const poolAccount: FxLedgerAccountRef = { type: "FX_POOL", owningAuthorityId, pairId: pair };
+    const payment = {
+      source: lot.buyer, currencyId: candidate.destinationCurrencyId,
+      sourceRegionId: candidate.originRegionId, destinationRegionId: candidate.destinationRegionId,
+      buyerDebit: true,
+    };
+    const expected: ExpectedPayment[] = [
+      { ...payment, type: "TRADE_GOODS_SALE", id: `tx:${bundleId}:goods`,
+        destination: lot.seller, currencyId: candidate.sourceCurrencyId, amount: invoice,
+        goodId: candidate.goodId, quantity: realized, unitPrice: terms.sourceSellerNetUnitPrice,
+        fxSettlementId: settlementId, buyerDebit: false },
+      { type: "FX_INPUT", id: `tx:fx:${settlementId}:input`, amount: principal,
+        source: lot.buyer, currencyId: candidate.destinationCurrencyId,
+        fxSettlementId: settlementId, fxReservationRequestId: fxReservation.requestId,
+        fromAccount: { type: "ACTOR", actor: lot.buyer }, toAccount: poolAccount, buyerDebit: true },
+      { type: "FX_OUTPUT", id: `tx:fx:${settlementId}:output`, amount: invoice,
+        destination: lot.seller, currencyId: candidate.sourceCurrencyId,
+        fxSettlementId: settlementId, fxReservationRequestId: fxReservation.requestId,
+        fromAccount: poolAccount, toAccount: { type: "ACTOR", actor: lot.seller }, buyerDebit: false },
+      { ...payment, type: "TRANSPORT_FEE", id: `tx:${bundleId}:transport`,
+        destination: link.feeReceiver ?? undefined, amount: fee },
+      { ...payment, type: "IMPORT_TARIFF", id: `tx:${bundleId}:tariff`,
+        destination: treasury, amount: tariff },
+      { ...payment, type: "CONSUMPTION_TAX", id: `tx:${bundleId}:tax`,
+        destination: treasury, amount: tax, originatingTransactionId: `tx:${bundleId}:goods` },
+    ];
+    const debitAmounts = authenticateDispatchPayments(transactions, settled, input.tick, bundleId,
+      expected.filter(part => !["TRANSPORT_FEE", "IMPORT_TARIFF", "CONSUMPTION_TAX"].includes(part.type) ||
+        part.amount > 0), "actual destination buyer cash debit contradicts FX receipt");
+    const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
+    // A clipped lot is repriced from its actual quantity, even when the
+    // quantity difference is within epsilon. Only an exact full fill owes
+    // the full-lot quote; actual sizing/journal reconciliation always applies.
     if (!nearly(charged, settled.sizing.buyerGrossDebitDest, moneyEpsilon) ||
-        (lotQuote && nearly(realized, lot.quantity, quantityEpsilon) &&
+        (lotQuote && realized === lot.quantity &&
           !nearly(charged, lotQuote.buyerDebitDest, moneyEpsilon))) {
       refuse("actual destination buyer cash debit contradicts FX receipt");
     }
-    committed.push({
+    recordCommitted({
       shipmentId: settled.shipment.id,
       sellerIntentId: lot.sellerIntentId, buyerIntentId: lot.buyerIntentId,
       originRegionId: candidate.originRegionId,
       destinationRegionId: candidate.destinationRegionId,
       goodId: candidate.goodId, dispatchedQuantity: realized,
-      buyerTotalDebitDest: charged,
-    });
+      buyerTotalDebitDest: charged, buyerDebitAmountsDest: debitAmounts,
+    }, lot.tradePlanId);
     world = settled.world;
     transactions = settled.transactions;
     capacity = settled.remainingCargoWeightByLink;

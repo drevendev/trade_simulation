@@ -18,6 +18,8 @@ import {
   type CommittedPhase7ShipmentLot,
 } from "./phase7CommittedIntentResiduals";
 import { settleSameCurrencyTradeDispatch } from "./phase7SameCurrencyDispatch";
+import { applyRoutineDispatchLoss } from "./routineDispatchLoss";
+import { cargoCapacityUse } from "./transportCapacity";
 import {
   preparePhase7TradePlan,
   type Phase7PreparedTradePlan,
@@ -65,6 +67,14 @@ function invalid(reason: string): never {
 
 function nonnegative(value: number, field: string): void {
   if (!Number.isFinite(value) || value < 0) invalid(field + " must be finite and nonnegative");
+}
+
+// Physical dispatch/loss rows carry goods only, never monetary or FX evidence.
+function carriesPaymentFields(row: EconomicTransaction): boolean {
+  return row.currencyId !== undefined || row.moneyAmount !== undefined ||
+    row.grossMoneyAmount !== undefined || row.assessedTaxAmount !== undefined ||
+    row.taxAmount !== undefined || row.unitPrice !== undefined ||
+    row.fxSettlementId !== undefined;
 }
 
 /**
@@ -201,6 +211,28 @@ export function executePreparedSameCurrencyTradePlan(
       remainingCargoWeightByLink: capacity,
       priorTransactions: transactions,
     });
+    // The capacity receipt is part of the same atomic dispatch result.
+    // Charge dispatched quantity, not the cargo surviving routine loss,
+    // and preserve every unrelated link's current residual exactly.
+    const available = capacity.get(candidate.linkId);
+    const returnedCapacity = settled.remainingCargoWeightByLink;
+    if (available === undefined || !(returnedCapacity instanceof Map) ||
+        returnedCapacity.size !== capacity.size ||
+        returnedCapacity.get(candidate.linkId) !==
+          available - cargoCapacityUse(lot.quantity, opportunity.cargoWeightPerUnit) ||
+        [...capacity].some(([id, weight]) => id !== candidate.linkId &&
+          (!returnedCapacity.has(id) || !Object.is(returnedCapacity.get(id), weight)))) {
+      invalid("committed cargo capacity does not match frozen dispatch");
+    }
+    // The dispatcher appends the exact new row objects to the existing journal.
+    // Authenticate that published view as well: otherwise a validated receipt
+    // could debit MAIN while a different, truncated or duplicated journal escapes.
+    if (settled.transactions.length !== transactions.length + settled.newTransactions.length ||
+        transactions.some((row, index) => settled.transactions[index] !== row) ||
+        settled.newTransactions.some((row, index) =>
+          settled.transactions[transactions.length + index] !== row)) {
+      invalid("committed journal is not the exact prior prefix plus new dispatch rows");
+    }
     const persisted = settled.world.shipments?.get(shipmentId);
     const sales = settled.newTransactions.filter((tx) =>
       tx.bundleId === bundleId && tx.type === "TRADE_GOODS_SALE");
@@ -211,6 +243,14 @@ export function executePreparedSameCurrencyTradePlan(
         sales[0]!.goodId !== candidate.goodId ||
         actorRefKey(sales[0]!.source!) !== actorRefKey(lot.buyer) ||
         dispatches[0]!.quantity !== persisted.quantity ||
+        dispatches[0]!.amount !== persisted.quantity ||
+        dispatches[0]!.tick !== input.tick ||
+        dispatches[0]!.phase !== 7 ||
+        carriesPaymentFields(dispatches[0]!) ||
+        dispatches[0]!.transactionId !== `tx:${bundleId}:dispatch` ||
+        dispatches[0]!.goodId !== candidate.goodId ||
+        dispatches[0]!.sourceRegionId !== candidate.originRegionId ||
+        dispatches[0]!.destinationRegionId !== candidate.destinationRegionId ||
         actorRefKey(persisted.seller) !== actorRefKey(lot.seller) ||
         actorRefKey(persisted.buyer) !== actorRefKey(lot.buyer) ||
         actorRefKey(persisted.beneficialOwner) !== actorRefKey(lot.buyer) ||
@@ -219,12 +259,87 @@ export function executePreparedSameCurrencyTradePlan(
         actorRefKey(dispatches[0]!.destination!) !== actorRefKey(lot.buyer)) {
       invalid("atomic dispatch did not commit matching goods, shipment and journal");
     }
-    const charged = settled.newTransactions
-      .filter((tx) => tx.bundleId === bundleId &&
-        ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
-          "CONSUMPTION_TAX"].includes(tx.type))
-      .reduce((sum, tx) => sum + (tx.moneyAmount ?? 0), 0);
-    if (!Number.isFinite(charged) || Math.abs(charged - buyerGross) > moneyEpsilon) {
+    // Authenticate the persistent cargo receipt independently of its journal.
+    // Quantity is verified against routine loss below; actors and bucket above.
+    const frozenFields = [
+      "id", "goodId", "originRegionId", "destinationRegionId",
+      "transportLinkId", "departureTick", "arrivalTick", "status",
+      "invoiceCurrencyId", "buyerPaymentCurrencyId", "sellerNetUnitPrice",
+      "buyerGoodsPaymentAmount", "transportFeeAmount", "tariffAmount",
+      "consumptionTaxAmount", "fxSettlementId",
+    ] as const;
+    if (frozenFields.some(field => persisted[field] !== shipment[field]) ||
+        persisted.travelTicksAtDispatch !== link.travelTicks ||
+        !Array.isArray(persisted.routeLinkIds) ||
+        persisted.routeLinkIds.length !== shipment.routeLinkIds.length ||
+        shipment.routeLinkIds.some((id, index) => persisted.routeLinkIds[index] !== id)) {
+      invalid("persistent paid shipment does not match frozen dispatch");
+    }
+    // Authenticate each named payment before it becomes exact MAIN budget
+    // evidence. Equal gross totals alone cannot prove who paid whom, in which
+    // currency, or that offsetting misattributed legs match the frozen dispatch.
+    const controller = input.effectiveJurisdictionByRegion.get(candidate.destinationRegionId);
+    const treasury = controller == null ? null : { type: "STATE" as const, stateId: controller };
+    const expectedDebits = [
+      { type: "TRADE_GOODS_SALE", suffix: "goods", amount: invoice, recipient: lot.seller },
+      { type: "TRANSPORT_FEE", suffix: "transport", amount: fee, recipient: link.feeReceiver },
+      { type: "IMPORT_TARIFF", suffix: "tariff", amount: tariff, recipient: treasury },
+      { type: "CONSUMPTION_TAX", suffix: "tax", amount: tax, recipient: treasury },
+    ].filter(part => part.type === "TRADE_GOODS_SALE" || part.amount > 0);
+    const debitRows = settled.newTransactions.filter(tx =>
+      ["TRADE_GOODS_SALE", "TRANSPORT_FEE", "IMPORT_TARIFF",
+        "CONSUMPTION_TAX"].includes(tx.type));
+    if (debitRows.length !== expectedDebits.length ||
+        expectedDebits.some(part => {
+          const matches = debitRows.filter(row => row.type === part.type);
+          const row = matches[0];
+          return matches.length !== 1 || !row ||
+            row.bundleId !== bundleId || row.tick !== input.tick || row.phase !== 7 ||
+            row.transactionId !== `tx:${bundleId}:${part.suffix}` ||
+            row.sourceRegionId !== candidate.originRegionId ||
+            row.destinationRegionId !== candidate.destinationRegionId ||
+            row.currencyId !== candidate.destinationCurrencyId ||
+            row.fxSettlementId !== undefined ||
+            // Named direct payments are not withholding/assessment records.
+            row.grossMoneyAmount !== undefined ||
+            row.assessedTaxAmount !== undefined || row.taxAmount !== undefined ||
+            (part.type === "TRADE_GOODS_SALE"
+              ? row.unitPrice !== terms.sellerNetUnitPrice
+              : row.goodId !== undefined || row.quantity !== undefined ||
+                row.unitPrice !== undefined) ||
+            row.moneyAmount !== part.amount || row.amount !== part.amount ||
+            !row.source || actorRefKey(row.source) !== actorRefKey(lot.buyer) ||
+            !row.destination || !part.recipient ||
+            actorRefKey(row.destination) !== actorRefKey(part.recipient);
+        })) {
+      invalid("committed named buyer debit does not match frozen payment leg");
+    }
+    // Authenticate the complete physical side of the bundle. A valid sale
+    // and dispatch cannot justify extra, missing or forged destruction rows.
+    const expectedLoss = applyRoutineDispatchLoss(world, shipment, bundleId);
+    const lossRows = settled.newTransactions.filter(tx => tx.type === "GOODS_TRANSPORT_LOSS");
+    const loss = expectedLoss.destruction;
+    const actualLoss = lossRows[0];
+    if (persisted.quantity !== expectedLoss.survivingShipment.quantity ||
+        settled.newTransactions.length !== debitRows.length + 1 + (loss ? 1 : 0) ||
+        lossRows.length !== (loss ? 1 : 0) ||
+        (loss && (!actualLoss ||
+          actualLoss.transactionId !== loss.transactionId ||
+          actualLoss.bundleId !== loss.bundleId ||
+          actualLoss.tick !== loss.tick || actualLoss.phase !== loss.phase ||
+          actualLoss.goodId !== loss.goodId || actualLoss.quantity !== loss.quantity ||
+          actualLoss.amount !== loss.amount || actualLoss.reason !== loss.reason ||
+          actualLoss.sourceRegionId !== loss.sourceRegionId ||
+          actualLoss.destinationRegionId !== loss.destinationRegionId ||
+          !actualLoss.source || !loss.source ||
+          actorRefKey(actualLoss.source) !== actorRefKey(loss.source) ||
+          actualLoss.destination !== undefined || carriesPaymentFields(actualLoss)))) {
+      invalid("committed physical loss does not match frozen dispatch bundle");
+    }
+    const debitAmounts = debitRows.map(row => row.moneyAmount ?? NaN);
+    const charged = debitAmounts.reduce((sum, amount) => sum + amount, 0);
+    if (debitAmounts.some((amount) => !Number.isFinite(amount) || amount < 0) ||
+        !Number.isFinite(charged) || Math.abs(charged - buyerGross) > moneyEpsilon) {
       invalid("committed buyer debit differs from gross settlement");
     }
     committed.push({
@@ -235,6 +350,9 @@ export function executePreparedSameCurrencyTradePlan(
       goodId: candidate.goodId,
       dispatchedQuantity: lot.quantity,
       buyerTotalDebitDest: charged,
+      // Preserve actual positive journal legs for exact MAIN authorization.
+      // The rounded gross is an observation, not the sum's exact authority.
+      buyerDebitAmountsDest: debitAmounts.filter((amount) => amount > 0),
     });
     world = settled.world;
     transactions = settled.transactions;

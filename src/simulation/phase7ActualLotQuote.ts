@@ -8,12 +8,16 @@
  * immediately before committing any stock, cash or shipment transition.
  */
 import type { CurrencyId, StateId } from "../domain/id";
+import { EXACT_ZERO, exactAdd, exactCompare, exactFromNumber, exactNegate, exactSubtract,
+  type ExactStockAmount } from "../domain/exactStockAmount";
 import type { ActorRef } from "../domain/genesisLedger";
 import { phase7BuyerActorCashKey, type Phase7ActorMatchLot } from "./phase7IntentMatching";
 import { phase7ConsumptionTaxKey, buildPhase7LiveWorldPlanInput,
   type Phase7LivePricingContext, type Phase7LiveWorldPlanInput } from "./phase7LiveWorldPlan";
 import { phase7FxOutputKey } from "./phase7AggregateReservation";
-import { preparePhase7TradePlan, type Phase7PreparedTradePlan } from "./phase7TradePlan";
+import { preparePhase7TradePlanForQuotation, Phase7UnobservableQuotedDebitError,
+  Phase7QuotedFxReplayError,
+  type Phase7PreparedTradePlan, type Phase7PreparedTradePlanInput } from "./phase7TradePlan";
 import { quoteTransportFee } from "./transportFeeQuote";
 import { quoteFx, resolveCanonicalFxPool } from "./fxWorldPoolAuthority";
 import type { WorldState } from "./worldState";
@@ -41,6 +45,7 @@ export interface Phase7ActualLotQuote {
 export interface Phase7ActualLotQuoteResult {
   readonly preparedPlan: Phase7PreparedTradePlan;
   readonly quotes: readonly Phase7ActualLotQuote[];
+  readonly concreteQuantityCeilings: ReadonlyMap<string, number>;
 }
 
 function finiteNonnegative(value: number, name: string): number {
@@ -57,28 +62,37 @@ function positive(value: number, name: string): number {
 }
 
 /** Preserve the fixed absolute money tolerance when staging multiple lots. */
-function consume(balance: number, debit: number, tolerance: number, label: string): number {
+function consume(balance: number, debit: number, tolerance: number, label: string,
+  tradePlanId: string): number {
   finiteNonnegative(balance, label + " balance");
   finiteNonnegative(debit, label + " debit");
   if (debit > balance) throw new Error("Phase-7 actual lot " + label + " budget exceeded");
   if (debit === 0) return balance;
   const next = balance - debit;
-  if (next === balance || next < 0 || !Number.isFinite(next) ||
+  if (next === balance) throw new Phase7UnobservableQuotedDebitError(tradePlanId, label);
+  if (next < 0 || !Number.isFinite(next) ||
       Math.abs((balance - next) - debit) > tolerance) {
     throw new Error("Phase-7 actual lot " + label + " lost numeric precision");
   }
   return next;
 }
 
+/** Both projections are ephemeral quote evidence, never a second money owner. */
+export interface Phase7QuotedDebitTotal {
+  readonly projected: number;
+  readonly exact: ExactStockAmount;
+}
+
 /** Match accumulated quoted debits to ONE observable opening-to-closing balance difference. */
-function consumeCumulatively<K extends string>(
+export function consumePhase7QuotedDebit<K extends string>(
   opening: ReadonlyMap<K, number>,
   remaining: Map<K, number>,
-  quotedDebits: Map<K, number>,
+  quotedDebits: Map<K, Phase7QuotedDebitTotal>,
   key: K,
   debit: number,
   tolerance: number,
   label: string,
+  tradePlanId: string,
 ): void {
   const start = opening.get(key);
   const before = remaining.get(key);
@@ -86,8 +100,9 @@ function consumeCumulatively<K extends string>(
     throw new Error("Phase-7 actual lot missing " + label + " authority");
   }
   finiteNonnegative(start, label + " opening balance");
-  const after = consume(before, debit, tolerance, label);
-  const previous = quotedDebits.get(key) ?? 0;
+  const after = consume(before, debit, tolerance, label, tradePlanId);
+  const prior = quotedDebits.get(key);
+  const previous = prior?.projected ?? 0;
   const total = previous + debit;
   if (!Number.isFinite(total) || (debit > 0 && total === previous) ||
       Math.abs((total - previous) - debit) > tolerance ||
@@ -95,8 +110,26 @@ function consumeCumulatively<K extends string>(
     throw new Error("Phase-7 actual lot cumulative observable " + label +
       " debits cannot reconcile quoted lots");
   }
+  // Rounded running sums and rounded opening-minus-closing can drift in
+  // the same direction. Compare the actual binary64 lots and balances as
+  // exact dyads; neither tolerance nor a rounded sum authorizes an overdraw.
+  const exactTotal = exactAdd(prior?.exact ?? EXACT_ZERO, exactFromNumber(debit));
+  const exactOpening = exactFromNumber(start);
+  const exactTolerance = exactFromNumber(tolerance);
+  const lowerTolerance = exactNegate(exactTolerance);
+  const observed = exactSubtract(exactOpening, exactFromNumber(after));
+  const observedError = exactSubtract(observed, exactTotal);
+  const projectionError = exactSubtract(exactFromNumber(total), exactTotal);
+  if (exactCompare(exactTotal, exactOpening) > 0 ||
+      exactCompare(observedError, exactTolerance) > 0 ||
+      exactCompare(observedError, lowerTolerance) < 0 ||
+      exactCompare(projectionError, exactTolerance) > 0 ||
+      exactCompare(projectionError, lowerTolerance) < 0) {
+    throw new Error("Phase-7 actual lot cumulative observable " + label +
+      " debits cannot reconcile quoted lots");
+  }
   remaining.set(key, after);
-  quotedDebits.set(key, total);
+  quotedDebits.set(key, { projected: total, exact: exactTotal });
 }
 
 /**
@@ -115,7 +148,20 @@ export function quotePhase7ActualMatchedLots(
   input: Phase7LiveWorldPlanInput,
 ): Phase7ActualLotQuoteResult {
   const built = buildPhase7LiveWorldPlanInput(world, context, input);
-  const preparedPlan = preparePhase7TradePlan(world, world.simulationConfig, built);
+  const { preparedPlan, preflightResult, concreteQuantityCeilings } =
+    preparePhase7TradePlanForQuotation(world, world.simulationConfig, built,
+      (candidate, ceilings) => quotePreparedPhase7Lots(world, context, input, built, candidate, ceilings));
+  return { preparedPlan, quotes: preflightResult, concreteQuantityCeilings };
+}
+
+function quotePreparedPhase7Lots(
+  world: WorldState,
+  context: Phase7LivePricingContext,
+  input: Phase7LiveWorldPlanInput,
+  built: Phase7PreparedTradePlanInput,
+  preparedPlan: Phase7PreparedTradePlan,
+  concreteQuantityCeilings: ReadonlyMap<string, number>,
+): readonly Phase7ActualLotQuote[] {
   const byPlan = new Map(built.opportunities.map(q => [q.planId, q]));
   const walletRemaining = new Map(built.actorBudgets.buyerCashByActorCurrency);
   const spendRemaining = new Map(input.residualIntents
@@ -130,9 +176,9 @@ export function quotePhase7ActualMatchedLots(
   const walletOpening = new Map(walletRemaining);
   const spendOpening = new Map(spendRemaining);
   const outputOpening = new Map(outputRemaining);
-  const walletDebits = new Map<string, number>();
-  const spendDebits = new Map([...spendRemaining.keys()].map(id => [id, 0] as const));
-  const outputReserved = new Map<string, number>();
+  const walletDebits = new Map<string, Phase7QuotedDebitTotal>();
+  const spendDebits = new Map<string, Phase7QuotedDebitTotal>();
+  const outputReserved = new Map<string, Phase7QuotedDebitTotal>();
   const perPlan = new Map<string, { quantity: number; buyerDebit: number }>();
   const moneyEpsilon = world.simulationConfig.numeric.moneyEpsilon;
   const quantityEpsilon = world.simulationConfig.numeric.quantityEpsilon;
@@ -183,7 +229,7 @@ export function quotePhase7ActualMatchedLots(
       if (remaining === undefined) {
         throw new Error("Phase-7 actual lot missing canonical FX output budget");
       }
-      const already = outputReserved.get(key) ?? 0;
+      const already = outputReserved.get(key)?.projected ?? 0;
       // Use the live pool's operational floor plus our own earlier lot
       // promises; tick-local prior reservations are a separate stricter cap.
       const fx = quoteFx(
@@ -197,14 +243,33 @@ export function quotePhase7ActualMatchedLots(
       goodsPaymentDest = positive(
         fx.requiredInputAmountAtDesiredOutput, "FX input",
       );
+      // A numerically resized plan must survive the existing strict dispatch
+      // bounds, not only an uncapped price quote. Dividing a rounded invoice
+      // input back by its rate can yield a smaller output. Keep the existing
+      // conservative FX cap; retry the owning plan from opening evidence.
+      if (concreteQuantityCeilings.has(lot.tradePlanId)) {
+        const minimumShipment = world.simulationConfig.trade.shipmentMinimumQuantity ?? 0;
+        if (quantity <= quantityEpsilon || quantity < minimumShipment) {
+          throw new Phase7QuotedFxReplayError(lot.tradePlanId, "matched quantity below dispatch minimum");
+        }
+        const strictFx = quoteFx(world, pair, destinationCurrencyId, originCurrencyId,
+          sellerInvoiceSource, {
+            reservedOutputAmount: already, maxInputAmount: goodsPaymentDest,
+          });
+        if (strictFx.feasibleOutputAmount < sellerInvoiceSource ||
+            strictFx.requiredInputForFeasibleOutput !== goodsPaymentDest ||
+            sellerInvoiceSource / quote.sourceSellerNetUnitPrice < quantity) {
+          throw new Phase7QuotedFxReplayError(lot.tradePlanId, "invoice does not survive strict FX caps");
+        }
+      }
       const pool = resolveCanonicalFxPool(world, pair).pool;
       invoiceMidDest = pool.baseCurrencyId === originCurrencyId
         ? sellerInvoiceSource * pool.spotRateQuotePerBase
         : sellerInvoiceSource / pool.spotRateQuotePerBase;
       positive(invoiceMidDest, "MID invoice");
-      consumeCumulatively(
+      consumePhase7QuotedDebit(
         outputOpening, outputRemaining, outputReserved,
-        key, sellerInvoiceSource, moneyEpsilon, "FX output",
+        key, sellerInvoiceSource, moneyEpsilon, "FX output", lot.tradePlanId,
       );
       fxPairId = pair;
     }
@@ -252,13 +317,13 @@ export function quotePhase7ActualMatchedLots(
     if (wallet === undefined || spend === undefined) {
       throw new Error("Phase-7 actual lot missing buyer money authority");
     }
-    consumeCumulatively(
+    consumePhase7QuotedDebit(
       walletOpening, walletRemaining, walletDebits,
-      cashKey, buyerDebitDest, moneyEpsilon, "buyer wallet",
+      cashKey, buyerDebitDest, moneyEpsilon, "buyer wallet", lot.tradePlanId,
     );
-    consumeCumulatively(
+    consumePhase7QuotedDebit(
       spendOpening, spendRemaining, spendDebits,
-      lot.buyerIntentId, buyerDebitDest, moneyEpsilon, "buyer intent spend",
+      lot.buyerIntentId, buyerDebitDest, moneyEpsilon, "buyer intent spend", lot.tradePlanId,
     );
     const prior = perPlan.get(lot.tradePlanId) ?? { quantity: 0, buyerDebit: 0 };
     perPlan.set(lot.tradePlanId, {
@@ -282,5 +347,5 @@ export function quotePhase7ActualMatchedLots(
       throw new Error("Phase-7 actual lot bundle cannot reconcile aggregate reservation");
     }
   }
-  return { preparedPlan, quotes };
+  return quotes;
 }
