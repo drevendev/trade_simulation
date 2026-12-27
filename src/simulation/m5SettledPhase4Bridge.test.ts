@@ -405,4 +405,129 @@ describe("M5 #673 physically settled Phase-4 pre-production bridge", () => {
     expect(insolvent.productionUnits.get(buyerB.productionUnitId)!.inputInventory.get(GOOD)).toBe(0);
   });
 
+  it("preserves distinct paid residual envelopes for competing procurement buyers", () => {
+    const f = fixture();
+    const initial = buildInitialWorld(
+      baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42,
+    );
+    const second = [...initial.productionUnits.values()].find(unit =>
+      unit.productionUnitId !== f.seller.productionUnitId &&
+      unit.productionUnitId !== f.buyer.productionUnitId,
+    )!;
+    const secondBuyer = {
+      ...second, seed: { ...second.seed, regionKey: f.region.seed.key },
+      inputInventory: new Map(second.inputInventory).set(GOOD, 0),
+      wallet: new Map(second.wallet).set(f.currency, 30),
+    };
+    const world: WorldState = {
+      ...f.world,
+      productionUnits: new Map(f.world.productionUnits).set(second.productionUnitId, secondBuyer),
+    };
+    const buyA: MarketIntent = { ...f.buy, desiredQuantity: 2 };
+    const buyB: MarketIntent = {
+      ...f.buy, id: createMarketIntentId("mi:m5:competing-phase4:buy-b"),
+      actor: { type: "PRODUCTION_UNIT", productionUnitId: second.productionUnitId },
+      desiredQuantity: 5, maxSpend: 4, sourcePlanId: "plan:m5:competing-phase4:buy-b",
+    };
+    // Effective demand is two units per buyer at the prior-close price of 2.
+    // Two available units therefore produce one actual paid unit per owner.
+    const execute = (intents: MarketIntent[], opening: WorldState) => {
+      const plan: PhaseHandler = (_world, context) => context.phase === 2
+        ? { ...context, productionMarketIntents: intents, householdMarketIntents: [] }
+        : context.phase === 5
+          ? { ...context, productionMarketIntents: [
+            ...context.productionMarketIntents!, f.phase5Offer,
+          ] }
+          : context;
+      const bridge = createM5SettledPhase4Bridge(plan, (_phase, current) => current, f.options);
+      let observedPayment = false;
+      let observedResidual = false;
+      const result = executeM5CanonicalIntakeTradeTick(
+        opening, 7, bridge.handler, bridge.applyPhaseTransition,
+        (current, context) => {
+          observedResidual = true;
+          const projection = derivePhase7PostProcurementIntents(current, context);
+          const byId = new Map(projection.phase8MainIntents.map(intent => [intent.id, intent]));
+          expect(byId.get(buyA.id)?.desiredQuantity).toBe(1);
+          expect(byId.get(buyA.id)?.maxSpend).toBe(28);
+          expect(byId.get(buyB.id)?.desiredQuantity).toBe(4);
+          expect(byId.get(buyB.id)?.maxSpend).toBe(2);
+          expect(byId.has(f.sell.id)).toBe(false);
+          expect(byId.get(f.phase5Offer.id)?.desiredQuantity).toBe(1);
+          return null;
+        },
+        (phase, before, after, context) => {
+          if (phase !== 4) return;
+          observedPayment = true;
+          const receipts = context.phase4MarketAllocations!;
+          expect(receipts).toHaveLength(2);
+          expect(new Set(receipts.map(receipt => receipt.id)).size).toBe(2);
+          for (const [intent, owner] of [
+            [buyA, f.buyer.productionUnitId], [buyB, second.productionUnitId],
+          ] as const) {
+            const prior = before.productionUnits.get(owner)!;
+            const next = after.productionUnits.get(owner)!;
+            const bought = next.inputInventory.get(GOOD)! - prior.inputInventory.get(GOOD)!;
+            const paid = prior.wallet.get(f.currency)! - next.wallet.get(f.currency)!;
+            expect(bought).toBe(1);
+            expect(paid).toBe(2);
+            const receipt = receipts.find(candidate => candidate.buyerIntentId === intent.id)!;
+            expect(receipt.buyer).toEqual(intent.actor);
+            expect(receipt.seller).toEqual(f.sell.actor);
+            expect(receipt.sellerIntentId).toBe(f.sell.id);
+            expect(receipt.quantity).toBe(bought);
+            expect(receipt.quantity * receipt.buyerGrossUnitPrice).toBe(paid);
+          }
+          const sellerBefore = before.productionUnits.get(f.seller.productionUnitId)!;
+          const sellerAfter = after.productionUnits.get(f.seller.productionUnitId)!;
+          expect(sellerBefore.outputInventory.get(GOOD)! - sellerAfter.outputInventory.get(GOOD)!)
+            .toBe(2);
+          expect(sellerAfter.wallet.get(f.currency)! - sellerBefore.wallet.get(f.currency)!)
+            .toBe(4);
+        },
+        undefined, undefined, undefined, f.options.priceConfig,
+      );
+      expect(observedPayment).toBe(true);
+      expect(observedResidual).toBe(true);
+      expect(result.phaseBoundaryError).toBeUndefined();
+      expect(result.reconciliationErrors).toBeNull();
+      expect(result.phaseTrace).toEqual([...Array(16).keys()]);
+      return result;
+    };
+    const first = execute([buyA, f.sell, buyB], world);
+    const replay = execute([buyB, f.sell, buyA], {
+      ...world, productionUnits: new Map([...world.productionUnits].reverse()),
+    });
+    const market = world.markets.get(f.market.marketId)!;
+    const prior = market.priceByGood.get(GOOD)!;
+    const priceFor = (demand: number) => repriceGoodInPhase6(
+      prior, demand, 1, 1, market.expectationsByGood.get(GOOD) ?? ZERO_EXPECTATION,
+      world.simulationConfig.numeric.quantityEpsilon!, f.options.priceConfig,
+    );
+    // A is quantity-bound; B is cash-bound. Restoring either consumed
+    // envelope raises total effective demand from 2 to 3, not to 2.
+    const demandA = Math.min(2 - 1, (30 - 2) / prior);
+    const demandB = Math.min(5 - 1, (4 - 2) / prior);
+    const expected = priceFor(demandA + demandB);
+    const resetA = priceFor(Math.min(2, (30 - 2) / prior) + demandB);
+    const resetB = priceFor(demandA + Math.min(5 - 1, 4 / prior));
+    const actual = first.context.marketPrices.get(marketPriceKey(f.market.marketId, GOOD));
+    expect(demandA + demandB).toBe(2);
+    expect(actual).toBe(expected);
+    expect(Math.abs(expected - resetA)).toBeGreaterThan(1e-6);
+    expect(Math.abs(expected - resetB)).toBeGreaterThan(1e-6);
+    expect(actual).not.toBe(resetA);
+    expect(actual).not.toBe(resetB);
+    expect(replay.context.phase4MarketAllocations).toEqual(first.context.phase4MarketAllocations);
+    expect(replay.context.marketPrices).toEqual(first.context.marketPrices);
+    expect(replay.context.transactions).toEqual(first.context.transactions);
+    expect(replay.world.productionUnits).toEqual(first.world.productionUnits);
+    expect(world.productionUnits.get(f.seller.productionUnitId)!.outputInventory.get(GOOD)).toBe(3);
+    for (const owner of [f.buyer.productionUnitId, second.productionUnitId]) {
+      expect(world.productionUnits.get(owner)!.inputInventory.get(GOOD)).toBe(0);
+      expect(world.productionUnits.get(owner)!.wallet.get(f.currency)).toBe(30);
+    }
+    expect(world.productionUnits.get(f.seller.productionUnitId)!.wallet.get(f.currency)).toBe(5);
+  });
+
 });
