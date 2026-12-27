@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as livePlan from "./phase7LiveWorldPlan";
+import { previewPhase7RankedCandidatesBeforeFx, selectPhase7TradeCandidates } from "./tradeCandidateSelection";
 import { createMarketIntentId } from "./marketIntent";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import type { NeedCategoryDefinition } from "../config/definitionPack";
@@ -154,6 +156,204 @@ function run(
 }
 
 describe("M5 #675 autonomous Phase-11 FX close", () => {
+  // SLP-1221-01 / HANDOFF-REPAIR-M5-006. Capture the ordinary live planner's
+  // return value with a call-through spy: never replace prices, candidates,
+  // ranks, reservations, actor matching or monetary-close evidence.
+  it.each([false, true])("derives full-tick epsilon-rank inversion (positive residual=%s)", positiveResidual => {
+    const f = fixture();
+    const initial = buildInitialWorld(
+      baselineScenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42,
+    );
+    const delta = [...initial.regions.values()].find(r => r.seed.key === "region:d6-plains")!;
+    const gamma = [...initial.regions.values()].find(r => r.seed.key === "region:c4-trade")!;
+    const deltaLink = [...initial.transportLinks.values()].find(l =>
+      l.fromRegionId === f.source.regionId && l.toRegionId === delta.regionId)!;
+    // A third directed link in this reduced test world. Keep a distinct real
+    // link identity and resolve its endpoints explicitly; no invented quote.
+    const gammaTemplate = [...initial.transportLinks.values()].find(l =>
+      l.toRegionId === gamma.regionId && l.fromRegionId !== f.source.regionId)!;
+    expect(deltaLink).toBeDefined();
+    expect(gammaTemplate).toBeDefined();
+    const routes = [
+      { region: f.destination, template: f.link },
+      { region: delta, template: deltaLink },
+      { region: gamma, template: gammaTemplate },
+    ].sort((a, b) => a.region.regionId < b.region.regionId ? -1 : 1)
+      .map(({ region, template }, i) => ({
+        region, name: (["C", "B", "A"] as const)[i]!,
+        link: { ...template, fromRegionId: f.source.regionId, toRegionId: region.regionId,
+          travelTicks: 2, feeReceiver: null,
+          seed: { ...template.seed, fromRegionKey: f.source.seed.key, toRegionKey: region.seed.key,
+            baseTransportCost: 0, baseCapacity: 150, condition: 1 } },
+      }));
+    const sourceCurrency = f.source.settlementCurrencyId;
+    expect(new Set([sourceCurrency, ...routes.map(r => r.region.settlementCurrencyId)]).size).toBe(4);
+    expect(new Set(routes.map(r => r.link.linkId)).size).toBe(3);
+    const allPools = [...initial.monetaryAuthorities.values()].flatMap(a => [...a.fxPools.values()]);
+    const pairs = routes.map(route => {
+      const currency = route.region.settlementCurrencyId;
+      // Exercise both directions while making the per-unit conversion factor
+      // identical, so destination prices determine the score gaps.
+      const sourceIsBase = route.name !== "B";
+      const pool = allPools.find(p => sourceIsBase
+        ? p.baseCurrencyId === sourceCurrency && p.quoteCurrencyId === currency
+        : p.quoteCurrencyId === sourceCurrency && p.baseCurrencyId === currency)!;
+      expect(pool).toBeDefined();
+      const spot = sourceIsBase ? 1.25 / (1 + pool.transactionSpread)
+        : 1 / (1.25 * (1 - pool.transactionSpread));
+      const floor = sourceIsBase ? pool.minOperationalReserveBase : pool.minOperationalReserveQuote;
+      return { route, sourceIsBase, pool: { ...pool, spotRateQuotePerBase: spot,
+        cash: new Map(pool.cash).set(sourceCurrency, floor + (route.name === "A" ? 0 : 1024)) } };
+    });
+    const monetaryAuthorities = new Map([...initial.monetaryAuthorities].map(([id, a]) =>
+      [id, { ...a, fxPools: new Map([...a.fxPools].flatMap(([key]) => {
+        const chosen = pairs.find(p => p.pool.pairId === key);
+        return chosen ? [[key, chosen.pool] as const] : [];
+      })) }] as const));
+    const stock = positiveResidual ? 15 : 10;
+    const seller = { ...f.sellerA, inputInventory: new Map([[IRON, stock]]) };
+    const templates = [f.buyerA, f.buyerB, f.sellerB];
+    const buyers = routes.map(({ region }, i) => ({
+      ...f.buyerA, productionUnitId: templates[i]!.productionUnitId,
+      seed: { ...f.buyerA.seed, key: templates[i]!.seed.key, regionKey: region.seed.key },
+      wallet: new Map([[region.settlementCurrencyId, 1_000_000]]),
+    }));
+    const prices = new Map([[f.source.seed.key, 1], ...routes.map(
+      ({ region, name }) => [region.seed.key, name === "A" ? 90 : name === "B" ? 45 : 30] as const)]);
+    const world: WorldState = {
+      ...f.world,
+      regions: new Map([[f.source.regionId, f.source], ...routes.map(r => [r.region.regionId, r.region] as const)]),
+      markets: new Map([...initial.markets].filter(([, m]) => prices.has(m.seed.regionKey))
+        .map(([id, m]) => [id, { ...m, priceByGood: new Map(m.priceByGood).set(IRON, prices.get(m.seed.regionKey)!) }] as const)),
+      productionUnits: new Map([seller, ...buyers].map(u => [u.productionUnitId, u] as const)),
+      transportLinks: new Map(routes.map(r => [r.link.linkId, r.link] as const)),
+      monetaryAuthorities,
+    };
+    const options: M5AutonomousRegionalTradeOptions = {
+      ...f.options, settleMainMarketInPhase8: true,
+      infrastructureFactors: new Map(routes.map(r => [r.link.linkId, 1])),
+      phase1TradeLawProvider: q => {
+        const route = routes.find(r => r.link.linkId === q.linkId);
+        if (!route || q.goodId !== IRON) return undefined;
+        return route.name === "A" ? null : positiveResidual ? (route.name === "B" ? 3 : 4) : 10;
+      },
+      phase1TariffLawProvider: () => 0,
+      scorePolicy: { ...f.options.scorePolicy, tradeProfitWeight: 1, shortageWeight: 0 },
+    };
+    const snapshot = () => structuredClone({
+      units: world.productionUnits, pools: world.monetaryAuthorities,
+      states: world.states, shipments: world.shipments,
+    });
+    const opening = snapshot();
+    const observe = (w: WorldState, o: M5AutonomousRegionalTradeOptions, expectedRoutes: number) => {
+      const spy = vi.spyOn(livePlan, "buildPhase7LiveWorldPlanInput");
+      try {
+        const result = executeM5AutonomousRegionalTradeTick(w, 7, households, (_p, current) => current, o);
+        expect(result.phaseBoundaryError).toBeUndefined();
+        expect(result.reconciliationErrors).toBeNull();
+        expect(result.phaseTrace).toEqual([...Array(16).keys()]);
+        const observed = spy.mock.results.find(r => r.type === "return" &&
+          r.value.opportunities.length === expectedRoutes);
+        if (!observed || observed.type !== "return") throw new Error("Missing live Phase-7 route evidence");
+        const built = observed.value as ReturnType<typeof livePlan.buildPhase7LiveWorldPlanInput>;
+        const args = [w, w.simulationConfig, built.opportunities, built.infrastructureFactors,
+          built.eligibleDirectedLinkIdsAtPhase1, built.scorePolicy] as const;
+        return { result, built, full: previewPhase7RankedCandidatesBeforeFx(...args),
+          finite: selectPhase7TradeCandidates(...args) };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const nameOf = (candidate: { linkId: typeof f.link.linkId }) =>
+      routes.find(r => r.link.linkId === candidate.linkId)!.name;
+    // Calibrate the test-only scoring weight using real frozen quotes, rather
+    // than hand-constructing candidates or assuming Phase-6 left prices intact.
+    // The following tick executions must independently exhibit the inversion.
+    const calibration = observe(world, options, 3);
+    const scores = new Map(calibration.full.map(q => [nameOf(q), q.score]));
+    const ab = scores.get("A")! - scores.get("B")!;
+    const bc = scores.get("B")! - scores.get("C")!;
+    expect(ab).toBeGreaterThan(0);
+    expect(bc).toBeGreaterThan(0);
+    const epsilon = world.simulationConfig.numeric.rateEpsilon!;
+    const weight = 0.75 * epsilon / Math.max(ab, bc);
+    expect((ab + bc) * weight).toBeGreaterThan(epsilon);
+    const rankedOptions = { ...options, scorePolicy: { ...options.scorePolicy, tradeProfitWeight: weight } };
+    const policy = { flowPressureAlpha: 0.25, flowCoefficient: 0.08,
+      reserveCoefficient: 0.02, maxAbsoluteLogMovePerTick: 0.03 };
+    const closeOptions = { ...rankedOptions, closeFxAtPhase11: policy };
+    const baseline = observe(world, rankedOptions, 3);
+    const closed = observe(world, closeOptions, 3);
+    for (const run of [baseline, closed]) {
+      expect(run.full.map(nameOf)).toEqual(["B", "A", "C"]);
+      expect(run.finite.map(nameOf)).toEqual(["C", "B"]);
+      expect(run.full.find(q => nameOf(q) === "A")!.desiredOwnQuantity).toBeGreaterThanOrEqual(8);
+    }
+    const poolCash = (w: WorldState) => new Map([...w.monetaryAuthorities.values()].flatMap(
+      a => [...a.fxPools].map(([id, pool]) => [id, pool.cash] as const)));
+    const sameSettlement = (actual: typeof closed.result, control: typeof baseline.result) => {
+      expect(actual.context.transactions).toEqual(control.context.transactions);
+      expect(actual.context.phase7CommittedLots).toEqual(control.context.phase7CommittedLots);
+      expect(actual.context.phase7FxReservations).toEqual(control.context.phase7FxReservations);
+      expect(actual.world.shipments).toEqual(control.world.shipments);
+      expect(actual.world.productionUnits).toEqual(control.world.productionUnits);
+      expect(actual.world.states).toEqual(control.world.states);
+      expect(poolCash(actual.world)).toEqual(poolCash(control.world));
+    };
+    sameSettlement(closed.result, baseline.result);
+    const expected = { A: [positiveResidual ? 8 : 0, 0],
+      B: [positiveResidual ? 3 : 0, positiveResidual ? 3 : 0],
+      C: [positiveResidual ? 4 : 10, positiveResidual ? 4 : 10] };
+    const checkValues = (run: typeof closed, legalA: boolean) => {
+      const desired = [...run.result.context.phase7DesiredFxFlowByLotOrdinal!.values()];
+      expect(run.result.context.fxMonetaryClose?.activateTick).toBe(8);
+      expect(run.result.context.fxMonetaryClose?.pools).toHaveLength(3);
+      for (const { route, pool, sourceIsBase } of pairs) {
+        const [requested, filled] = route.name === "A" && !legalA ? [0, 0] : expected[route.name];
+        const quantity = [...(run.result.world.shipments?.values() ?? [])]
+          .filter(c => c.transportLinkId === route.link.linkId).reduce((sum, c) => sum + c.quantity, 0);
+        expect(quantity).toBe(filled);
+        const sourceNet = run.built.opportunities.find(q => q.linkId === route.link.linkId)
+          ?.sourceSellerNetUnitPrice ?? run.built.opportunities[0]!.sourceSellerNetUnitPrice;
+        expect(sourceNet).toBeGreaterThan(0);
+        const factor = sourceIsBase ? pool.spotRateQuotePerBase * (1 + pool.transactionSpread)
+          : 1 / (pool.spotRateQuotePerBase * (1 - pool.transactionSpread));
+        const entries = desired.filter(q => q.pairId === pool.pairId);
+        expect(entries.every(q => q.tick === 7 &&
+          q.direction === (sourceIsBase ? "QUOTE_TO_BASE" : "BASE_TO_QUOTE"))).toBe(true);
+        if (requested === 0) expect(entries).toHaveLength(0);
+        else expect(entries.length).toBeGreaterThan(0);
+        expect(entries.reduce((sum, q) => sum + q.desiredOutputAmount, 0)).toBeCloseTo(requested! * sourceNet, 7);
+        expect(entries.reduce((sum, q) => sum + q.requiredInputAmountAtDesiredOutput, 0))
+          .toBeCloseTo(requested! * sourceNet * factor, 7);
+        const close = run.result.context.fxMonetaryClose!.pools.find(p => p.pairId === pool.pairId)!;
+        expect(close.desiredDemandForBase).toBeCloseTo(sourceIsBase ? requested! * sourceNet : 0, 7);
+        expect(close.desiredSupplyOfBase).toBeCloseTo(sourceIsBase ? 0 : requested! * sourceNet * factor, 7);
+        expect(close.filledDemandForBase).toBeCloseTo(sourceIsBase ? filled! * sourceNet : 0, 7);
+        expect(close.filledSupplyOfBase).toBeCloseTo(sourceIsBase ? 0 : filled! * sourceNet * factor, 7);
+        if (route.name === "A") expect(poolCash(run.result.world).get(pool.pairId)).toEqual(pool.cash);
+      }
+    };
+    checkValues(closed, true);
+    const reverse = <K, V>(m: ReadonlyMap<K, V>) => new Map([...m].reverse());
+    const reordered = observe({ ...world, regions: reverse(world.regions), markets: reverse(world.markets),
+      productionUnits: reverse(world.productionUnits), transportLinks: reverse(world.transportLinks),
+      monetaryAuthorities: reverse(world.monetaryAuthorities) }, closeOptions, 3);
+    expect(reordered.full.map(nameOf)).toEqual(["B", "A", "C"]);
+    expect(reordered.finite.map(nameOf)).toEqual(["C", "B"]);
+    sameSettlement(reordered.result, closed.result);
+    expect(reordered.result.context.phase7DesiredFxFlowByLotOrdinal)
+      .toEqual(closed.result.context.phase7DesiredFxFlowByLotOrdinal);
+    checkValues(reordered, true);
+    const denied = observe(world, { ...closeOptions, phase1TradeLawProvider: q =>
+      routes.find(r => r.link.linkId === q.linkId)?.name === "A" ? undefined : options.phase1TradeLawProvider(q) }, 2);
+    expect(denied.full.map(nameOf)).toEqual(["C", "B"]);
+    expect(denied.finite.map(nameOf)).toEqual(["C", "B"]);
+    sameSettlement(denied.result, closed.result);
+    checkValues(denied, false);
+    expect(snapshot()).toEqual(opening);
+  });
+
   // SLP-1221-01: two independently funded destinations compete for one
   // seller's residual physical stock. The control without monetary close
   // proves the production replay can reroute stock when A's pool is rationed.
