@@ -24,8 +24,8 @@ import {
   type Phase7CandidateScorePolicy,
 } from "./tradeCandidateSelection";
 import type { WorldState } from "./worldState";
-import { previewPhase7PreFxActorDemand, type Phase7ActorMatchBudgets,
-  type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot } from "./phase7IntentMatching";
+import { matchPhase7ActorIntentsWithPrefixes, previewPhase7PreFxActorDemand, type Phase7ActorMatchRequest, type Phase7ActorMatchBudgets,
+  type Phase7PreFxActorDemandRequest, type Phase7PreFxActorDemandLot, type Phase7ActorMatchResult } from "./phase7IntentMatching";
 
 export function phase7RegionGoodKey(region: RegionId, good: GoodId): string {
   return JSON.stringify([region, good]);
@@ -174,6 +174,30 @@ function validateCumulativeDebits(
  * reserves cargo capacity before checking money, goods, demand and FX: a
  * refused candidate must not take capacity away from the following one.
  */
+/**
+ * Earliest finite prefix containing all full-rank finite predecessors.
+ * Finite candidates themselves observe their own ordinary reservation index.
+ */
+function actualAttemptPrefixes(
+  fullRank: readonly Phase7EligibleTradeCandidate[],
+  actualPlanOrder: readonly string[],
+): Map<string, number> {
+  const actualPositions = new Map(actualPlanOrder.map((id, i) => [id, i]));
+  const prefixes = new Map<string, number>();
+  let predecessorPrefix = 0;
+  for (const candidate of fullRank) {
+    const id = candidate.tradePlanId;
+    const index = actualPositions.get(id);
+    if (index === undefined) {
+      prefixes.set(id, predecessorPrefix);
+    } else {
+      prefixes.set(id, index);
+      predecessorPrefix = Math.max(predecessorPrefix, index + 1);
+    }
+  }
+  return prefixes;
+}
+
 function* allocatePhase7AggregateTradesCursor(
   world: Pick<WorldState, "regions" | "transportLinks">,
   config: Pick<SimulationConfig, "numeric" | "trade">,
@@ -184,6 +208,12 @@ function* allocatePhase7AggregateTradesCursor(
   beforeFxRationing: boolean,
   actorQuantityCeilings?: ReadonlyMap<string, number>,
   joint = false,
+  attemptTrace?: {
+    readonly fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>;
+    readonly attempts: Phase7RegionalFxAttempt[];
+    readonly actualPlanOrder: string[];
+    hasRankConflict: boolean;
+  },
 ): Generator<{ tradePlanId: string; quantity: number }, Phase7AggregateReservationResult, number> {
   if (!budgets || !infrastructureFactors || !phase1EligibleDirectedLinks) {
     throw new Error("Phase-7 requires explicit shared budgets, infrastructure and frozen Phase-1 eligibility");
@@ -226,6 +256,14 @@ function* allocatePhase7AggregateTradesCursor(
     }
     seenDirectedLinkGoods.add(directedLinkGood);
     positive(c.maximumOwnQuantity, "maximumOwnQuantity");
+    if (attemptTrace !== undefined) {
+      const actualOwn = requiredBudget(attemptTrace.fxLimitedOwnQuantityByPlan,
+        c.tradePlanId, "FX-limited own quantity");
+      if (actualOwn > c.maximumOwnQuantity ||
+          (c.sourceCurrencyId === c.destinationCurrencyId && actualOwn !== c.maximumOwnQuantity)) {
+        throw new Error("Phase-7 attempt own bound contradicts eligible candidate");
+      }
+    }
     positive(request.cargoWeightPerUnit, "cargoWeightPerUnit");
     nonnegative(request.landedGrossUnitCostDest, "landedGrossUnitCostDest");
     const link = world.transportLinks.get(c.linkId);
@@ -282,7 +320,39 @@ function* allocatePhase7AggregateTradesCursor(
   const linkDebits = new Map<string, DebitSum>();
   const fxDebits = new Map<string, DebitSum>();
   const reservations: Phase7AggregateReservation[] = [];
-  for (const candidate of rankWithEpsilonTies(requests.map((request) => request.candidate), scoreEpsilon)) {
+  const candidates = requests.map(request => request.candidate);
+  const fullRank = rankWithEpsilonTies(candidates, scoreEpsilon);
+  let ordered = fullRank;
+  if (attemptTrace !== undefined) {
+    // An FX-only excluded route must never become an epsilon-band anchor
+    // for the production allocation. Preserve the rank of the candidates
+    // that pass the ordinary finite own-quantity eligibility gate.
+    const isActual = (candidate: Phase7EligibleTradeCandidate): boolean => {
+      const bound = attemptTrace.fxLimitedOwnQuantityByPlan.get(candidate.tradePlanId)!;
+      return bound > quantityEpsilon && bound >= minimumShipment;
+    };
+    const actualRank = rankWithEpsilonTies(candidates.filter(isActual), scoreEpsilon);
+    attemptTrace.actualPlanOrder.push(...actualRank.map(candidate => candidate.tradePlanId));
+    attemptTrace.hasRankConflict = fullRank.filter(isActual).some((candidate, i) =>
+      candidate.tradePlanId !== actualRank[i]!.tradePlanId);
+    // HANDOFF-REPAIR-M5-006: bucket excluded attempts at the earliest
+    // actual prefix containing all their full-rank finite predecessors.
+    // The full-rank traversal preserves order within a shared prefix.
+    const prefixes = actualAttemptPrefixes(fullRank, attemptTrace.actualPlanOrder);
+    const excludedByPrefix: Phase7EligibleTradeCandidate[][] =
+      Array.from({ length: actualRank.length + 1 }, () => []);
+    for (const candidate of fullRank) {
+      if (!isActual(candidate)) excludedByPrefix[prefixes.get(candidate.tradePlanId)!]!.push(candidate);
+    }
+    ordered = [];
+    for (const [index, candidate] of actualRank.entries()) {
+      for (const excluded of excludedByPrefix[index]!) ordered.push(excluded);
+      ordered.push(candidate);
+    }
+    for (const excluded of excludedByPrefix[actualRank.length]!) ordered.push(excluded);
+  }
+  let actualPrefixLength = 0;
+  for (const candidate of ordered) {
     const item = byId.get(candidate.tradePlanId)!;
     const linkId = candidate.linkId;
     const stock = remainingStock.get(item.stockKey)!;
@@ -303,8 +373,26 @@ function* allocatePhase7AggregateTradesCursor(
       : !usable ? "LINK_UNUSABLE" : null;
 
     if (refusal === null) {
+      const ownQuantity = attemptTrace === undefined ? candidate.maximumOwnQuantity
+        : attemptTrace.fxLimitedOwnQuantityByPlan.get(candidate.tradePlanId)!;
+      if (attemptTrace !== undefined && item.fxKey !== null) {
+        const desired = Math.min(
+          candidate.maximumOwnQuantity, stock, demand, capacity / weight,
+          unitCost > 0 ? cash / unitCost : Number.POSITIVE_INFINITY,
+        );
+        nonnegative(desired, "Phase-7 pre-FX regional attempt");
+        if (desired > quantityEpsilon && desired >= minimumShipment) {
+          attemptTrace.attempts.push(Object.freeze({
+            tradePlanId: candidate.tradePlanId,
+            sourceCurrencyId: candidate.sourceCurrencyId,
+            destinationCurrencyId: candidate.destinationCurrencyId,
+            desiredRegionalQuantity: desired,
+            actualPrefixLength,
+          }));
+        }
+      }
       quantity = Math.min(
-        candidate.maximumOwnQuantity, stock, demand, capacity / weight,
+        ownQuantity, stock, demand, capacity / weight,
         actorQuantityCeilings?.get(candidate.tradePlanId) ?? Number.POSITIVE_INFINITY,
         unitCost > 0 ? cash / unitCost : Number.POSITIVE_INFINITY,
         sourceInvoicePerUnit > 0 ? fx / sourceInvoicePerUnit : Number.POSITIVE_INFINITY,
@@ -355,6 +443,7 @@ function* allocatePhase7AggregateTradesCursor(
       fxUse = quantity * sourceInvoicePerUnit;
       if (quantity > 0 && (cargoUse === 0 || (unitCost > 0 && cashUse === 0) ||
           cargoUse > capacity || cashUse > cash ||
+          (item.fxKey !== null && (fxUse === 0 || !Number.isFinite(fxUse) || fxUse > fx)) ||
           !Number.isFinite(cashUse))) {
         throw new Error("Phase-7 joint matched quantity cannot safely debit regional resources");
       }
@@ -388,6 +477,10 @@ function* allocatePhase7AggregateTradesCursor(
       fxPoolOutputReservedSource: fxUse,
       refusal,
     });
+    if (attemptTrace !== undefined &&
+        attemptTrace.actualPlanOrder[actualPrefixLength] === candidate.tradePlanId) {
+      actualPrefixLength++;
+    }
   }
 
   // An individually acceptable binary64 subtraction can still accumulate
@@ -430,6 +523,107 @@ export function reservePhase7AggregateTrades(
 ): Phase7AggregateReservationResult {
   return allocatePhase7AggregateTrades(world, config, requests, budgets,
     infrastructureFactors, phase1EligibleDirectedLinks, false);
+}
+
+/** Pre-FX regional ceiling observed before the actual candidate debit.
+ * This is not actor-lot demand, a reservation, or currency-valued evidence.
+ */
+export interface Phase7RegionalFxAttempt {
+  readonly tradePlanId: string;
+  readonly sourceCurrencyId: CurrencyId;
+  readonly destinationCurrencyId: CurrencyId;
+  readonly desiredRegionalQuantity: number;
+  /** Number of finite-ranked plans processed before this attempt (not a fill count). */
+  readonly actualPrefixLength: number;
+}
+
+/**
+ * Opt-in regional allocation seam for ordered desired-flow attribution.
+ * Requests carry pre-FX eligible own bounds; the separately supplied actual
+ * own bounds retain the finite FX cap (zero is allowed). The original
+ * cursor performs the actual debits and records eligible regional ceilings
+ * immediately before each debit. No unlimited allocation is replayed.
+ * This is deliberately not yet the live actor/FX-close integration: the
+ * caller must supply canonical eligible requests and size actual actor lots.
+ */
+export function reservePhase7AggregateTradesWithAttempts(
+  world: Pick<WorldState, "regions" | "transportLinks">,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+  requests: readonly Phase7AggregateReservationRequest[],
+  budgets: Phase7AggregateBudgets,
+  infrastructureFactors: ReadonlyMap<TransportLinkId, number>,
+  phase1EligibleDirectedLinks: ReadonlySet<TransportLinkId>,
+  fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>,
+  actorSizing?: { readonly actorsByPlan: ReadonlyMap<string, Phase7JointActorInputs>;
+    readonly budgets: Phase7ActorMatchBudgets },
+): { readonly aggregate: Phase7AggregateReservationResult;
+     readonly attempts: readonly Phase7RegionalFxAttempt[];
+     readonly actualPlanOrder: readonly string[];
+     readonly hasRankConflict: boolean } {
+  const ids = new Set(requests.map(request => request.candidate.tradePlanId));
+  for (const id of fxLimitedOwnQuantityByPlan.keys()) {
+    if (!ids.has(id)) throw new Error("Phase-7 attempt bound for unknown plan");
+  }
+  const attempts: Phase7RegionalFxAttempt[] = [];
+  const trace = { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan),
+    attempts, actualPlanOrder: [] as string[], hasRankConflict: false };
+  let aggregate: Phase7AggregateReservationResult;
+  if (actorSizing === undefined) {
+    aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
+      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false, trace);
+  } else {
+    // The regional cursor owns final finite reservations. Size each finite
+    // candidate with the same actor allocator before committing its regional
+    // debit; trace-only FX exclusions must never consume actor resources.
+    for (const id of actorSizing.actorsByPlan.keys()) {
+      if (!ids.has(id)) throw new Error("Phase-7 joint actor inputs for unknown plan");
+    }
+    const cursor = allocatePhase7AggregateTradesCursor(world, config, requests, budgets,
+      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, true, trace);
+    let step = cursor.next();
+    const actualIds = new Set(trace.actualPlanOrder);
+    const skipExcluded = (): void => {
+      while (!step.done && !actualIds.has(step.value.tradePlanId)) {
+        if (step.value.quantity !== 0) {
+          throw new Error("Phase-7 excluded attempt has a finite regional ceiling");
+        }
+        step = cursor.next(0);
+      }
+    };
+    skipExcluded();
+    const actorRequests = requests.filter(r => actualIds.has(r.candidate.tradePlanId)).map(r => {
+      const id = r.candidate.tradePlanId;
+      const actors = actorSizing.actorsByPlan.get(id);
+      if (!actors) throw new Error("missing Phase-7 finite actor inputs for " + id);
+      return { candidate: r.candidate, sellers: actors.sellers, buyers: actors.buyers,
+        landedGrossUnitCostDest: r.landedGrossUnitCostDest,
+        desiredRegionalQuantity: trace.fxLimitedOwnQuantityByPlan.get(id)! };
+    });
+    previewPhase7PreFxActorDemand(actorRequests, actorSizing.budgets,
+      config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
+      config.numeric.moneyEpsilon!, config.trade.shipmentMinimumQuantity!, {
+        resolveRegionalCeiling(id, ownCeiling) {
+          if (step.done || step.value.tradePlanId !== id || step.value.quantity > ownCeiling) {
+            throw new Error("Phase-7 finite joint regional and actor rank mismatch");
+          }
+          return step.value.quantity;
+        },
+        recordMatchedQuantity(id, quantity) {
+          if (step.done || step.value.tradePlanId !== id) {
+            throw new Error("Phase-7 finite joint regional and actor record mismatch");
+          }
+          step = cursor.next(quantity);
+          skipExcluded();
+        },
+      });
+    if (!step.done) throw new Error("Phase-7 finite joint allocation did not finish");
+    aggregate = step.value;
+  }
+  // Expose the finite production order independently of trace-only insertion.
+  // Rank disagreement is diagnostic; the canonical prefix rule resolves placement.
+  return { aggregate, attempts: Object.freeze(attempts),
+    actualPlanOrder: Object.freeze(trace.actualPlanOrder),
+    hasRankConflict: trace.hasRankConflict };
 }
 
 export interface Phase7PreFxRegionalDemand {
@@ -566,4 +760,140 @@ export function previewPhase7JointPreFxActorDemand(
     });
   if (!step.done) throw new Error("Phase-7 joint regional replay did not finish");
   return lots;
+}
+
+
+/**
+ * Preview a SINGLE eligible foreign attempt against the actor residuals of
+ * the actual preceding match prefix, not a counterfactual unlimited-FX run.
+ * The orchestration layer must establish the order, regional ceiling and
+ * prefix from its own authenticated matcher. This helper neither selects
+ * that order nor grants settlement authority.
+ *
+ * Intents absent from the prefix have not participated in earlier matches;
+ * keep their opening intent residuals, but always use the prefix's shared
+ * endpoint and wallet budgets (including aliases of those untouched intents).
+ */
+export function previewPhase7ActorDemandAfterActualPrefix(
+  request: Phase7PreFxActorDemandRequest,
+  prefix: Phase7ActorMatchResult,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+): readonly Phase7PreFxActorDemandLot[] {
+  const { rateEpsilon, quantityEpsilon, moneyEpsilon } = config.numeric;
+  const minimum = config.trade.shipmentMinimumQuantity;
+  if (rateEpsilon === undefined || quantityEpsilon === undefined ||
+      moneyEpsilon === undefined || minimum === undefined) {
+    throw new Error("Phase-7 actual-prefix preview requires resolved tolerances");
+  }
+  function remaining(opening: number, observed: number | undefined): number {
+    nonnegative(opening, "Phase-7 actual-prefix opening intent residual");
+    const amount = observed ?? opening;
+    nonnegative(amount, "Phase-7 actual-prefix intent residual");
+    if (amount > opening) throw new Error("Phase-7 actual-prefix intent residual increased");
+    return amount;
+  }
+  return previewPhase7PreFxActorDemand([{
+    ...request,
+    sellers: request.sellers.map(entry => ({
+      ...entry,
+      residualQuantity: remaining(entry.residualQuantity,
+        prefix.remainingSellerByIntent.get(entry.intent.id)),
+    })),
+    buyers: request.buyers.map(entry => {
+      if (entry.remainingBuyerSpend === undefined) {
+        throw new Error("Phase-7 actual-prefix preview missing opening buyer spend");
+      }
+      return {
+        ...entry,
+        residualQuantity: remaining(entry.residualQuantity,
+          prefix.remainingBuyerByIntent.get(entry.intent.id)),
+        remainingBuyerSpend: remaining(entry.remainingBuyerSpend,
+          prefix.remainingBuyerSpendByIntent.get(entry.intent.id)),
+      };
+    }),
+  }], {
+    sellerExportableByEndpoint: prefix.remainingSellerByEndpoint,
+    buyerCashByActorCurrency: prefix.remainingBuyerCashByActorCurrency,
+  }, rateEpsilon, quantityEpsilon, moneyEpsilon, minimum);
+}
+
+
+/**
+ * Bind regional attempts to strict finite reservations and actor prefixes.
+ * Both sides must describe the same actual plan order and reservation values.
+ * Validate the canonical prefix for every attempt, including rank inversions.
+ * No attempt may debit stock, grant settlement authority, or become a duplicate request.
+ */
+export function previewPhase7ActorDemandFromActualAttempts(
+  trace: ReturnType<typeof reservePhase7AggregateTradesWithAttempts>,
+  actual: readonly Phase7ActorMatchRequest[],
+  preFx: readonly Phase7PreFxActorDemandRequest[],
+  budgets: Phase7ActorMatchBudgets,
+  config: Pick<SimulationConfig, "numeric" | "trade">,
+): readonly Phase7PreFxActorDemandLot[] {
+  const { rateEpsilon, quantityEpsilon, moneyEpsilon } = config.numeric;
+  if (rateEpsilon === undefined || quantityEpsilon === undefined || moneyEpsilon === undefined) {
+    throw new Error("Phase-7 actual attempts require resolved tolerances");
+  }
+  const actualById = new Map(actual.map(request => [request.candidate.tradePlanId, request]));
+  const originalById = new Map(preFx.map(request => [request.candidate.tradePlanId, request]));
+  const tracedById = new Map(trace.aggregate.reservations.map(r => [r.tradePlanId, r]));
+  if (actualById.size !== actual.length || originalById.size !== preFx.length ||
+      tracedById.size !== trace.aggregate.reservations.length ||
+      trace.actualPlanOrder.length !== actual.length ||
+      new Set(trace.actualPlanOrder).size !== actual.length) {
+    throw new Error("Phase-7 actual attempt plan identity mismatch");
+  }
+  for (const id of trace.actualPlanOrder) {
+    const reservation = actualById.get(id)?.reservation;
+    const observed = tracedById.get(id);
+    if (!reservation || !observed ||
+        reservation.tradePlanId !== observed.tradePlanId ||
+        reservation.linkId !== observed.linkId || reservation.goodId !== observed.goodId ||
+        reservation.allocatedQuantity !== observed.allocatedQuantity ||
+        reservation.cargoWeightReserved !== observed.cargoWeightReserved ||
+        reservation.buyerCashReservedDest !== observed.buyerCashReservedDest ||
+        reservation.fxPoolOutputReservedSource !== observed.fxPoolOutputReservedSource ||
+        reservation.refusal !== observed.refusal) {
+      throw new Error("Phase-7 actual attempt reservation mismatch");
+    }
+  }
+  for (const reservation of trace.aggregate.reservations) {
+    if (!actualById.has(reservation.tradePlanId) && reservation.allocatedQuantity !== 0) {
+      throw new Error("Phase-7 excluded attempt has an actual reservation");
+    }
+  }
+  const fullRank = rankWithEpsilonTies(preFx.map(request => request.candidate), rateEpsilon);
+  const fullFiniteOrder = fullRank.filter(candidate => actualById.has(candidate.tradePlanId));
+  if (fullFiniteOrder.length !== actual.length ||
+      trace.hasRankConflict !== fullFiniteOrder.some((candidate, i) =>
+        candidate.tradePlanId !== trace.actualPlanOrder[i])) {
+    throw new Error("Phase-7 actual attempt rank conflict evidence mismatch");
+  }
+  const expectedPrefixes = actualAttemptPrefixes(fullRank, trace.actualPlanOrder);
+  const matched = matchPhase7ActorIntentsWithPrefixes(actual, budgets,
+    rateEpsilon, quantityEpsilon, moneyEpsilon,
+    new Set(trace.attempts.map(attempt => attempt.actualPrefixLength)));
+  if (matched.actualPlanOrder.some((id, i) => id !== trace.actualPlanOrder[i])) {
+    throw new Error("Phase-7 actual attempt actor order mismatch");
+  }
+  const seen = new Set<string>();
+  const lots: Phase7PreFxActorDemandLot[] = [];
+  for (const attempt of trace.attempts) {
+    const original = originalById.get(attempt.tradePlanId);
+    const prefix = matched.prefixes.get(attempt.actualPrefixLength);
+    if (!original || !prefix || seen.has(attempt.tradePlanId) ||
+        expectedPrefixes.get(attempt.tradePlanId) !== attempt.actualPrefixLength ||
+        original.candidate.sourceCurrencyId !== attempt.sourceCurrencyId ||
+        original.candidate.destinationCurrencyId !== attempt.destinationCurrencyId ||
+        attempt.sourceCurrencyId === attempt.destinationCurrencyId ||
+        attempt.desiredRegionalQuantity > original.desiredRegionalQuantity) {
+      throw new Error("Phase-7 actual attempt identity or prefix mismatch");
+    }
+    seen.add(attempt.tradePlanId);
+    lots.push(...previewPhase7ActorDemandAfterActualPrefix({
+      ...original, desiredRegionalQuantity: attempt.desiredRegionalQuantity,
+    }, prefix, config));
+  }
+  return Object.freeze(lots);
 }
