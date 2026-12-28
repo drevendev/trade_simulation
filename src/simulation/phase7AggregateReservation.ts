@@ -556,6 +556,7 @@ export function reservePhase7AggregateTradesWithAttempts(
   fxLimitedOwnQuantityByPlan: ReadonlyMap<string, number>,
   actorSizing?: { readonly actorsByPlan: ReadonlyMap<string, Phase7JointActorInputs>;
     readonly budgets: Phase7ActorMatchBudgets },
+  concreteQuantityCeilings?: ReadonlyMap<string, number>,
 ): { readonly aggregate: Phase7AggregateReservationResult;
      readonly attempts: readonly Phase7RegionalFxAttempt[];
      readonly actualPlanOrder: readonly string[];
@@ -564,13 +565,25 @@ export function reservePhase7AggregateTradesWithAttempts(
   for (const id of fxLimitedOwnQuantityByPlan.keys()) {
     if (!ids.has(id)) throw new Error("Phase-7 attempt bound for unknown plan");
   }
+  // Quotation retries are distinct from FX-only eligibility. Keep the
+  // original pre-FX bound for demand and the original finite bound for rank.
+  // Only actual reservation sizing consumes the final concrete ceiling.
+  const concrete = new Map(concreteQuantityCeilings);
+  for (const [id, ceiling] of concrete) {
+    const finite = fxLimitedOwnQuantityByPlan.get(id);
+    if (!ids.has(id) || finite === undefined || !Number.isFinite(ceiling) ||
+        ceiling <= config.numeric.quantityEpsilon! ||
+        ceiling < config.trade.shipmentMinimumQuantity! || ceiling > finite) {
+      throw new Error("Phase-7 invalid actual attempt concrete quantity ceiling");
+    }
+  }
   const attempts: Phase7RegionalFxAttempt[] = [];
   const trace = { fxLimitedOwnQuantityByPlan: new Map(fxLimitedOwnQuantityByPlan),
     attempts, actualPlanOrder: [] as string[], hasRankConflict: false };
   let aggregate: Phase7AggregateReservationResult;
   if (actorSizing === undefined) {
     aggregate = allocatePhase7AggregateTrades(world, config, requests, budgets,
-      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, false, trace);
+      infrastructureFactors, phase1EligibleDirectedLinks, false, concrete, false, trace);
   } else {
     // The regional cursor owns final finite reservations. Size each finite
     // candidate with the same actor allocator before committing its regional
@@ -579,7 +592,7 @@ export function reservePhase7AggregateTradesWithAttempts(
       if (!ids.has(id)) throw new Error("Phase-7 joint actor inputs for unknown plan");
     }
     const cursor = allocatePhase7AggregateTradesCursor(world, config, requests, budgets,
-      infrastructureFactors, phase1EligibleDirectedLinks, false, undefined, true, trace);
+      infrastructureFactors, phase1EligibleDirectedLinks, false, concrete, true, trace);
     let step = cursor.next();
     const actualIds = new Set(trace.actualPlanOrder);
     const skipExcluded = (): void => {
@@ -597,7 +610,7 @@ export function reservePhase7AggregateTradesWithAttempts(
       if (!actors) throw new Error("missing Phase-7 finite actor inputs for " + id);
       return { candidate: r.candidate, sellers: actors.sellers, buyers: actors.buyers,
         landedGrossUnitCostDest: r.landedGrossUnitCostDest,
-        desiredRegionalQuantity: trace.fxLimitedOwnQuantityByPlan.get(id)! };
+        desiredRegionalQuantity: concrete.get(id) ?? trace.fxLimitedOwnQuantityByPlan.get(id)! };
     });
     previewPhase7PreFxActorDemand(actorRequests, actorSizing.budgets,
       config.numeric.rateEpsilon!, config.numeric.quantityEpsilon!,
