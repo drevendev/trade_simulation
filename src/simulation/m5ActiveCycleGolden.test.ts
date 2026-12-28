@@ -4,7 +4,9 @@
  * canonical M4 labor, physical production and household realization owners.
  * No synthetic orders, stock replenishment or wage forecasts during the run.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as actualQuotation from "./phase7ActualLotQuote";
+import * as aggregateReplay from "./phase7AggregateReservation";
 import { createM5PreviewScenario, M5_PREVIEW_TICK } from "../diagnostics/m5PreviewScenario";
 import type { NeedCategoryDefinition } from "../config/definitionPack";
 import type { CurrencyId, GoodId, TransportLinkId } from "../domain/id";
@@ -470,9 +472,11 @@ function activeFixture(lossRate: number, competingRoutes = false, independentPai
         links.has(query.linkId) && query.goodId === IRON ? null : undefined,
     };
   }
-  const tick = (world: WorldState, number: number, observer?: PhaseWorldTransitionObserver) =>
+  const { closeFxAtPhase11: _closePolicy, ...withoutClose } = tradeOptions;
+  const tick = (world: WorldState, number: number, observer?: PhaseWorldTransitionObserver,
+    captureFx = true) =>
     executeM5AutonomousRegionalTradeTick(world, number, phase1, (_phase, current) => current, {
-      ...tradeOptions,
+      ...(captureFx ? tradeOptions : withoutClose),
       planHouseholdNeedsInPhase2: true,
       settleLaborAndProductionInPhase5: true,
       settleMainMarketInPhase8: true,
@@ -482,6 +486,57 @@ function activeFixture(lossRate: number, competingRoutes = false, independentPai
 }
 
 describe("M5 #676 active-cycle physical golden", () => {
+  it("replays actual quotation retries in desired FX capture without changing settlement", () => {
+    const { opening, tick } = activeFixture(0.25, true);
+    const quote = vi.spyOn(actualQuotation, "quotePhase7ActualMatchedLots");
+    const replay = vi.spyOn(aggregateReplay, "reservePhase7AggregateTradesWithAttempts");
+    try {
+      let world = opening;
+      let witnessed = false;
+      for (let offset = 0; offset < SHORT_WINDOW; offset++) {
+        const number = M5_PREVIEW_TICK + offset;
+        quote.mockClear();
+        replay.mockClear();
+        const withCapture = tick(world, number);
+        const finite = quote.mock.results.find(r =>
+          r.type === "return" && r.value.concreteQuantityCeilings.size > 0);
+        if (finite !== undefined) {
+          const evidence: ReturnType<typeof actualQuotation.quotePhase7ActualMatchedLots> = finite.value;
+          for (const [id, cap] of evidence.concreteQuantityCeilings) {
+            const original = evidence.preparedPlan.rankedCandidates.find(c => c.tradePlanId === id)!;
+            expect(cap).toBeLessThan(original.maximumOwnQuantity);
+          }
+          const traced = replay.mock.results.find(r => r.type === "return");
+          expect(traced).toBeDefined();
+          const actualIds = new Set(evidence.preparedPlan.rankedCandidates.map(c => c.tradePlanId));
+          expect(traced!.value.actualPlanOrder).toEqual(
+            evidence.preparedPlan.aggregate.reservations.map(r => r.tradePlanId));
+          expect(traced!.value.aggregate.reservations.filter(r => actualIds.has(r.tradePlanId)))
+            .toEqual(evidence.preparedPlan.aggregate.reservations);
+
+          const withoutCapture = tick(world, number, undefined, false);
+          expect(withCapture.context.phase7CommittedLots).toEqual(withoutCapture.context.phase7CommittedLots);
+          expect(withCapture.context.transactions.filter(tx => tx.phase === 7))
+            .toEqual(withoutCapture.context.transactions.filter(tx => tx.phase === 7));
+          expect(withCapture.world.shipments).toEqual(withoutCapture.world.shipments);
+
+          // Corrupt only the replay evidence, not the actual quote or any cap
+          // used by settlement. The exact regional comparison must refuse.
+          const realQuote = evidence;
+          quote.mockReturnValueOnce({ ...realQuote, concreteQuantityCeilings: new Map() });
+          expect(() => tick(world, number)).toThrow(/Phase-7 actual attempt reservation mismatch/);
+          witnessed = true;
+          break;
+        }
+        world = withCapture.world;
+      }
+      expect(witnessed, "the native competing-route fixture must actually resize a quote").toBe(true);
+    } finally {
+      quote.mockRestore();
+      replay.mockRestore();
+    }
+  });
+
   it.each([
     { lossRate: 0, competingRoutes: false, independentPairs: false, window: SHORT_WINDOW },
     { lossRate: 0.25, competingRoutes: false, independentPairs: false, window: SHORT_WINDOW },
