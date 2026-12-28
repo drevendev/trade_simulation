@@ -501,7 +501,7 @@ describe("M5 #676 active-cycle physical golden", () => {
         const finite = quote.mock.results.find(r =>
           r.type === "return" && r.value.concreteQuantityCeilings.size > 0);
         if (finite !== undefined) {
-          const evidence = finite.value;
+          const evidence: ReturnType<typeof actualQuotation.quotePhase7ActualMatchedLots> = finite.value;
           for (const [id, cap] of evidence.concreteQuantityCeilings) {
             const original = evidence.preparedPlan.rankedCandidates.find(c => c.tradePlanId === id)!;
             expect(cap).toBeLessThan(original.maximumOwnQuantity);
