@@ -164,6 +164,37 @@ describe("M5 #670 shared Phase-7 aggregate resource preflight", () => {
     )).toThrow(/attempt own bound contradicts/);
   });
 
+  it.each([false, true])("replays concrete quotation ceilings without changing desired FX or rank (domestic=%s)", (domesticFirst) => {
+    const first = edge(domesticFirst ? domestic : foreign);
+    const second = { ...edge(foreign), linkId: "link:concrete-ceiling" as TransportLinkId };
+    const a = req("a", first, wood, 3, {
+      ...(domesticFirst ? {} : { fxPoolPairId: "fx:a" }),
+    });
+    const b = req("b", second, wood, 2, { fxPoolPairId: "fx:b" });
+    const requests = [a, b];
+    const budget = balances(requests);
+    const links = [first, second];
+    const factors = new Map(links.map(l => [l.linkId, 1]));
+    const eligible = new Set(links.map(l => l.linkId));
+    const bounds = new Map([["a", 8], ["b", 8]]);
+    const concrete = new Map([["a", 3]]);
+    const actual = reservePhase7AggregateTrades(worldWith(...links), config,
+      [{ ...a, candidate: { ...a.candidate, maximumOwnQuantity: 3 } }, b],
+      budget, factors, eligible);
+    const replay = (ceilings: ReadonlyMap<string, number>) =>
+      reservePhase7AggregateTradesWithAttempts(worldWith(...links), config,
+        requests, budget, factors, eligible, bounds, undefined, ceilings);
+    const trace = replay(concrete);
+    expect(trace.actualPlanOrder).toEqual(["a", "b"]);
+    expect(trace.aggregate).toEqual(actual);
+    expect(trace.aggregate.reservations[0]!.allocatedQuantity).toBe(3);
+    if (!domesticFirst) expect(trace.attempts[0]!.desiredRegionalQuantity).toBe(8);
+    expect(replay(new Map()).aggregate.reservations).not.toEqual(actual.reservations);
+    expect(() => replay(new Map([["a", 9]]))).toThrow(/invalid actual attempt concrete/);
+    expect(() => replay(new Map([["absent", 3]]))).toThrow(/invalid actual attempt concrete/);
+    expect(concrete).toEqual(new Map([["a", 3]]));
+  });
+
   it.each([0, 0.5])("does not rerank actual trades when a trace-only candidate anchors an epsilon band (%s)", (minimumFraction) => {
     const first = { ...edge(foreign), linkId: "link:rank-a" as TransportLinkId };
     const second = { ...first, linkId: "link:rank-z" as TransportLinkId };
