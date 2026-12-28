@@ -71,6 +71,7 @@ function capturePhase7DesiredFromFinitePlan(
   pricing: Phase7LivePricingContext,
   input: Phase7LiveWorldPlanInput,
   actual: Phase7PreparedTradePlan,
+  concreteQuantityCeilings: ReadonlyMap<string, number>,
 ) {
   const config = world.simulationConfig;
   const built = buildPhase7LiveWorldPlanInput(world, pricing, input);
@@ -99,6 +100,7 @@ function capturePhase7DesiredFromFinitePlan(
     new Map(ranked.map(q => [
       q.tradePlanId, finiteById.get(q.tradePlanId)?.maximumOwnQuantity ?? 0,
     ] as const)),
+    undefined, concreteQuantityCeilings,
   );
   const actualRequests = actual.rankedCandidates.map(candidate => {
     const id = candidate.tradePlanId;
@@ -108,8 +110,9 @@ function capturePhase7DesiredFromFinitePlan(
     if (!actors || !original || !reservation) {
       throw new Error("Phase-7 actual demand lacks finite owner evidence");
     }
-    return { candidate, reservation, ...actors,
-      landedGrossUnitCostDest: original.landedGrossUnitCostDest };
+    const ceiling = concreteQuantityCeilings.get(id);
+    return { candidate: ceiling === undefined ? candidate : { ...candidate, maximumOwnQuantity: ceiling },
+      reservation, ...actors, landedGrossUnitCostDest: original.landedGrossUnitCostDest };
   });
   const preFxRequests = regionalRequests.map(r => {
     const actors = built.actorsByTradePlanId.get(r.candidate.tradePlanId);
@@ -504,7 +507,8 @@ export function executeM5LiveQuotedTradeTick(
           const actual = request.dispatch.autoReserveFx === true || captureOriginalFxDemand !== undefined
             ? quotePhase7ActualMatchedLots(world, pricing, request.plan) : undefined;
           const originalDesired = captureOriginalFxDemand === undefined ? undefined
-            : capturePhase7DesiredFromFinitePlan(world, pricing, request.plan, actual!.preparedPlan);
+            : capturePhase7DesiredFromFinitePlan(world, pricing, request.plan,
+               actual!.preparedPlan, actual!.concreteQuantityCeilings);
           let fxReservationByLotOrdinal: ReadonlyMap<number, FxReservation>;
           if (request.dispatch.autoReserveFx === true) {
             if ("fxReservationByLotOrdinal" in request.dispatch) {
