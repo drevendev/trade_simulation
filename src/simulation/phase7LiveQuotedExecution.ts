@@ -123,7 +123,10 @@ export function executePhase7LiveQuotedMixedTradePlan(
   return executePreparedMixedCurrencyTradePlan(world, {
     ...state,
     tick: context.tick,
-    planInput: trustedPlanInput,
+    // The strict executor must reproduce the exact pre-reservation plan,
+    // including any numerical ceiling chosen from this same frozen evidence.
+    planInput: { ...trustedPlanInput,
+      concreteQuantityCeilings: quoted.concreteQuantityCeilings },
     termsByTradePlanId: foreign,
     sameCurrencyTermsByTradePlanId: domestic,
     quotedFxTermsByLotOrdinal: foreignLots,
