@@ -1,44 +1,53 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#11252e">
-  <meta name="description" content="Tradecraft. Trade grain, timber and tools between four towns in a living valley. Double your fortune in 30 days.">
-  <title>Tradecraft — Торговая долина</title>
+  <meta name="theme-color" content="#fcfbf6">
+  <meta name="description" content="Watch four cities trade food, timber and tools over 300 turns. Explore prices, inventories and trade flows on the map.">
+  <title>Tradecraft — Economic atlas</title>
   <script>
     if (new URLSearchParams(location.search).has("m4") ||
         /^#(chapter|m[0-4]|showcase|spotlight|city-legend|price-charts|app|play|scrub|readout|map|snapshot)/.test(location.hash))
       location.replace("./research.html" + location.search + location.hash);
   </script>
-  <link rel="icon" href="./play/coin.webp">
-  <link rel="preload" href="./play/map.webp" as="image">
+  <link rel="icon" href="./play/mark.svg">
+  <link rel="preload" href="./play/valley.webp" as="image">
   <link rel="stylesheet" href="./play/style.css">
   <script defer src="./play/trade.js"></script>
 </head>
 <body>
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <filter id="silhouette"><feComponentTransfer><feFuncA type="linear" slope="4" intercept="-3"/></feComponentTransfer></filter>
-  </svg>
-  <noscript>Для игры включите JavaScript. <a href="./research.html">Research viewer</a></noscript>
-  <header id="hud"></header>
+  <noscript>Enable JavaScript to watch this run. <a href="./run.csv">Download the data</a></noscript>
+  <header>
+    <h1><img src="./play/mark.svg" alt="">Tradecraft</h1>
+    <nav id="goods"></nav>
+    <nav id="links"></nav>
+  </header>
   <main>
     <section id="atlas">
       <div id="land">
-        <img class="valley" fetchpriority="high" src="./play/map.webp" alt="" draggable="false">
+        <img class="valley" fetchpriority="high" src="./play/valley.webp" alt="" draggable="false">
         <svg id="roads" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div id="markers"></div>
-        <div id="wagons" aria-hidden="true"></div>
       </div>
-      <div id="map-tools"></div>
+      <div id="zoom"></div>
+      <div id="key"></div>
     </section>
-    <section id="trade"></section>
-    <section id="ledger">
-      <nav id="tabs"></nav>
-      <div id="table"></div>
+    <section id="transport"></section>
+    <section id="comparison">
+      <div class="section-title"><h2 id="markets-title"></h2><nav id="metrics"></nav></div>
+      <table id="table"></table>
     </section>
+    <aside aria-labelledby="city-name">
+      <div id="identity"></div>
+      <section id="series">
+        <div id="quote"></div>
+        <div id="history"></div>
+      </section>
+      <section id="quantities"></section>
+      <section id="exchange"></section>
+    </aside>
   </main>
-  <div id="notice" role="status"></div>
   <dialog aria-labelledby="modal-title"></dialog>
 </body>
 </html>

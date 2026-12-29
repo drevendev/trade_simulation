@@ -1,367 +1,257 @@
 /// <reference lib="dom" />
-import { advance, capacity, cities, dispatch, duration, goal, goods, lastDay, newGame, quote,
-  type City, type Good, type Game } from "./economy";
-import { advanceTutorial, startTutorial, type TutorialStep } from "./platform/tutorial";
-import { decode, encode } from "./save";
-import { cargo, coin, crest, icon, trend } from "./art";
-import { compass, paintMap, zoomMap } from "./map";
+import { cities, goods, parseRecording, type City, type Good, type Frame } from "./recording";
+import { control, icon } from "./art";
+import { zoomMap, paintMap } from "./map";
+import { graph, spark, trace, type Metric } from "./history";
 
+declare const RECORDED_CSV: string;
+const frames = parseRecording(RECORDED_CSV);
 const byId = (id: string) => document.getElementById(id)!;
 const dialog = document.querySelector("dialog")!;
-const saveKey = "tradecraft.valley";
-let game = newGame();
-let from: City = "farm", to: City = "capital", good: Good = "grain";
-let qty = 20;
-let view = "markets";
+const preference = "tradecraft.atlas.language";
+const metrics = ["price","stock","traded"] as const;
+const speeds = [1,2,4];
+
+let ru = false;
+try { ru = localStorage.getItem(preference) === "ru"; } catch { /* use English */ }
+let city: City = "capital";
+let good: Good = "food";
+let metric: Metric = "price";
+let index = 0;
 let speed = 1;
+let playing = true;
 let timer: number | undefined;
-let en = false;
-let saveStatus: "ok" | "broken" | "unavailable" = "ok";
-try {
-  en = localStorage.getItem(saveKey + ".english") === "yes";
-  const stored = localStorage.getItem(saveKey);
-  if (stored) {
-    try { game = decode(stored); } catch { saveStatus = "broken"; }
-  }
-} catch { saveStatus = "unavailable"; }
-
-function save() {
-  if (saveStatus === "broken") return;
-  try {
-    localStorage.setItem(saveKey, encode(game));
-    saveStatus = "ok";
-  } catch { saveStatus = "unavailable"; }
+const t = (en: string, russian: string) => ru ? russian : en;
+const names = () => ru ?
+  { capital: "Вышеград", forest: "Сосновск", forge: "Горн", farm: "Златополь" } :
+  { capital: "Highcourt", forest: "Pinewood", forge: "Ironfell", farm: "Goldfield" };
+const commodities = () => ru ?
+  { food: "Еда", wood: "Лес", tools: "Инструменты" } :
+  { food: "Food", wood: "Timber", tools: "Tools" };
+const priceFormat = (n: number) => fmt(n, 2);
+function fmt(n: number, precision = 1) {
+  const number = n.toFixed(precision);
+  return ru ? number.replace(".",",") : number;
 }
-const t = (ru: string, english: string) => en ? english : ru;
-const cityNames = () => en ?
-  { capital: "Highcourt", forest: "Pinewood", forge: "Ironfell", farm: "Goldfield" } :
-  { capital: "Вышеград", forest: "Сосновск", forge: "Горн", farm: "Златополь" };
-const goodsNames = () => en ?
-  { grain: "Grain", wood: "Timber", tools: "Tools" } :
-  { grain: "Зерно", wood: "Лес", tools: "Инструменты" };
-const specialty = { capital: "tools", forest: "wood", forge: "tools", farm: "grain" } as const;
-const days = (n: number) => t(n === 1 ? "1 день" : n + " дня", n === 1 ? "1 day" : n + " days");
-const number = (n: number) => n.toLocaleString(en ? "en-US" : "ru-RU");
-const profit = (n: number) => `<b class="${n < 0 ? "loss" : "gain"}">${n > 0 ? "+" : ""}${number(n)}</b>`;
-const running = () => timer !== undefined;
-const onRoad = () => game.trips.filter(trip => trip.revenue === null);
-const ended = () => game.day === lastDay;
-const labels = (text: string) => `aria-label="${text}" title="${text}"`;
-
-function paintHud() {
-  const title = running() ? t("Пауза", "Pause") : t("Запустить время", "Run simulation");
-  byId("hud").innerHTML = `
-    <h1>${icon("logo")}Tradecraft</h1>
-    <div class="wallet">${coin}<div><small>${t("Капитал","Capital")}</small><strong id="gold">${number(game.cash)}</strong></div></div>
-    <div class="goal">${icon(game.cash >= goal ? "check" : "target")}<div><small>${t("Цель","Goal")}</small><strong>${number(goal)}</strong></div></div>
-    <div class="time">
-      <span class="date">${icon("calendar")}<b>${t("День","Day")} ${game.day}</b> / ${lastDay}</span>
-      <button id="run" ${labels(title)} aria-pressed="${running()}" ${ended() ? "disabled" : ""}>${icon(running() ? "pause" : "play")}</button>
-      <button id="speed" ${labels(t("Скорость времени", "Time speed"))}>${speed}×</button>
-      <button id="step" ${ended() ? "disabled" : ""}>${icon("step")}${t("День вперёд", "Next day")}</button>
-    </div>
-    <div class="actions">
-      <button id="lang" ${labels(t("Switch to English", "Перейти на русский"))}>${t("EN","RU")}</button>
-      <button id="reset" ${labels(t("Новая игра", "New game"))}>${icon("reset")}</button>
-      <button id="help" ${labels(t("Как играть", "How to play"))}>${icon("help")}</button>
-    </div>`;
+function mark(id: string, selected: boolean) {
+  byId(id).setAttribute("aria-pressed", String(selected));
 }
+const money = (n: number) => n.toLocaleString(ru ? "ru-RU" : "en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
 
-function guide() {
-  if (saveStatus === "unavailable") return t("Сохранение недоступно. Игра идёт до закрытия страницы.", "Storage unavailable. Progress lasts until you close this page.");
-  if (saveStatus === "broken") return t("Запись повреждена. Начните новую игру, чтобы заменить её.", "Invalid save. Start a new game to replace it.");
-  if (ended()) return t("Торги завершены. Откройте итоги партии.", "Trading closed. Check your results.");
-  const steps: TutorialStep<Game>[] = [
-    { id: "send", kind: "action", title: "", body: t("На карте выберите город закупки. Груз продастся по цене в день прибытия.", "Pick a supplier on the map. Cargo sells at the price on arrival."), complete: s => s.trips.length > 0 },
-    { id: "sell", kind: "action", title: "", body: t("Нажмите «День вперёд». Груз продастся по цене прибытия.", "Choose Next day. Cargo sells at the price on arrival."), complete: s => s.trips.some(trip => trip.revenue !== null) },
-  ];
-  const progress = advanceTutorial(steps, startTutorial(steps), game);
-  return steps.find(step => step.id === progress.stepId)?.body ??
-    t("Цена меняется каждый день. Крупные поставки снижают её.", "Prices change daily. Large deliveries drive them down.");
-}
-
-function paintTrade() {
-  const names = cityNames(), items = goodsNames();
-  const role = {
-    capital: t("Столица","Capital city"), farm: t("Зерновой край", "Farmland"),
-    forest: t("Лесной край","Lumber town"), forge: t("Кузнечный край","Ironworks"),
-  };
-  byId("trade").innerHTML = `
-    <div class="vista ${from}"><div>
-      <small>${icon(crest[from])}${role[from]}</small><h2>${names[from]}</h2>
-    </div></div>
-    <div id="order">
-      <div class="local">
-        <h3>${t("Городской рынок","Town market")}</h3>
-        <div class="columns"><span>${t("Товар","Goods")}</span><span>${t("Запас","Stock")}</span><span>${t("Спрос","Demand")}</span><span>${t("Цена","Price")}</span></div>
-        ${goods.map(g => {
-          const market = game.markets[from][g];
-          return `<button id="good-${g}" class="columns" data-good="${g}" aria-pressed="${g === good}">
-            <span>${cargo(g)}${items[g]}</span><span>${market.stock}</span><span>${market.demand}</span><b>${market.price} ${coin}</b>
-          </button>`;
-        }).join("")}
-      </div>
-      <div class="destinations">
-        <h3>${t("Куда везём", "Destination")}</h3>
-        <div class="targets">
-        ${cities.filter(c => c !== from).map(c => `<button id="to-${c}" data-to="${c}" aria-pressed="${c === to}">
-          <strong>${names[c]}</strong><span>${game.markets[c][good].price} ${coin}<i></i> ${days(duration(from,c))}</span>
-        </button>`).join("")}
-        </div>
-      </div>
-      <div class="load">
-        <h3><label for="quantity">${t("Количество","Quantity")}</label></h3>
-        <div class="counter">
-          <button id="less" ${labels(t("Уменьшить","Decrease"))}>${icon("minus")}</button>
-          <input type="number" id="quantity" min="1" max="50" value="${qty}" inputmode="numeric">
-          <button id="more" ${labels(t("Увеличить","Increase"))}>${icon("plus")}</button>
-          <button id="max">${t("Макс.","Max")}</button>
-        </div>
-      </div>
-      <div id="bill"></div>
-      <div class="guidance">${icon("book")}<span>${guide()}</span></div>
-    </div>`;
-  paintBill();
-}
-function paintBill() {
-  const {cost, freight, estimate, reason, max} = quote(game, from, to, good, qty);
-  const warning = {
-    stock: t(`В наличии ${game.markets[from][good].stock}. Уменьшите партию.`, `Only ${game.markets[from][good].stock} in stock. Reduce quantity.`),
-    funds: t(`Нужно ${number(cost)}, есть ${number(game.cash)}.`, `Need ${number(cost)}, have ${number(game.cash)}.`),
-    quantity: t("Укажите от 1 до 50 единиц.", "Choose 1 to 50 units."),
-    full: t("Все караваны в пути. Переведите день.", "All caravans are away. Advance a day."),
-    late: t("Не успеет к 30-му дню.", "Cannot arrive by day 30."),
-    same: t("Выберите другой город.", "Choose a different town."),
-  };
-  const button = byId("bill");
-  button.innerHTML = `<div class="sum"><span>${t("Закупка", "Purchase")}</span><strong>${number(cost - freight)} ${coin}</strong></div>
-      <div class="sum"><span>${t("Перевозка", "Freight")}</span><strong>${number(freight)} ${coin}</strong></div>
-      <div class="sum forecast"><span>${t("Прогноз прибыли","Est. profit")}</span><strong>${profit(estimate - cost)} ${coin}</strong></div>
-      ${ended() ? `<button id="results" class="primary">${t("Итоги партии", "Results")}</button>` : `
-      <button id="send" class="primary" ${reason ? "disabled" : ""}>
-        ${icon("wagon")}${t("Отправить караван", "Send caravan")}<span>${number(cost)} ${coin}</span>
-      </button>`}`;
-  const note = document.querySelector<HTMLElement>(".guidance")!;
-  note.classList.toggle("warning", !!reason && !ended());
-  note.querySelector("span")!.textContent = reason && !ended() ? warning[reason] : guide();
-  (byId("max") as HTMLButtonElement).disabled = !max;
-  (byId("more") as HTMLButtonElement).disabled = qty >= 50;
-  (byId("less") as HTMLButtonElement).disabled = qty <= 1;
-}
-
-function paintLedger() {
-  const names = cityNames(), items = goodsNames();
-  const traffic = onRoad();
-  const tabs = [
-    ["markets",icon("chart"),t("Цены в городах","Market prices")],
-    ["traffic",icon("wagon"),t("Караваны","Caravans") + ` <em>${traffic.length}/${capacity}</em>`],
-    ["log",icon("book"),t("Журнал","Ledger")],
-  ];
-  byId("tabs").innerHTML = tabs.map(([id, art, text]) =>
-    `<button id="tab-${id}" data-tab="${id}" aria-pressed="${view === id}">${art}${text}</button>`).join("") +
-    `<a href="./research.html">${t("Исследования", "Research")} ${icon("arrow")}</a>`;
-  const root = byId("table");
-  if (view === "markets") {
-    root.innerHTML = `<table class="markets"><thead><tr><th>${t("Город","Town")}</th>${goods.map(g => `<th>${cargo(g)}${items[g]}</th>`).join("")}</tr></thead>
-      <tbody>${cities.map(c => `<tr class="${c === from ? "chosen" : ""}">
-        <th><button id="row-${c}" data-city="${c}">${icon(crest[c])}${names[c]}</button></th>
-        ${goods.map(g => {
-          const m = game.markets[c][g];
-          return `<td><button id="cell-${c}-${g}" data-city="${c}" data-good="${g}" aria-pressed="${from === c && g === good}"
-            title="${names[c]}, ${items[g]}"><b>${m.price}</b> ${trend(m.history)}</button></td>`;
-        }).join("")}
-      </tr>`).join("")}</tbody></table>`;
-  } else {
-    const trips = view === "traffic" ? traffic : [...game.trips].reverse();
-    const columns = [t("Маршрут","Route"), t("Груз","Cargo"), t("Дни","Days"),t("Затраты","Outlay"), t("Продажа","Sale"), t("Прибыль","Profit")];
-    root.innerHTML = trips.length ? `<table class="receipts"><thead><tr>${columns.map(col => `<th>${col}</th>`).join("")}</tr></thead>
-      <tbody>${trips.map(trip => `<tr>
-        <th>${names[trip.from]} ${icon("arrow")} ${names[trip.to]}</th>
-        <td>${cargo(trip.good)}${trip.qty} <span>${items[trip.good]}</span></td>
-        <td data-label="${columns[2]}">${trip.depart} → ${trip.arrival}</td><td data-label="${columns[3]}">${number(trip.cost)}</td>
-        ${trip.revenue === null ? `<td colspan="2">${t("В пути до дня ","Arrives day ")}${trip.arrival}</td>` :
-          `<td data-label="${columns[4]}">${number(trip.revenue)}</td><td data-label="${columns[5]}">${profit(trip.revenue - trip.cost)}</td>`}
-      </tr>`).join("")}</tbody></table>` :
-      `<p class="empty">${icon(view === "traffic" ? "wagon" : "book")}${view === "traffic" ?
-        t("Все три каравана свободны. Выберите товар и город назначения.","All three caravans are ready. Choose goods and a destination.") :
-        t("Здесь появятся расходы на рейсы, выручка и прибыль.","Your shipment costs, sales and profit will appear here.")}</p>`;
-  }
-}
-
-function render(launched = false) {
-  const focus = document.activeElement?.id;
-  const scroll = byId("table").scrollTop;
-  document.documentElement.lang = en ? "en" : "ru";
-  document.title = "Tradecraft — " + t("Торговая долина", "Merchant Valley");
-  paintHud();
-  paintMap(from, to, cityNames(), onRoad(), game.day, launched ? game.trips.at(-1) : undefined);
-  paintTrade();
-  paintLedger();
-  byId("table").scrollTop = scroll;
-  if (focus) byId(focus)?.focus({ preventScroll: true });
-}
-
-function controls() {
-  byId("map-tools").innerHTML = `<div class="zoom">
-    <button id="zoom-in" ${labels(t("Приблизить","Zoom in"))}>${icon("plus")}</button>
-    <button id="zoom-out" ${labels(t("Отдалить","Zoom out"))}>${icon("minus")}</button>
-    <button id="center" ${labels(t("Вся карта","Fit map"))}>${icon("focus")}</button>
-  </div>${compass}`;
+// Controls survive every automatic tick, including keyboard focus and the
+// native range input. Rebuild labels only on a language change.
+function mount() {
+  const items = commodities();
+  document.documentElement.lang = ru ? "ru" : "en";
+  document.title = "Tradecraft — " + t("Economic atlas", "Экономический атлас");
+  byId("goods").setAttribute("aria-label", t("Commodity","Товар"));
+  byId("goods").innerHTML = goods.map(g =>
+    `<button id="good-${g}" data-good="${g}">${icon(g)}${items[g]}</button>`).join("");
+  byId("links").setAttribute("aria-label", t("Information and language","Информация и язык"));
+  byId("links").innerHTML = `<a href="./research.html">${t("Research","Исследования")} ${icon("external")}</a>
+    <button id="info" aria-label="${t("About this recorded run","Об этой записи")}">${icon("info")}<span>${t("Recorded run","Запись симуляции")}</span></button>
+    <div class="langs"><button id="lang-en" lang="en" aria-label="English" aria-pressed="${!ru}">EN</button>
+    <button id="lang-ru" lang="ru" aria-label="Русский" aria-pressed="${ru}">RU</button></div>`;
+  byId("atlas").setAttribute("aria-label", t("Trade map","Карта торговли"));
+  byId("zoom").innerHTML = control("plus",t("Zoom in","Приблизить"),"zoom-in") +
+    control("minus",t("Zoom out","Отдалить"),"zoom-out") +
+    control("center",t("Fit map","Вся карта"));
   zoomMap(0);
+  const label = t("Turn", "Ход");
+  byId("transport").setAttribute("aria-label", t("Simulation playback","Воспроизведение симуляции"));
+  byId("transport").innerHTML = `
+    <div class="player">
+      ${control("rewind",t("First turn","В начало"))}${control("back",t("Previous turn","Предыдущий ход"))}
+      <button id="run"></button>${control("step",t("Next turn","Следующий ход"))}
+    </div>
+    <label for="seek">${label} <strong id="turn"></strong> <span>/ ${frames.length}</span></label>
+    <input id="seek" type="range" min="1" max="${frames.length}" step="1" value="1" aria-label="${label}">
+    <div class="speeds" role="group" aria-label="${t("Playback speed","Скорость")}">
+      ${speeds.map(s => `<button id="speed-${s}" data-speed="${s}">${s}×</button>`).join("")}
+    </div>`;
+  const labels = { price:t("Prices","Цены"), stock:t("Stocks","Запасы"), traded:t("Local trade","Местный оборот") };
+  byId("markets-title").textContent = t("Markets", "Рынки");
+  byId("metrics").setAttribute("aria-label", t("Compare markets", "Сравнение рынков"));
+  byId("metrics").innerHTML = metrics.map(m =>
+    `<button id="metric-${m}" data-metric="${m}">${labels[m]}</button>`).join("");
+  byId("history").setAttribute("role","group");
+  byId("history").setAttribute("aria-label",t("Select a turn on the price chart or use the playback slider","Выберите ход на графике цены или ползунком времени"));
+  byId("table").innerHTML = `<thead><tr><th>${t("City","Город")}</th>${goods.map(g =>
+    `<th>${ru && g === "tools" ? '<abbr title="Инструменты">Инстр.</abbr>' : items[g]}</th>`).join("")}<th>${t("Treasury","Казна")}</th></tr></thead>
+    <tbody>${cities.map(c => `<tr id="row-${c}"><th><button data-city="${c}">${names()[c]}</button></th>
+      ${goods.map(g => `<td><button id="cell-${c}-${g}" data-city="${c}" data-good="${g}"><span></span></button></td>`).join("")}
+      <td id="cash-${c}"></td></tr>`).join("")}</tbody>`;
+  byId("quantities").innerHTML = `<h3>${t("Supply and demand","Предложение и спрос")}</h3>
+    <div class="legend"><span>${t("Supply","Предложение")}</span><span>${t("Demand","Спрос")}</span></div>
+    ${goods.map(g => `<button class="bars" id="bars-${g}" data-good="${g}">
+      <span>${items[g]}</span><span class="measure"><i></i><i></i></span>
+      <span class="readings"><b></b><b></b></span></button>`).join("")}`;
 }
 
-let hide: number;
-function notice(message: string) {
-  const node = byId("notice");
-  clearTimeout(hide);
-  node.textContent = message;
-  hide = window.setTimeout(() => { node.textContent = ""; }, 4200);
+function paintTable(frame: Frame) {
+  metrics.forEach(m => mark("metric-" + m, metric === m));
+  for (const c of cities) {
+    byId("row-" + c).classList.toggle("selected",c === city);
+    byId("cash-" + c).textContent = money(frame.markets[c].food.city_money);
+    for (const g of goods) {
+      const id = `cell-${c}-${g}`;
+      const value = frame.markets[c][g][metric];
+      const number = fmt(value,metric === "price" ? 2 : 1);
+      const cell = byId(id);
+      cell.setAttribute("aria-label", [names()[c], commodities()[g], number].join(", "));
+      cell.innerHTML = `<span>${number}</span>` + spark(trace(frames,c,g,metric),index);
+      mark(id, c === city && good === g);
+    }
+  }
 }
 
-function stop() {
+function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: string[] }) {
+  const all = frame.markets[city];
+  const local = all[good];
+  const item = commodities()[good];
+  const role = {
+    capital: t("River capital","Речная столица"), forest: t("Timber district","Лесной край"),
+    forge: t("Ironworks","Кузницы"), farm: t("Farmland","Пашни"),
+  };
+  byId("identity").innerHTML = `<div><small>${role[city]}</small><h2 id="city-name">${names()[city]}</h2></div>
+    <div class="coverage"><small>${t(item + " needs met","Потребность закрыта")}</small><strong>${fmt(100 * local.satisfaction,1)}%</strong></div>`;
+  const previous = frames[index - 1]?.markets[city][good].price;
+  const change = previous === undefined ? 0 : (local.price / previous - 1) * 100;
+  const movement = previous === undefined ? "—" : (change > 0 ? "+" : "") + fmt(change,1) + "%";
+  const priceLabel = t(item + " price", { food: "Цена еды", wood: "Цена леса", tools: "Цена инструментов" }[good]);
+  byId("quote").innerHTML = `<h3>${priceLabel}</h3>
+    <strong id="price">${priceFormat(local.price)}</strong>
+    <span class="change ${change < 0 ? "fall" : ""}" title="${t("Change since last turn","Изменение с прошлого хода")}">${movement}</span>`;
+  byId("history").innerHTML = graph(trace(frames,city,good,"price"), local, frame, fmt);
+  const quantityMax = Math.max(1,...goods.flatMap(g => [all[g].supply,all[g].demand]));
+  for (const g of goods) {
+    const id = "bars-" + g;
+    mark(id, g === good);
+    const bar = byId(id);
+    const { supply, demand } = all[g];
+    [supply,demand].forEach((value,i) => {
+      bar.querySelectorAll("i")[i]!.style.width = 100 * value / quantityMax + "%";
+      bar.querySelectorAll("b")[i]!.textContent = fmt(value);
+    });
+    bar.setAttribute("aria-label", commodities()[g] + t(", supply ", ", предложение ") + fmt(supply) +
+      t(", demand ",", спрос ") + fmt(demand));
+  }
+
+  const partners = (ids: string[]) => ids.map(id => names()[id as City]).join(", ") || "—";
+  byId("exchange").innerHTML = `<h3>${t(item + " trade","Торговля") + (ru ? " / " + item : "")}</h3>
+    <div><span>${t("Imports","Импорт")}</span><span>${partners(connections.incoming)}</span><b>${fmt(local.imported)}</b></div>
+    <div><span>${t("Exports","Экспорт")}</span><span>${partners(connections.outgoing)}</span><b>${fmt(local.exported)}</b></div>`;
+}
+
+function render() {
+  const frame = frames[index]!;
+  const seek = byId("seek") as HTMLInputElement;
+  byId("turn").textContent = String(frame.turn);
+  seek.value = String(frame.turn);
+  seek.style.setProperty("--through", 100*index/(frames.length-1) + "%");
+  (byId("back") as HTMLButtonElement).disabled = index === 0;
+  (byId("step") as HTMLButtonElement).disabled = index === frames.length - 1;
+  for (const g of goods) mark("good-" + g, good === g);
+  byId("key").innerHTML = `<span class="key-line">${icon("arrow")}</span>${t("To capital","В столицу")}
+    <span class="key-line">${icon("arrow")}</span>${t("From capital","Из столицы")}`;
+  const connections = paintMap(frame,city,good,names(),priceFormat);
+  paintTable(frame);
+  paintCity(frame,connections);
+}
+
+function setPlayback(play: boolean) {
   window.clearInterval(timer);
-  timer = undefined;
+  playing = play;
+  const active = playing && !document.hidden && !dialog.open;
+  if (active) timer = window.setInterval(() => {
+    index = (index + 1) % frames.length;
+    render();
+  },1600/speed);
+  byId("land").classList.toggle("playing", active);
+  byId("land").style.setProperty("--period", 1.4 / speed + "s");
+  const button = byId("run");
+  const label = play ? t("Pause","Пауза") : t("Play","Продолжить");
+  button.title = label;
+  button.setAttribute("aria-label",label);
+  button.innerHTML = icon(play ? "pause" : "play");
+  mark("run",play);
+  speeds.forEach(s => mark("speed-" + s, speed === s));
 }
-function start() {
-  stop();
-  if (!ended()) timer = window.setInterval(nextDay, 3600 / speed);
-}
-function nextDay() {
-  if (ended()) return;
-  game = advance(game);
-  const arriving = game.trips.filter(trip => trip.arrival === game.day);
-  if (arriving.length) {
-    const received = arriving.reduce((sum, trip) => sum + trip.revenue!, 0);
-    const net = received - arriving.reduce((sum, trip) => sum + trip.cost, 0);
-    notice(t(`Продано на ${number(received)}. Прибыль ${number(net)}.`, `Sales ${number(received)}. Profit ${number(net)}.`));
-    if (view === "traffic" && !onRoad().length) view = "log";
-  } else notice("");
-  save();
-  if (ended()) stop();
+function seekTo(position: number) {
+  setPlayback(false);
+  index = Math.min(frames.length - 1, Math.max(0,position));
   render();
-  if (ended()) modal("results");
 }
 
-function modal(kind: string) {
-  notice("");
-  const restart = kind === "reset";
-  const won = game.cash >= goal;
-  let title = restart ? t("Начать заново?", "Start over?") :
-    won ? t("Цель достигнута!", "Goal reached!") : t("Торговый сезон окончен", "Season complete");
-  let copy = restart ? t("Текущая партия и её сохранение будут заменены.", "This will replace the current game and save.") :
-    `<p>${t("Итоговый капитал", "Final capital")} <strong>${number(game.cash)} ${coin}</strong></p>
-    <p>${t("Цель", "Goal")} ${number(goal)} ${coin}</p>
-    <p>${t("Доставлено караванов","Caravans delivered")} ${game.trips.length}</p>
-    <p>${t("Чистая прибыль", "Net profit")} ${profit(game.cash - 1000)} ${coin}</p>`;
-  if (kind === "help") {
-    title = t("Как играть", "How to play");
-    copy = t(`<p>К концу 30-го дня накопите <b>2 000 монет</b>. На старте у вас 1 000 монет и три каравана.</p>
-      <p>Выберите на карте город закупки, затем товар и город продажи. В таблице цен можно сразу выбрать город и товар. Линии показывают последние 11 дней, числа рядом — изменение за день.</p>
-      <p>За отправку сразу спишутся закупка и перевозка. Один караван везёт до 50 единиц. Перевозка за единицу стоит одну монету плюс ещё одну за каждый день пути.</p>
-      <p>Переведите день или запустите часы. Груз продастся автоматически по <b>цене в день прибытия</b>. Чем больше привезёте, тем сильнее может упасть цена. Проверьте результат в журнале.</p>`,
-      `<p>Finish day 30 with <b>2,000 coins</b>. You start with 1,000 coins and three caravans.</p>
-      <p>Pick a town on the map, then cargo and a destination. Or choose a town and goods directly in the prices table. Lines show 11 days of prices. Figures beside them show the daily change.</p>
-      <p>Pay for goods and freight at dispatch. A caravan holds 50 units. Freight per unit is one coin plus one per travel day.</p>
-      <p>Step one day or run the clock. Cargo sells automatically at the <b>price on arrival</b>. Large deliveries can drive it down. Check your ledger for the result.</p>`) +
-      `<a href="./research.html">${t("Открыть архив симуляций","Open research runs")} →</a>`;
-  }
-  dialog.innerHTML = `<button id="close" ${labels(t("Закрыть","Close"))}>${icon("close")}</button>
-    <h2 id="modal-title">${title}</h2><div>${copy}</div>
-    ${kind === "help" ? "" : `<button id="confirm" class="primary">${t("Новая игра","New game")}</button>
-      <button id="cancel">${restart ? t("Отмена","Cancel") : t("К итогам на карте","View map")}</button>`}`;
+function about() {
+  const title = t("About this run","Об этом прогоне");
+  dialog.innerHTML = control("close",t("Close","Закрыть")) + `<h2 id="modal-title">${title}</h2>` +
+    t(`<p>These 300 turns come from the original C# simulation with seed 42. The recording loops automatically. Select a town or a market cell to inspect it. Drag the timeline or click the price chart to pause at a turn.</p>
+       <p>Map labels show the selected commodity’s price. Arrows point towards the buyer. Their width reflects units traded at the outer town. No arrow means no trade on that road.</p>
+       <p>Exports count units bought at origin. Imports count units sold at destination after transport losses. Some goods can remain unsold. Local trade excludes shipments.</p>
+       <p>The main chart shows all 300 prices. Each market cell shows a 30-turn window with the current turn marked. Supply and demand bars share a scale within the selected city and turn. Price changes are relative to the preceding turn.</p>`,
+      `<p>Это 300 ходов исходной симуляции на C# с начальным значением 42. Запись повторяется. Нажмите на город или ячейку рынка, чтобы изучить показатели. Ползунок и график цены останавливают запись на выбранном ходу.</p>
+       <p>На карте указаны цены выбранного товара. Стрелка указывает на покупателя, её толщина зависит от объёма торговли в городе за пределами столицы. Если стрелки нет, на этом пути не было торговли.</p>
+       <p>Экспорт учитывает объём закупки в городе отправления, импорт — продажи после потерь в пути. Часть товара может остаться непроданной. Местный оборот не включает поставки из других городов.</p>
+       <p>На графике цен видны все 300 ходов. В таблице показаны отрезки по 30 ходов с отметкой текущего. У полос спроса и предложения общая шкала для выбранного города и хода. Изменение цены рассчитано к предыдущему ходу.</p>`) +
+    `<a href="./run.csv" download>${t("Download the recording","Скачать данные")} (CSV)</a>`;
   dialog.showModal();
+  setPlayback(playing);
 }
 
-function send() {
-  const next = dispatch(game, from, to, good, qty);
-  if (next === game) return;
-  game = next;
-  const trip = game.trips.at(-1)!;
-  const town = cityNames()[to];
-  notice(t(`${town} ждёт груз на ${trip.arrival}-й день. Списано ${number(trip.cost)}.`,
-    `Due at ${town} on day ${trip.arrival}. Paid ${number(trip.cost)}.`));
-  view = "traffic";
-  save();
-}
-
-document.addEventListener("focusin", e => {
-  if ((e.target as Element).id === "quantity" && running()) {
-    stop();
-    paintHud();
-  }
+byId("history").addEventListener("click", event => {
+  const rect = byId("history").querySelector(".plot")!.getBoundingClientRect();
+  seekTo(Math.round((event.clientX - rect.left) / rect.width * (frames.length - 1)));
 });
-
 document.addEventListener("input", e => {
-  const target = e.target as HTMLInputElement;
-  if (target.id !== "quantity") return;
-  qty = target.valueAsNumber || 0;
-  stop();
-  paintHud();
-  paintBill();
+  const input = e.target as HTMLInputElement;
+  if (input.id === "seek") seekTo(input.valueAsNumber - 1);
 });
-
+document.addEventListener("pointerdown", e => {
+  if ((e.target as Element).id === "seek") setPlayback(false);
+});
 document.addEventListener("click", e => {
   const button = (e.target as Element).closest("button");
   if (!button || button.disabled) return;
-  const {city, good: selected, to: destination, tab} = button.dataset;
-  if (tab) {
-    view = tab;
-    byId("table").scrollTop = 0;
-  } else if (city || selected || destination) {
-    stop();
-    if (city) {
-      const previous = from;
-      from = city as City;
-      if (from === to) to = previous;
-      good = specialty[from];
-    }
-    if (selected) good = selected as Good;
-    if (destination) to = destination as City;
-    notice("");
-  } else switch (button.id) {
-    case "zoom-in": return zoomMap(0.5);
-    case "zoom-out": return zoomMap(-0.5);
+  const data = button.dataset;
+  switch (button.id) {
+    case "info": return about();
+    case "close": return dialog.close();
+    case "zoom-in": return zoomMap(.5);
+    case "zoom-out": return zoomMap(-.5);
     case "center": return zoomMap(0);
-    case "run": running() ? stop() : start(); break;
-    case "speed":
-      speed = speed === 4 ? 1 : speed * 2;
-      if (running()) start();
-      break;
-    case "step": stop(); return nextDay();
-    case "less": case "more": case "max":
-      stop();
-      qty = button.id === "max" ? quote(game, from, to, good, qty).max :
-        Math.max(1, Math.min(50, Math.trunc(qty) + (button.id === "more" ? 1 : -1)));
-      break;
-    case "send": stop(); send(); break;
-    case "lang":
-      en = !en;
-      try { localStorage.setItem(saveKey + ".english", en ? "yes" : "no"); } catch { /* session only */ }
-      notice("");
-      controls();
-      break;
-    case "results": case "help": case "reset":
-      stop();
-      render();
-      return modal(button.id);
-    case "close": case "cancel": return dialog.close();
-    case "confirm":
-      dialog.close();
-      game = newGame();
-      from = "farm"; to = "capital"; good = "grain"; qty = 20;
-      speed = 1;
-      view = "markets";
-      zoomMap(0);
-      saveStatus = "ok";
-      save();
+    case "run": return setPlayback(!playing);
+    case "back": return seekTo(index - 1);
+    case "step": return seekTo(index + 1);
+    case "rewind": return seekTo(0);
+    case "lang-ru": case "lang-en":
+      ru = button.id === "lang-ru";
+      try { localStorage.setItem(preference,ru ? "ru":"en"); } catch { /* session only */ }
+      mount();
+      byId(button.id).focus({preventScroll:true});
+      setPlayback(playing);
       break;
   }
-  render(button.id === "send");
-  if (tab || button.id === "send") byId("table").scrollTop = 0;
+  if (data.speed) {
+    speed = Number(data.speed);
+    return setPlayback(playing);
+  }
+  if (data.city) city = data.city as City;
+  if (data.good) good = data.good as Good;
+  if (data.metric) metric = data.metric as Metric;
+  render();
 });
-
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden && running()) { stop(); render(); }
+document.addEventListener("keydown", event => {
+  if (dialog.open || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+      (event.target as Element).closest("input,button,a")) return;
+  if (event.code === "Space") {
+    event.preventDefault();
+    setPlayback(!playing);
+  } else if (event.key === "ArrowLeft") seekTo(index - 1);
+  else if (event.key === "ArrowRight") seekTo(index + 1);
 });
-controls();
+dialog.addEventListener("close", () => setPlayback(playing));
+document.addEventListener("visibilitychange", () => setPlayback(playing));
+mount();
 render();
+setPlayback(true);
