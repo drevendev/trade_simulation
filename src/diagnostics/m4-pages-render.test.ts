@@ -49,7 +49,7 @@ beforeAll(async () => {
         res.end(JSON.stringify(malformed));
         return;
       }
-      const relative = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\//, "");
+      const relative = url.pathname === "/" ? "research.html" : url.pathname.replace(/^\//, "");
       const filePath = path.join(docsDir, relative);
       if (!filePath.startsWith(docsDir) || !existsSync(filePath)) {
         res.writeHead(404); res.end(); return;
@@ -65,7 +65,7 @@ beforeAll(async () => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 3000;
-      baseUrl = `http://127.0.0.1:${port}/`;
+      baseUrl = `http://127.0.0.1:${port}/research.html`;
       resolve();
     });
     server.on("error", reject);
@@ -1154,7 +1154,7 @@ describe("REQ-VISUALIZATION-009: M4 Pages render", () => {
   }, 60_000);
 
   it("keeps plain-English causal and one-way-observation copy in the published page", () => {
-    const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+    const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
     for (const phrase of ["Phase&nbsp;2", "Phase&nbsp;3", "Phase&nbsp;5", "Phase&nbsp;8", "Phase&nbsp;9", "Phase&nbsp;12", "Phase&nbsp;15", "one-way observation", "does not control the simulation"]) {
       expect(html).toContain(phrase);
     }

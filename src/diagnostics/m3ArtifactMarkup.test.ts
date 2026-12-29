@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 import type { M3Preview } from "./m3Preview";
 
-const html = readFileSync(new URL("../../docs/index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../../docs/research.html", import.meta.url), "utf8");
 
 function artifact(): M3Preview {
   return JSON.parse(readFileSync(new URL("../../docs/m3-preview.json", import.meta.url), "utf8"));

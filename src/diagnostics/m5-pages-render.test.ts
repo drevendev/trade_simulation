@@ -9,7 +9,7 @@ import type { M5TradeTickPreview } from "./m5TradePreview";
 const htmlSource = readFileSync(fileURLToPath(new URL("../../docs/m5.html", import.meta.url)), "utf8");
 const stylesheet = readFileSync(new URL("../../docs/recorded-runs.css", import.meta.url), "utf8");
 const illustration = readFileSync(new URL("../../docs/river-port.svg", import.meta.url), "utf8");
-const dashboardSource = readFileSync(fileURLToPath(new URL("../../docs/index.html", import.meta.url)), "utf8");
+const dashboardSource = readFileSync(fileURLToPath(new URL("../../docs/research.html", import.meta.url)), "utf8");
 const publishedM5Source = readFileSync(fileURLToPath(new URL("../../docs/m5-preview.json", import.meta.url)), "utf8");
 const publishedM5Arrival = readFileSync(fileURLToPath(new URL("../../docs/m5-arrival.json", import.meta.url)), "utf8");
 
@@ -44,7 +44,7 @@ let url: string;
 beforeAll(async () => {
   server = createServer((request, reply) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    if (path === "/" || path === "/index.html") {
+    if (path === "/research.html") {
       reply.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       reply.end(dashboardSource);
     } else if (path === "/recorded-runs.css") {
@@ -224,7 +224,7 @@ describe("M5 Pages source-backed shell", () => {
     response = null;
     const page = await browser.newPage({ viewport: { width: 360, height: 900 } });
     try {
-      await page.goto(new URL("/", url).href);
+      await page.goto(new URL("/research.html", url).href);
       const link = page.getByRole("link", { name: /M5.*Trade.*FX preview/ });
       expect(await link.count()).toBe(1);
       await link.click();
@@ -234,7 +234,7 @@ describe("M5 Pages source-backed shell", () => {
       expect(await page.locator("#status").innerText()).toContain("HTTP 404");
       await page.getByRole("navigation", { name: "Milestone navigation" })
         .getByRole("link").click();
-      expect(new URL(page.url()).pathname).toBe("/index.html");
+      expect(new URL(page.url()).pathname).toBe("/research.html");
     } finally {
       await page.close();
     }

@@ -27,7 +27,7 @@ interface PreviewFixture {
 
 async function pageFor(artifact: unknown, beforeEval?: (page: JSDOM) => void): Promise<JSDOM> {
   const page = new JSDOM('<div id="m4-preview-body">Loading M4...</div>', {
-    url: "https://pages.example.test/index.html",
+    url: "https://pages.example.test/research.html",
     runScripts: "outside-only",
   });
   Object.defineProperty(page.window, "fetch", {

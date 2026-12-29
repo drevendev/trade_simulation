@@ -12,6 +12,7 @@
     "pretest": "playwright install chromium",
     "test": "vitest run",
     "build": "vite build",
+    "build:game": "node src/game/build.mjs",
     "m5:preview": "node src/diagnostics/generateM5Preview.mjs",
     "m5:preview:check": "node src/diagnostics/generateM5Preview.mjs --check"
   },
