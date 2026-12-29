@@ -347,8 +347,8 @@ describe("README conformance (REQ-VISUALIZATION-007)", () => {
     expect(readme).toMatch(/implementation_status\.csv[^.]*authoritative/i);
   });
 
-  it("links to the game and identifies the M4 saved run as the research viewer's starting point", () => {
-    expect(readme).toContain(`[Play the four-city trading prototype](${PAGES_URL})`);
+  it("links to the atlas and identifies the M4 saved run as the research viewer's starting point", () => {
+    expect(readme).toContain(`[Watch the four-city simulation](${PAGES_URL})`);
     expect(readme).toContain(`[Explore the M4 saved run](${PAGES_URL}research.html)`);
     // Blocks, not lines: the README is hard-wrapped, so the link and the claim it carries are
     // routinely on different lines of the same paragraph.

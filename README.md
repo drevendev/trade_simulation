@@ -1,16 +1,16 @@
 # TradeCraftSimulation
 
-**[Play the four-city trading prototype](https://drevendev.github.io/trade_simulation/)**
-Start with 1,000 coins and aim for 2,000 by day 30. Compare prices and send up to
-three caravans at once. Each sale settles automatically on arrival. The live game
-runs separately from the recorded M4 research simulation below.
+**[Watch the four-city simulation](https://drevendev.github.io/trade_simulation/)**
+Tradecraft automatically replays 300 turns of the original C# economy.
+Follow food, timber or tools across the valley, then select a city to see how
+prices, supply and demand change. The M4 and M5 research runs remain available below.
 
-![Tradecraft with the valley map, price history and a grain shipment ready to send.](docs/play/preview.jpg)
+![Tradecraft showing food flows, four city markets and the price history in Highcourt.](docs/play/preview.jpg)
 
-Open [docs/index.html](docs/index.html) locally to play offline. The game opens in
-Russian. Use **EN** to switch languages. Send the prepared grain shipment, advance
-one day and compare the estimated return with the sale in the ledger.
-The [game notes](src/game/README.md) cover the model, saves and build.
+Open [docs/index.html](docs/index.html) to watch offline. English is the default.
+Choose **RU** for Russian. Pause, step or select a point on the price chart to
+inspect a turn. Compare **Prices**, **Stocks** and **Local trade** in the table.
+The [atlas notes](src/game/README.md) describe the source data and build.
 
 ## Research runs
 
