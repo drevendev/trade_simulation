@@ -109,8 +109,8 @@ describe("M5 GitHub Pages repository base path (#677)", () => {
         await page.getByRole("navigation", { name: "Milestone navigation" })
           .getByRole("link").click();
         expect(new URL(page.url()).pathname).toBe(basePath + "research.html");
-        const game = page.getByRole("link", { name: /Play Trade Simulation/ });
-        expect(await game.evaluate(link => (link as HTMLAnchorElement).pathname)).toBe(basePath + "index.html");
+        const atlas = page.getByRole("link", { name: /Watch Trade Simulation/ });
+        expect(await atlas.evaluate(link => (link as HTMLAnchorElement).pathname)).toBe(basePath + "index.html");
         const link = page.getByRole("link", { name: /M5.*Trade.*FX preview/ });
         expect(await link.count()).toBe(1);
         await link.click();
