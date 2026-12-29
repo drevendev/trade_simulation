@@ -1,7 +1,7 @@
 /**
  * REQ-VISUALIZATION-006: render smoke for the consolidated M3 LocalMarket Pages experience.
  *
- * These tests execute the real `docs/index.html` — in jsdom for DOM behaviour and in a real
+ * These tests execute the real `docs/research.html` — in jsdom for DOM behaviour and in a real
  * Chromium tab for layout — rather than inspecting the JSON artifact and trusting that the
  * page would have drawn it. A broken render callback has to fail here.
  *
@@ -50,7 +50,7 @@ let browser: Browser;
 beforeAll(async () => {
   await new Promise<void>((resolve, reject) => {
     server = createServer((req, res) => {
-      const requestPath = req.url === "/" ? "/index.html" : (req.url ?? "/index.html");
+      const requestPath = req.url === "/" ? "/research.html" : (req.url ?? "/research.html");
 
       const synthetic = SYNTHETIC[requestPath];
       if (synthetic !== undefined) {
@@ -83,7 +83,7 @@ beforeAll(async () => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 3000;
-      baseUrl = `http://127.0.0.1:${port}/`;
+      baseUrl = `http://127.0.0.1:${port}/research.html`;
       resolve();
     });
     server.on("error", reject);
@@ -100,7 +100,7 @@ afterAll(async () => {
   });
 });
 
-const pageHtml = (): string => readFileSync(path.join(docsDir, "index.html"), "utf8");
+const pageHtml = (): string => readFileSync(path.join(docsDir, "research.html"), "utf8");
 
 const artifact = (): M3Preview =>
   JSON.parse(readFileSync(path.join(docsDir, "m3-preview.json"), "utf8")) as M3Preview;
@@ -110,7 +110,7 @@ function fetchInstead(name: string): (html: string) => string {
   return (html) => {
     const marker = 'fetch("m3-preview.json")';
     if (!html.includes(marker)) {
-      throw new Error("M3 fetch marker not found; index.html render script changed shape");
+      throw new Error("M3 fetch marker not found; research.html render script changed shape");
     }
     return html.replace(marker, `fetch("${name}")`);
   };
@@ -443,7 +443,7 @@ describe("REQ-VISUALIZATION-006: M3 Pages render smoke", () => {
     const bypass = (html: string): string => {
       const marker = "  function render(preview) {";
       if (!html.includes(marker)) {
-        throw new Error("M3 render marker not found; index.html render script changed shape");
+        throw new Error("M3 render marker not found; research.html render script changed shape");
       }
       return html.replace(marker, `${marker}\n    if (true) return;`);
     };
