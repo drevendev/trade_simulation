@@ -1,16 +1,30 @@
 # TradeCraftSimulation
 
+**[Play the four-city trading prototype](https://drevendev.github.io/trade_simulation/)**
+Start with 1,000 coins and aim for 2,000 by day 30. Compare prices and send up to
+three caravans at once. Each sale settles automatically on arrival. The live game
+runs separately from the recorded M4 research simulation below.
+
+![Tradecraft with the valley map, price history and a grain shipment ready to send.](docs/play/preview.jpg)
+
+Open [docs/index.html](docs/index.html) locally to play offline. The game opens in
+Russian. Use **EN** to switch languages. Send the prepared grain shipment, advance
+one day and compare the estimated return with the sale in the ledger.
+The [game notes](src/game/README.md) cover the model, saves and build.
+
+## Research runs
+
 **Trace a wage payment, a market trade or a shipment through a deterministic economy.**
 The TypeScript engine lets you replay the same scenario and check how much money and stock
 changed hands at each step.
 
-**Interactive viewer:** [Explore the M4 saved run](https://drevendev.github.io/trade_simulation/) ·
+**Interactive viewer:** [Explore the M4 saved run](https://drevendev.github.io/trade_simulation/research.html) ·
 [M5 Trade & FX technical preview (read-only; static sample)](https://drevendev.github.io/trade_simulation/m5.html)
 
 [Run locally](#run-your-first-simulation) · [Implementation evidence](#implementation-evidence) ·
 [Contribute](CONTRIBUTING.md) · [CI results](https://github.com/drevendev/trade_simulation/actions/workflows/ci.yml) · [MIT license](LICENSE)
 
-[![M4 at tick 0. Output is 148.50 units, wages are 396.00 ALP and households cover 28.4% of essential needs.](docs/saved-run.png)](https://drevendev.github.io/trade_simulation/)
+[![M4 at tick 0. Output is 148.50 units, wages are 396.00 ALP and households cover 28.4% of essential needs.](docs/saved-run.png)](https://drevendev.github.io/trade_simulation/research.html)
 
 ## Read your first run
 
@@ -20,7 +34,7 @@ from **148.50 to 0.01 units per tick**. Which other measures changed? Open
 
 The viewer reads [13 observations](docs/m4-preview.json) from a 60-tick run.
 It skips the ticks between samples. These observations alone cannot explain the drop.
-GitHub Pages replays saved results. The command below executes the engine.
+The research viewer replays saved results. The command below executes the engine.
 
 ## Run your first simulation
 
