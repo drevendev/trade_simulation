@@ -1,61 +1,66 @@
-# Tradecraft on GitHub Pages
+# Tradecraft economic atlas
 
-Open `docs/index.html` directly or serve the contents of `docs/` at the Pages
-project path. No back end or build step is needed to play. The game defaults
-to Russian and includes an English switch. Existing chapter links and the
-`m4` query still open `research.html`.
+Open `docs/index.html` directly or serve `docs/` at the Pages project path.
+Playback starts automatically in English and loops from turn 300 back to 1.
+The language switch remembers English or Russian when local storage is available.
+The viewer leaves saves from the retired game untouched.
 
-## Game rules
+## Reading the atlas
 
-The goal is 2,000 coins in cash at the end of day 30. A caravan carries 1–50
-units. Up to three caravans travel at once. All roads pass through Highcourt.
-Freight per unit costs one coin plus one per travel day.
+Select a commodity to change the map prices, trade flows and city details.
+Select a city on the map or in the table. Selecting a market cell sets both
+city and commodity. Compare unit prices, closing stock or locally traded
+quantity. The treasury is the city's balance, counted once across its goods.
 
-Choose a town on the map or any cell in the comparison table. The highlighted
-town supplies the cargo. A flag marks the destination. The quoted return uses
-today's prices. Sending an order takes stock and cash immediately. The next
-day step pools arrivals by market before repricing and pays all arriving
-orders for that good at the same price. For example, the opening 20 grain
-cost 160 plus 40 freight. The quote predicts 60 profit. Day two pays 280
-for a realized profit of 80.
+The main chart shows all 300 recorded prices for the selected market. The
+percentage change uses the unrounded prices of consecutive turns. Small lines
+show the latest 30 turns on individual scales. On turns 1–30 they show the
+first 30 observations. The highlighted point is the current observation.
+Bars compare local supply and demand on a shared scale for the current city
+and turn. Needs met is the recorded satisfaction for the selected commodity.
 
-This scenario borrows the four-town geography and specialties of the first
-viewer (5032a6e). It uses the TypeScript engine's `repriceGoodInPhase6` with
-scenario-specific inventory targets and price limits. Demand and production
-follow deterministic cycles. Production also responds to the previous price.
-The initial chart includes ten warm-up days. Each sparkline shows the last
-eleven prices, with the most recent daily change beside it.
+Click a point on the chart, drag the timeline or step to pause and inspect.
+Play resumes from that turn. With focus outside a control, Space toggles
+playback and the arrow keys step. Hidden tabs and the information dialog
+suspend playback. The arrow animation respects reduced motion.
 
-Only the merchant has a cash account in this game. The prototype does not
-simulate household budgets, tax or FX and does not claim milestone coverage.
-The research dashboard, canonical evidence and legacy CSV stay separate.
+## Data
 
-## Files and verification
+The source is [run.csv](../../docs/run.csv), the original C# run first
+published in 5032a6e8. The atlas is a browser replay. The M4 and M5 research
+views are separate and remain accessible through [Research](../../docs/research.html).
 
-- `economy.ts` defines the scenario and authoritative transitions.
-- `save.ts` stores the day and accepted orders in a versioned log. Reload
-  replays it locally with the clock paused. Bump the version if replay rules
-  change. A damaged save is replaced only after confirming a new game.
-- `main.ts`, `map.ts` and `art.ts` render the UI. Styles and static files
-  live in `docs/play/`. The clock pauses when the page is hidden.
-- After `npm ci`, use `npm run build:game` to update the checked-in browser
-  script. Use `npm run build:game -- --check` to detect stale output.
-  `npm run build` still produces the canonical library.
-- `npm test -- src/game` exercises price changes, blocked orders, settlement,
-  achievable goals, replay and the static site at a repository subpath.
+| Recording identifier | English | Russian |
+| --- | --- | --- |
+| Capitalist | Highcourt | Вышеград |
+| Forresty | Pinewood | Сосновск |
+| Craftovo | Ironfell | Горн |
+| Farmland | Goldfield | Златополь |
+| Food | Food | Еда |
+| Wood | Timber | Лес |
+| Tools | Tools | Инструменты |
 
-## Credits and design
+The three roads connect to Highcourt. A province trades in at most one
+direction per good and turn. Its net imports determine the direction. Stroke
+width grows with the square root of the absolute volume at the provincial
+end. The capital can import and export the same commodity simultaneously.
+Imports count units sold after transit loss and exports count units bought
+before transport. Some goods can go unsold. For example, on turns 162 and
+173 food exports exceed what the other towns sell even after allowing for
+the five percent loss.
 
-GameDevelopmentPlatform 0.13.0 (484c9936) provides the tutorial state machine
-from `recipes/game-elements/files/src/game-elements/tutorial.ts`. The original
-MIT notice is in [platform/LICENSE](platform/LICENSE).
-Silicon Design (960ee974) provided the game UI and design direction guides,
-plus the gold coin from `examples/assets/atelier/coin.webp` under its
-[MIT license](../../docs/play/Silicon-LICENSE.txt).
-Its Exchange and Mosslight examples informed the placement of price, available
-stock and the purchase action together beside a persistent scene. The map
-takes priority over the ledger to keep the route and selected towns in view.
+## Build and verification
 
-Literata comes from the game asset library under the [SIL Open Font
-License](../../docs/play/OFL.txt). The valley, town panoramas and cargo
-illustrations are original generated assets. See the [art notes](ART.md).
+Run `npm ci` and `npm run build:game` to embed the CSV and browser code in
+`docs/play/trade.js`. No backend, data fetch or development server is needed.
+Use `npm run build:game -- --check` to verify the generated script,
+`npm run typecheck` for types and `npm test -- src/game` for recording and
+browser tests. The canonical library still builds with `npm run build`.
+
+The GameDevelopmentPlatform route inspection helper at revision 484c9936
+provides incoming and outgoing partners for the selected town. It is copied
+from `recipes/route-inspection/files/src/relationships.ts` with its
+[MIT notice](platform/LICENSE). Silicon Design's direction and game UI guides
+informed the focus on a single market and linked views. Literata is distributed
+under the [SIL Open Font License](../../docs/play/OFL.txt).
+See [art notes](ART.md) for the map.

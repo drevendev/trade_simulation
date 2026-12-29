@@ -32,85 +32,119 @@ async function openPage(width: number, run: (page: Page) => Promise<void>) {
   }
 }
 
-it.each([1280, 390])("plays, saves and resets a trade at %ipx", async width => {
-  await openPage(width, async page => {
-    const click = (id: string) => page.locator("#" + id).click();
-    const gold = async () => Number((await page.locator("#gold").innerText()).replace(/[\s,]/g, ""));
-    const fits = async () => expect(await page.evaluate(async () => {
-      await document.fonts.ready;
-      const table = document.querySelector("#table")!;
-      return document.documentElement.scrollWidth <= window.innerWidth && table.scrollWidth <= table.clientWidth;
-    })).toBe(true);
-
+it("autoplays, pauses on manual controls and wraps the recording at 4×", async () => {
+  await openPage(1280, async page => {
+    // Advance the clock deterministically, independent of how long Chromium takes to load assets.
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     await page.goto(root);
-    expect(await page.locator("html").getAttribute("lang")).toBe("ru");
-    expect(await page.locator(".valley").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-    expect(await gold()).toBe(1000);
-    await fits();
-    await click("send");
-    expect(await gold()).toBe(800);
-    await page.reload();
-    expect(await gold()).toBe(800);
-    expect(await page.locator(".caravan").count()).toBe(1);
-    await click("step");
-    expect(await gold()).toBe(1080);
-    expect(await page.locator(".caravan").count()).toBe(0);
-    await click("tab-log");
-    const receipt = await page.locator(".receipts tbody td").allTextContents();
-    expect(receipt.slice(-3)).toEqual(["200", "280", "+80"]);
-    await fits();
+    const run = page.locator("#run");
+    const seek = page.locator('input#seek[type="range"]');
+    const check = async (turn: number, playing: boolean) => {
+      expect(await page.locator("#turn").innerText()).toBe(String(turn));
+      expect(await seek.inputValue()).toBe(String(turn));
+      expect(await run.getAttribute("aria-pressed")).toBe(String(playing));
+    };
 
-    await click("reset");
-    expect(await page.locator("dialog").isVisible()).toBe(true);
-    await page.keyboard.press("Escape");
-    expect(await gold()).toBe(1080);
-    await click("reset");
-    await click("cancel");
-    expect(await gold()).toBe(1080);
-    await click("reset");
-    await click("confirm");
-    expect(await gold()).toBe(1000);
-    await click("city-forest");
-    await click("to-forge");
-    await click("good-wood");
-    expect(await page.locator("#city-forest").getAttribute("aria-pressed")).toBe("true");
-    const russian = await page.locator("#send").innerText();
-    await click("lang");
-    expect(await page.locator("html").getAttribute("lang")).toBe("en");
-    expect(await page.locator("#send").innerText()).not.toBe(russian);
-    await fits();
-    await click("send");
-    expect(await gold()).toBe(660); // 20 wood at 13 plus 4 freight per unit
-    await page.locator('#tabs a[href="./research.html"]').click();
-    await page.waitForURL(root + "research.html");
-    await page.locator("#showcase-title").waitFor();
+    await check(1, true);
+    expect(await seek.getAttribute("min")).toBe("1");
+    expect(await seek.getAttribute("max")).toBe("300");
+    await page.clock.runFor(1600);
+    await check(2, true);
+    await run.click();
+    await page.clock.runFor(3200);
+    await check(2, false);
+    await run.click();
+    await page.locator("#step").press("Enter");
+    await check(3, false);
+    await run.click();
+    await page.locator("#back").click();
+    await check(2, false);
+    await run.click();
+    await page.locator("#rewind").click();
+    await check(1, false);
+    await run.click();
+    await page.locator("#speed-4").click();
+    expect(await page.locator("#speed-4").getAttribute("aria-pressed")).toBe("true");
+    await seek.press("End");
+    await check(300, false);
+    await run.click();
+    await page.clock.runFor(400);
+    await check(1, true);
   });
 }, 30_000);
 
-it("keeps a rejected order unfunded, steps by keyboard and stops at the deadline", async () => {
-  await openPage(320, async page => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
+it.each([1280, 390])("links the map, price history and market table at %ipx", async width => {
+  await openPage(width, async page => {
+    const click = (id: string) => page.locator("#" + id).click();
+    const fits = async () => expect(await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.documentElement.scrollWidth <= window.innerWidth;
+    })).toBe(true);
+    const price = page.locator("#price");
+    const name = page.locator("#city-name");
+    const html = page.locator("html");
     await page.goto(root);
-    await page.locator("#quantity").fill("51");
-    expect(await page.locator("#send").isDisabled()).toBe(true);
-    await page.locator("#max").press("Enter");
-    expect(await page.locator("#quantity").inputValue()).toBe("50");
-    await page.locator("#send").press("Space");
-    expect(await page.locator("#gold").textContent()).toBe("500");
-    expect(await page.locator("#send").isDisabled()).toBe(true);
-    await page.locator("#step").press("Enter");
-    expect(await page.locator(".receipts tbody tr").count()).toBe(1);
-    expect(await page.locator("#table").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.locator("#zoom-in").click();
+    await page.locator("#seek").press("End");
+    await click("rewind");
+    expect(await html.getAttribute("lang")).toBe("en");
+    expect(await page.locator("#send, #gold, #quantity, #reset, #results").count()).toBe(0);
+    expect(await page.locator("svg#history, #history svg").first().isVisible()).toBe(true);
+    await click("city-capital");
+    await click("good-food");
+    expect(await name.innerText()).toContain("Highcourt");
+    expect(await price.innerText()).toContain("1.97");
+    expect(await page.locator("#flow-forest").getAttribute("class")).toContain("reverse");
+    expect(await page.locator("#flow-farm").isVisible()).toBe(true);
+    expect(await page.locator("#exchange").innerText()).toContain("47.5");
+    await click("metric-stock");
+    expect(await page.locator("#cell-capital-food").innerText()).toBe("0.0");
+    await click("metric-traded");
+    expect(await page.locator("#cell-capital-food").innerText()).toBe("9.5");
+    await click("metric-price");
+    await page.locator("#history .plot").click();
+    expect(Number(await page.locator("#turn").innerText())).toBeGreaterThan(145);
+    expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("false");
+    await click("rewind");
+    await click("step");
+    expect(await price.innerText()).toContain("2.01");
+    await click("back");
+    await fits();
+
+    await click("city-forest");
+    await click("good-tools");
+    expect(await page.locator("#city-forest").getAttribute("aria-pressed")).toBe("true");
+    expect(await name.innerText()).toContain("Pinewood");
+    expect(await price.innerText()).toContain("11.00");
+    await click("city-capital");
+    await click("cell-forest-wood");
+    expect(await name.innerText()).toContain("Pinewood");
+    expect(await price.innerText()).toContain("0.90");
+    expect(await page.locator("#flow-farm").isVisible()).toBe(false);
+    await page.locator("#seek").press("End");
+    expect(await price.innerText()).toContain("0.17");
+
+    await click("zoom-in");
     expect(await page.locator("#zoom-out").isEnabled()).toBe(true);
-    await page.locator("#center").click();
+    await click("center");
     expect(await page.locator("#zoom-out").isDisabled()).toBe(true);
-    for (let day = 2; day < 30; day++) await page.locator("#step").press("Enter");
-    expect(await page.locator("dialog").isVisible()).toBe(true);
+    await click("lang-ru");
+    expect(await html.getAttribute("lang")).toBe("ru");
+    expect(await name.innerText()).toMatch(/[А-Яа-я]/);
+    await fits();
+    await page.reload();
+    expect(await html.getAttribute("lang")).toBe("ru");
+    expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("true");
+    await click("run");
+    await click("lang-en");
+    expect(await html.getAttribute("lang")).toBe("en");
+    await click("info");
+    expect(await page.locator("dialog").innerText()).toContain("300 turns");
     await page.keyboard.press("Escape");
-    expect(await page.locator("#step").isDisabled()).toBe(true);
-    expect(await page.locator("#run").isDisabled()).toBe(true);
-    expect(await page.locator("#results").isVisible()).toBe(true);
+    expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("false");
+    await page.locator('a[href="./research.html"]:visible').first().click();
+    await page.waitForURL(root + "research.html");
+    await page.locator("#showcase-title").waitFor();
   });
 }, 30_000);
 
