@@ -81,9 +81,9 @@ describe("M0 Milestone Preview diagnostic artifact (REQ-VISUALIZATION-003)", () 
   });
 });
 
-describe("docs/index.html M0 preview panel wiring", () => {
+describe("docs/research.html M0 preview panel wiring", () => {
   it("fetches the static one-way diagnostic artifact and never fetches simulation RNG/state", () => {
-    const html = readFileSync(`${repoRoot}docs/index.html`, "utf8");
+    const html = readFileSync(`${repoRoot}docs/research.html`, "utf8");
 
     expect(html).toContain("m0-preview.json");
     // The preview must stay a read-only consumer: it must not import or reference a

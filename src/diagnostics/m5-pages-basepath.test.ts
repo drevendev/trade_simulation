@@ -9,7 +9,7 @@ const basePath = "/trade_simulation/";
 const files = new Map([
   ["recorded-runs.css", readFileSync(new URL("../../docs/recorded-runs.css", import.meta.url), "utf8")],
   ["river-port.svg", readFileSync(new URL("../../docs/river-port.svg", import.meta.url), "utf8")],
-  ["index.html", readFileSync(fileURLToPath(new URL("../../docs/index.html", import.meta.url)), "utf8")],
+  ["research.html", readFileSync(fileURLToPath(new URL("../../docs/research.html", import.meta.url)), "utf8")],
   ["m5.html", readFileSync(fileURLToPath(new URL("../../docs/m5.html", import.meta.url)), "utf8")],
   ["m5-preview.json", readFileSync(fileURLToPath(new URL("../../docs/m5-preview.json", import.meta.url)), "utf8")],
   ["m5-arrival.json", readFileSync(fileURLToPath(new URL("../../docs/m5-arrival.json", import.meta.url)), "utf8")],
@@ -108,7 +108,9 @@ describe("M5 GitHub Pages repository base path (#677)", () => {
         // Deep-link and navigation must both stay inside the Pages project path.
         await page.getByRole("navigation", { name: "Milestone navigation" })
           .getByRole("link").click();
-        expect(new URL(page.url()).pathname).toBe(basePath + "index.html");
+        expect(new URL(page.url()).pathname).toBe(basePath + "research.html");
+        const game = page.getByRole("link", { name: /Play Trade Simulation/ });
+        expect(await game.evaluate(link => (link as HTMLAnchorElement).pathname)).toBe(basePath + "index.html");
         const link = page.getByRole("link", { name: /M5.*Trade.*FX preview/ });
         expect(await link.count()).toBe(1);
         await link.click();

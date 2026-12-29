@@ -16,7 +16,7 @@ async function pageFor(fetchStub: () => Promise<ResponseStub>): Promise<JSDOM> {
   const page = new JSDOM(
     '<p id="m4-run-summary" role="status">Reading the selected deterministic artifact…</p>' +
     '<div id="m4-preview-body">Loading M4...</div>', {
-    url: "https://pages.example.test/index.html",
+    url: "https://pages.example.test/research.html",
     runScripts: "outside-only",
   });
   Object.defineProperty(page.window, "fetch", { value: fetchStub });
