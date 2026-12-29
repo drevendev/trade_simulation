@@ -41,23 +41,35 @@ def summarize(report: dict, lockfile: dict) -> str:
     packages = lockfile.get("packages") if isinstance(lockfile, dict) else None
     if not isinstance(findings, dict) or not isinstance(packages, dict):
         raise ValueError("npm audit or package-lock.json is missing the required object fields")
-    metadata = report.get("metadata") or {}
-    totals = metadata.get("vulnerabilities") or {} if isinstance(metadata, dict) else {}
+    metadata = report.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("npm audit metadata is malformed")
+    totals = metadata.get("vulnerabilities", {})
     if not isinstance(totals, dict):
-        totals = {}
-    counts = ", ".join(f"{key}={totals.get(key, '?')}" for key in ("critical", "high", "moderate", "low"))
-    lines = [f"npm audit: {len(findings)} affected package(s); {counts}.",
-             "Scope describes lockfile dependency classification, NOT exploit reachability.",
+        raise ValueError("npm audit vulnerability counts are malformed")
+    severity_order = ("info", "low", "moderate", "high", "critical")
+    actual = dict.fromkeys(severity_order, 0)
+    lines = ["Scope describes lockfile dependency classification, NOT exploit reachability.",
              "This is diagnostic evidence: findings remain open until separately remediated."]
     for package, detail in sorted(findings.items()):
         if not isinstance(detail, dict):
             raise ValueError(f"npm audit entry for {_safe(package)} is malformed")
+        severity = detail.get("severity")
+        if not isinstance(severity, str) or severity not in actual:
+            raise ValueError(f"npm audit entry for {_safe(package)} has invalid severity")
+        actual[severity] += 1
         via = detail.get("via") or []
         if not isinstance(via, list):
             raise ValueError(f"npm audit entry for {_safe(package)} has malformed via")
         references = []
         for item in via:
             if isinstance(item, dict):
+                if "severity" in item:
+                    advisory_severity = item["severity"]
+                    if not isinstance(advisory_severity, str) or advisory_severity not in actual:
+                        raise ValueError(f"npm audit advisory for {_safe(package)} has invalid severity")
+                    if severity_order.index(advisory_severity) > severity_order.index(severity):
+                        raise ValueError(f"npm audit advisory severity exceeds package severity for {_safe(package)}")
                 references.append(_safe(item.get("url") or item.get("source") or "advisory"))
             elif isinstance(item, str):
                 references.append("via:" + _safe(item))
@@ -72,6 +84,11 @@ def summarize(report: dict, lockfile: dict) -> str:
             f"range={_safe(detail.get('range', '?'))}; fix={fix_text}; "
             f"references={', '.join(references[:8]) or 'none'}"
         )
+    for key, expected in {**actual, "total": len(findings)}.items():
+        if key in totals and (type(totals[key]) is not int or totals[key] != expected):
+            raise ValueError(f"npm audit metadata count mismatch: {key}")
+    counts = ", ".join(f"{key}={actual[key]}" for key in ("critical", "high", "moderate", "low", "info"))
+    lines.insert(0, f"npm audit: {len(findings)} affected package(s); {counts}.")
     return "\n".join(lines)
 
 
