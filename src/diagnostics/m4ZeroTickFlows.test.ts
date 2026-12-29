@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
-const html = readFileSync(new URL("../../docs/index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../../docs/research.html", import.meta.url), "utf8");
 const showcase = readFileSync(new URL("../../docs/showcase.js", import.meta.url), "utf8");
 const m4 = readFileSync(new URL("../../docs/m4.js", import.meta.url), "utf8");
 const fields = ["outputProduced", "grossWagesPaid", "capitalBuilt", "householdPurchaseQuantity"] as const;

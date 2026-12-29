@@ -19,7 +19,7 @@ let browser: Browser;
 beforeAll(async () => {
   await new Promise<void>((resolve, reject) => {
     server = createServer((req, res) => {
-      const requestPath = req.url === "/" ? "/index.html" : (req.url ?? "/index.html");
+      const requestPath = req.url === "/" ? "/research.html" : (req.url ?? "/research.html");
       const filePath = path.join(docsDir, requestPath);
 
       if (!filePath.startsWith(docsDir) || !existsSync(filePath)) {
@@ -67,7 +67,7 @@ afterAll(async () => {
 });
 
 /**
- * Loads the real docs/index.html into a jsdom document and lets its inline scripts run,
+ * Loads the real docs/research.html into a jsdom document and lets its inline scripts run,
  * so tests observe actual DOM mutation from the page's own render path rather than
  * re-implementing it against fetched JSON. `fetch` is bound to the local static server
  * started above; jsdom itself does not implement `window.fetch`.
@@ -75,11 +75,11 @@ afterAll(async () => {
 function loadDom(
   options: { transformHtml?: (html: string) => string; innerWidth?: number } = {}
 ): DOMWindow {
-  const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+  const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
   const finalHtml = options.transformHtml ? options.transformHtml(html) : html;
 
   const dom = new JSDOM(finalHtml, {
-    url: baseUrl,
+    url: baseUrl + "research.html",
     runScripts: "dangerously",
     pretendToBeVisual: true,
     beforeParse(window) {
@@ -143,7 +143,7 @@ async function renderPageInBrowser(options: {
 }): Promise<import("playwright").Page> {
   const page = await browser.newPage();
   await page.setViewportSize({ width: options.viewportWidth, height: 900 });
-  await page.goto(baseUrl);
+  await page.goto(baseUrl + "research.html");
   for (const chapterId of ["chapter-m1", "chapter-m2"]) {
     await page.locator(`#${chapterId}`).evaluate((node) => {
       (node as HTMLDetailsElement).open = true;
@@ -197,7 +197,7 @@ async function isReadable(locator: import("playwright").Locator): Promise<boolea
 function bypassM1Population(html: string): string {
   const marker = 'document.getElementById("m1-preview-body").innerHTML = `';
   if (!html.includes(marker)) {
-    throw new Error("m1-preview-body population marker not found; index.html render script changed shape");
+    throw new Error("m1-preview-body population marker not found; research.html render script changed shape");
   }
   return html.replace(marker, `return; ${marker}`);
 }
@@ -206,14 +206,14 @@ function bypassM1Population(html: string): string {
 function bypassM2Population(html: string): string {
   const marker = 'document.getElementById("m2-preview-body").innerHTML = `';
   if (!html.includes(marker)) {
-    throw new Error("m2-preview-body population marker not found; index.html render script changed shape");
+    throw new Error("m2-preview-body population marker not found; research.html render script changed shape");
   }
   return html.replace(marker, `return; ${marker}`);
 }
 
 describe("M1/M2 Pages render smoke test", () => {
   it("verifies M1 preview panel structure exists in HTML", () => {
-    const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+    const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
 
     expect(html).toContain('class="panel m1-preview"');
     expect(html).toContain('id="m1-preview"');
@@ -223,7 +223,7 @@ describe("M1/M2 Pages render smoke test", () => {
   });
 
   it("verifies M2 preview panel structure exists in HTML", () => {
-    const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+    const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
 
     expect(html).toContain('class="panel m2-preview"');
     expect(html).toContain('id="m2-preview"');
@@ -482,7 +482,7 @@ describe("M1/M2 Pages render smoke test", () => {
 
     const m1Json = (await (await fetch(`${baseUrl}m1-preview.json`)).json()) as M1Preview;
     expect(m1Json.requirement).toBe("REQ-VISUALIZATION-004");
-    expect(readFileSync(path.join(docsDir, "index.html"), "utf8")).toContain("m1-preview.json");
+    expect(readFileSync(path.join(docsDir, "research.html"), "utf8")).toContain("m1-preview.json");
 
     const bodyText = window.document.getElementById("m1-preview-body")?.textContent ?? "";
     expect(bodyText).toContain("Loading world genesis data");
@@ -495,7 +495,7 @@ describe("M1/M2 Pages render smoke test", () => {
 
     const m2Json = (await (await fetch(`${baseUrl}m2-preview.json`)).json()) as M2Preview;
     expect(m2Json.requirement).toBe("REQ-VISUALIZATION-005");
-    expect(readFileSync(path.join(docsDir, "index.html"), "utf8")).toContain("m2-preview.json");
+    expect(readFileSync(path.join(docsDir, "research.html"), "utf8")).toContain("m2-preview.json");
 
     const bodyText = window.document.getElementById("m2-preview-body")?.textContent ?? "";
     expect(bodyText).toContain("Loading tick orchestration data");
@@ -503,7 +503,7 @@ describe("M1/M2 Pages render smoke test", () => {
   });
 
   it("detects regression if M1 fetch URL is missing", () => {
-    const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+    const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
 
     const m1Panel = html.includes('class="panel m1-preview"');
     const m1Fetch = html.includes("m1-preview.json");
@@ -514,7 +514,7 @@ describe("M1/M2 Pages render smoke test", () => {
   });
 
   it("detects regression if M2 fetch URL is missing", () => {
-    const html = readFileSync(path.join(docsDir, "index.html"), "utf8");
+    const html = readFileSync(path.join(docsDir, "research.html"), "utf8");
 
     const m2Panel = html.includes('class="panel m2-preview"');
     const m2Fetch = html.includes("m2-preview.json");

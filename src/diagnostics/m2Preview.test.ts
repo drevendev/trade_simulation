@@ -170,16 +170,16 @@ describe("M2 Milestone Preview diagnostic artifact (REQ-VISUALIZATION-005)", () 
   });
 });
 
-describe("docs/index.html M2 preview panel wiring", () => {
+describe("docs/research.html M2 preview panel wiring", () => {
   it("fetches the static one-way diagnostic artifact for M2", () => {
-    const html = readFileSync(`${repoRoot}docs/index.html`, "utf8");
+    const html = readFileSync(`${repoRoot}docs/research.html`, "utf8");
 
     // M2 preview must be referenced in the HTML
     expect(html).toContain("m2-preview.json");
   });
 
   it("does not import or reference mutable simulation modules in preview", () => {
-    const html = readFileSync(`${repoRoot}docs/index.html`, "utf8");
+    const html = readFileSync(`${repoRoot}docs/research.html`, "utf8");
 
     // Preview must not reference simulation internals that could mutate state
     const m2PreviewMatch = html.match(/<script[^>]*id="m2-preview[^"]*"[^>]*>[\s\S]*?<\/script>/);
