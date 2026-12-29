@@ -1,95 +1,65 @@
-import { cities, type City, type Trip } from "./economy";
-import { crest, icon } from "./art";
+import { cities, netImport, type City, type Good, type Frame } from "./recording";
+import { relationships } from "./platform/relationships";
 
-const position = {
-  capital: [823, 557],
-  forest: [320, 335],
-  forge: [1334, 321],
-  farm: [360, 760],
+// Painted coordinates are independent of CSS canvas size and zoom.
+const points = {
+  capital: [722, 486],
+  forest: [312, 265],
+  forge: [1334, 288],
+  farm: [349, 751],
 } as const;
 
-// Roads follow the painted passes and bridge. Coordinates run towards the hub.
-const roads = {
-  forest: "M352 267 C455 323 311 373 447 392 S431 411 586 443 Q625 533 817 511",
-  forge: "M1320 309 C1190 396 1322 354 1216 416 S1270 459 1083 508 Q1060 516 1061 541 L837 514",
-  farm: "M452 649 C636 636 468 577 634 570 S704 520 812 515",
+// Paths run from a province to the hub. The sign of recorded net imports
+// determines which way the arrows point for the selected good on this turn.
+const links = {
+  forest: "M312 265 C375 302 427 292 430 356 S480 362 542 421 S590 425 722 486",
+  forge: "M1334 288 C1230 303 1254 340 1157 346 S1060 407 988 397 S944 418 898 419 S921 436 722 486",
+  farm: "M349 751 C486 706 420 689 486 639 S607 608 613 554 S680 540 722 486",
 };
-type Branch = keyof typeof roads;
-function route(from: City, to: City): Branch[] {
-  return [from, to].filter((c): c is Branch => c !== "capital");
-}
+const spokes = Object.keys(links) as (keyof typeof links)[];
+const roads = document.querySelector<SVGSVGElement>("#roads")!;
+roads.innerHTML = spokes.map(id => `<g id="flow-${id}">
+    <path d="${links[id]}" class="underlay"/>
+    <path d="${links[id]}" class="ribbon"/>
+    <path d="${links[id]}" class="motion"/>
+    <path d="M-10 -9 5 0 -10 9" class="direction"/>
+  </g>`).join("");
 
-export function paintMap(from: City, to: City, names: Record<City, string>, trips: Trip[], day: number, launched?: Trip) {
-  const preview = route(from, to);
-  const traffic = trips.flatMap(t => route(t.from, t.to));
-  const svg = document.querySelector<SVGSVGElement>("#roads")!;
-  svg.innerHTML = (Object.keys(roads) as Branch[]).map(id => {
-    const active = traffic.includes(id);
-    return `<g class="${active ? "moving" : preview.includes(id) ? "preview" : ""}">
-      <path id="road-${id}" class="track" d="${roads[id]}"/>
-      <path class="dashes" d="${roads[id]}"/>
-    </g>`;
-  }).join("");
-  document.querySelector("#markers")!.innerHTML = cities.map(city => {
-    const [x,y] = position[city];
-    return `<button id="city-${city}" data-city="${city}" class="marker ${city}" aria-pressed="${from === city}"
-      style="left:${100*x/1672}%;top:${100*y/941}%">
-        <span class="seal">${icon(crest[city])}</span>${names[city]}
-        ${city === to ? icon("flag") : ""}
-      </button>`;
-  }).join("");
+document.querySelector("#markers")!.innerHTML = cities.map(id => {
+  const [x,y] = points[id];
+  return `<button id="city-${id}" data-city="${id}" class="pin ${id}"
+    style="left:${100*x/1672}%;top:${100*y/941}%">
+    <span><b></b><small></small></span></button>`;
+}).join("");
 
-  const wagons = document.querySelector("#wagons")!;
-  wagons.replaceChildren();
-  const used = new Map<string, number>();
-  for (const trip of trips) {
-    const path = route(trip.from, trip.to);
-    // Each spoke takes its own travel time. A two-day mountain pass
-    // occupies two day steps even when paired with a short road.
-    const elapsed = day - trip.depart;
-    const firstLeg = path[0] === "forge" ? 2 : 1;
-    const index = elapsed < firstLeg ? 0 : 1;
-    const branch = path[index]!;
-    const road = svg.querySelector<SVGPathElement>("#road-" + branch)!;
-    const fraction = (elapsed - index * firstLeg + 0.5) / (branch === "forge" ? 2 : 1);
-    const count = used.get(branch) ?? 0;
-    used.set(branch, count + 1);
-    const wagon = document.createElement("span");
-    wagon.className = "caravan";
-    wagon.style.setProperty("--n", String(count));
-    wagon.innerHTML = icon("wagon");
-    wagons.append(wagon);
-    const length = road.getTotalLength();
-    function place(amount: number) {
-      const progress = amount * fraction;
-      const point = road.getPointAtLength(length * (branch === trip.from ? progress : 1 - progress));
-      wagon.style.left = 100 * point.x / 1672 + "%";
-      wagon.style.top = 100 * point.y / 941 + "%";
-    }
-    if (launched !== trip || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      place(1);
-      continue;
-    }
-    // Only the just-committed order moves. Animation never advances the clock.
-    const start = performance.now();
-    function travel(time: number) {
-      if (!wagon.isConnected) return;
-      const progress = Math.min(1, (time - start) / 800);
-      place(1 - (1 - progress) ** 2);
-      if (progress < 1) requestAnimationFrame(travel);
-    }
-    travel(start);
+export function paintMap(frame: Frame, city: City, good: Good, names: Record<City,string>, format: (n:number) => string) {
+  const edges: {from: City; to: City}[] = [];
+  for (const id of spokes) {
+    const net = netImport(frame, id, good);
+    const group = roads.querySelector<SVGGElement>("#flow-" + id)!;
+    group.style.display = net === 0 ? "none" : "";
+    if (!net) continue;
+    const edge = net < 0 ? { from: id, to: "capital" as const } : { from: "capital" as const, to: id };
+    edges.push(edge);
+    const path = group.querySelector<SVGPathElement>(".ribbon")!;
+    const length = path.getTotalLength() * .48;
+    const {x, y} = path.getPointAtLength(length);
+    const next = path.getPointAtLength(length + 4);
+    const angle = Math.atan2(next.y-y, next.x-x) * 180/Math.PI + (net > 0 ? 180 : 0);
+    group.querySelector(".direction")!.setAttribute("transform", `translate(${x} ${y}) rotate(${angle}) scale(1.7)`);
+    group.classList.toggle("reverse", net > 0);
+    group.classList.toggle("secondary", city !== "capital" && city !== id);
+    group.style.setProperty("--weight", String(5 + Math.min(16, 1.5 * Math.sqrt(Math.abs(net)))));
   }
-}
 
-export const compass = `<svg class="compass" viewBox="-50 -50 100 100" aria-hidden="true">
-  <circle r="30" fill="#16292c66" stroke="currentColor"/><circle r="26" fill="none" stroke="currentColor" stroke-dasharray="1 3.08" stroke-width="3"/>
-  ${[0,90,180,270].map(deg => `<g transform="rotate(${deg})" stroke="currentColor">
-      <path d="M0 -39 7 0 0 0Z M0 0 17 17 7 0" fill="#f3d9a2"/>
-      <path d="M0 -39 -7 0H0Z M0 0 17 17 0 7" fill="#54452f"/></g>`).join("")}
-  <circle r="4" fill="#213339" stroke="currentColor"/>
-  <path d="M-3 -41v-7l6 7v-7" fill="none" stroke="currentColor" stroke-width="1.5"/>
-</svg>`;
+  for (const id of cities) {
+    const button = document.querySelector<HTMLButtonElement>("#city-" + id)!;
+    button.setAttribute("aria-pressed", String(id === city));
+    button.querySelector("b")!.textContent = names[id];
+    button.querySelector("small")!.textContent = format(frame.markets[id][good].price);
+  }
+  return relationships({ nodes: cities, edges }, city);
+}
 
 const atlas = document.querySelector<HTMLElement>("#atlas")!;
 const land = document.querySelector<HTMLElement>("#land")!;

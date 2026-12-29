@@ -2,10 +2,12 @@ import { build } from "vite";
 import { readFile, writeFile } from "node:fs/promises";
 
 // GitHub Pages serves docs/ directly. Keep the executable self-contained so
-// opening docs/index.html locally also works with no dev server.
+// the complete recording works offline too. Normalize Git line endings.
 const output = new URL("../../docs/play/trade.js", import.meta.url);
+const recording = await readFile(new URL("../../docs/run.csv", import.meta.url), "utf8");
 const result = await build({
   configFile: false,
+  define: { RECORDED_CSV: JSON.stringify(recording.replaceAll("\r\n", "\n")) },
   build: {
     lib: { entry: "src/game/main.ts", name: "Tradecraft", formats: ["iife"] },
     write: false,
