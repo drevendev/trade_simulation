@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
 const script = readFileSync(new URL("../../docs/m4.js", import.meta.url), "utf8");
-const html = readFileSync(new URL("../../docs/index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../../docs/research.html", import.meta.url), "utf8");
 const published = JSON.parse(
   readFileSync(new URL("../../docs/m4-preview.json", import.meta.url), "utf8"),
 ) as PreviewFixture;
@@ -39,7 +39,7 @@ function emptyFixture(): PreviewFixture {
   return empty;
 }
 
-async function pageFor(artifact: unknown, url = "https://pages.example.test/index.html") {
+async function pageFor(artifact: unknown, url = "https://pages.example.test/research.html") {
   const page = new JSDOM(
     '<p id="m4-run-summary" role="status">Reading the selected deterministic artifact…</p>' +
     '<div id="m4-preview-body">Loading M4...</div>',
@@ -89,7 +89,7 @@ describe("M4 Pages selected-run provenance (#820)", () => {
     alternate.samples[1]!.outputProduced = 23.5;
 
     const { page, fetched } = await pageFor(
-      alternate, "https://pages.example.test/index.html?m4=alternate-run.json",
+      alternate, "https://pages.example.test/research.html?m4=alternate-run.json",
     );
     try {
       expect(fetched).toEqual(["alternate-run.json"]);
@@ -163,7 +163,7 @@ describe("M4 Pages selected-run provenance (#820)", () => {
     ["markup in selection", "?m4=%3Cimg%20id%3Dinjected%3E.json"],
   ])("fails closed for %s rather than silently rendering the default run", async (_case, query) => {
     const { page, fetched } = await pageFor(
-      published, `https://pages.example.test/index.html${query}`,
+      published, `https://pages.example.test/research.html${query}`,
     );
     try {
       // An invalid selector must not be silently rewritten to m4-preview.json.

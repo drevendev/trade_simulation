@@ -13,7 +13,7 @@ describe("M5 preview discovery from README (#1086)", () => {
     expect(viewer).toBeDefined();
     const link = viewer?.match(/\[M5 Trade & FX technical preview \(read-only; static sample\)\]\(([^)]+)\)/);
     expect(link?.[1]).toBe(pagesBase + "m5.html");
-    expect(read("docs/index.html")).toContain('href="./m5.html"');
+    expect(read("docs/research.html")).toContain('href="./m5.html"');
     const preview = read("docs/m5.html");
     expect(preview).toContain("M5 · MILESTONE PREVIEW");
     expect(preview).toContain("Read-only evidence from a completed canonical simulation tick");

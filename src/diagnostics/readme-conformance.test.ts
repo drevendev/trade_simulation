@@ -13,12 +13,12 @@ const PAGES_URL = "https://drevendev.github.io/trade_simulation/";
  * some other artifact in this repository has already contradicted.
  *
  * Issue #445 and Issue #496 were both instances of it — the README described milestone
- * ownership, Pages content and requirement status that the ledger and `docs/index.html` no longer
+ * ownership, Pages content and requirement status that the ledger and `docs/research.html` no longer
  * matched. Each check below pins one README claim to the artifact that decides it, so the next
  * such drift fails the build instead of standing on `master` until QA reads it.
  */
 const readme = readFileSync(`${repoRoot}README.md`, "utf8").replace(/\r\n/g, "\n");
-const pagesDocument = readFileSync(`${repoRoot}docs/index.html`, "utf8").replace(/\r\n/g, "\n");
+const pagesDocument = readFileSync(`${repoRoot}docs/research.html`, "utf8").replace(/\r\n/g, "\n");
 
 interface LedgerRow {
   readonly reqId: string;
@@ -347,7 +347,9 @@ describe("README conformance (REQ-VISUALIZATION-007)", () => {
     expect(readme).toMatch(/implementation_status\.csv[^.]*authoritative/i);
   });
 
-  it("describes the Pages deployment by the milestone that actually leads it", () => {
+  it("links to the game and identifies the M4 saved run as the research viewer's starting point", () => {
+    expect(readme).toContain(`[Play the four-city trading prototype](${PAGES_URL})`);
+    expect(readme).toContain(`[Explore the M4 saved run](${PAGES_URL}research.html)`);
     // Blocks, not lines: the README is hard-wrapped, so the link and the claim it carries are
     // routinely on different lines of the same paragraph.
     const pagesBlocks = readmeBlocks().filter((block) => block.includes(PAGES_URL));
