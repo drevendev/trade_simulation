@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fcfbf6">
-  <meta name="description" content="Explore a living economy of four cities. Start a seeded simulation and follow production, prices and trade on the map.">
+  <meta name="description" content="Generate a world of rivers, towns and trading roads. Follow eight goods from raw materials to growing cities in a live simulation.">
   <title>Tradecraft — Economic atlas</title>
   <script>
     if (new URLSearchParams(location.search).has("m4") ||
@@ -12,7 +12,6 @@
       location.replace("./research.html" + location.search + location.hash);
   </script>
   <link rel="icon" href="./play/mark.svg">
-  <link rel="preload" href="./play/valley.webp" as="image">
   <link rel="stylesheet" href="./play/style.css">
   <script defer src="./play/trade.js"></script>
 </head>
@@ -25,11 +24,14 @@
   </header>
   <main>
     <section id="atlas">
-      <div id="land">
-        <img class="valley" fetchpriority="high" src="./play/valley.webp" alt="" draggable="false">
-        <svg id="roads" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
-        <div id="markers"></div>
+      <div id="viewport">
+        <div id="land">
+          <canvas class="valley" aria-hidden="true"></canvas>
+          <svg id="roads" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div id="markers"></div>
+        </div>
       </div>
+      <div id="layers"></div>
       <div id="calendar"></div>
       <div id="zoom"></div>
       <div id="key"></div>
@@ -38,16 +40,21 @@
     <div id="fault" role="alert" hidden></div>
     <section id="comparison">
       <div class="section-title"><h2 id="markets-title"></h2><nav id="metrics"></nav></div>
-      <table id="table"></table>
+      <div id="scroller"><table id="table"></table></div>
     </section>
     <aside aria-labelledby="city-name">
       <div id="identity"></div>
-      <section id="series">
-        <div id="quote"></div>
-        <div id="history"></div>
-      </section>
-      <section id="quantities"></section>
-      <section id="exchange"></section>
+      <nav id="detail"></nav>
+      <div id="market">
+        <section id="series">
+          <div id="quote"></div>
+          <div id="history"></div>
+        </section>
+        <section id="chain"></section>
+        <section id="quantities"></section>
+        <section id="exchange"></section>
+      </div>
+      <div id="development" hidden></div>
     </aside>
   </main>
   <dialog aria-labelledby="modal-title"></dialog>

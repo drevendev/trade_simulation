@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
-import { cities, goods, historyLimit, parseSeed, type City, type Good, type Frame } from "./model";
+import { goods, natural, historyLimit, parseSeed, type City, type Good, type Frame } from "./model";
+import { generateWorld, type Geography } from "./geography";
 import { control, icon } from "./art";
-import { zoomMap, paintMap } from "./map";
+import { zoomMap, paintMap, drawWorld, type Layer } from "./map";
 import { graph, spark, type Metric } from "./history";
 
 declare const VALLEY_WORKER: string;
@@ -16,12 +17,17 @@ const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]!;
 const byId = (id: string) => document.getElementById(id)!;
 const dialog = document.querySelector("dialog")!;
 const preference = "tradecraft.atlas.language";
-const metrics = ["price","stock","produced","traded"] as const;
+const metrics = ["price","stock","produced","used","traded"] as const;
 const speeds = [1,4,16];
 
 let ru = false;
 try { ru = localStorage.getItem(preference) === "ru"; } catch { /* use English */ }
-let city: City = "capital";
+let geo: Geography;
+let city: City;
+let layer: Layer = "trade";
+let development = false;
+let currentChain = "";
+let lastSelection = "";
 let good: Good = "food";
 let metric: Metric = "price";
 let index = 0;
@@ -29,12 +35,18 @@ let speed = 1;
 let playing = true;
 let timer: number | undefined;
 const t = (en: string, russian: string) => ru ? russian : en;
-const names = () => ru ?
-  { capital: "Вышеград", forest: "Сосновск", forge: "Горн", farm: "Златополь" } :
-  { capital: "Highcourt", forest: "Pinewood", forge: "Ironfell", farm: "Goldfield" };
+const names = () => Object.fromEntries(geo.towns.map(t => [t.id, ru ? t.name.ru : t.name.en]));
 const commodities = () => ru ?
-  { food: "Еда", wood: "Лес", tools: "Инструменты" } :
-  { food: "Food", wood: "Timber", tools: "Tools" };
+  { food: "Еда", grain: "Зерно", wood: "Лес", stone: "Камень", iron: "Железо", copper: "Медь", tools: "Инструменты", cloth: "Ткань" } :
+  { food: "Food", grain: "Grain", wood: "Timber", stone: "Stone", iron: "Iron", copper: "Copper", tools: "Tools", cloth: "Cloth" };
+const stages = () => ru ? ["Деревня","Посёлок","Город","Большой город","Метрополия"] :
+  ["Village","Borough","Town","City","Metropolis"];
+const layers = () => ({
+  trade:t("Trade routes","Торговля"), geography:t("Geography","География"),
+  resources:t("Resources","Ресурсы"), population:t("Population","Население"),
+  production:t("Production","Производство"), prices:t("Prices","Цены"),
+  prosperity:t("Prosperity","Достаток"), infrastructure:t("Infrastructure","Инфраструктура"),
+});
 const priceFormat = (n: number) => fmt(n, 2);
 function fmt(n: number, precision = 1) {
   const number = n.toFixed(precision);
@@ -64,6 +76,11 @@ function mount() {
   byId("zoom").innerHTML = control("plus",t("Zoom in","Приблизить"),"zoom-in") +
     control("minus",t("Zoom out","Отдалить"),"zoom-out") +
     control("center",t("Fit map","Вся карта"));
+  byId("layers").innerHTML = icon("layers") +
+    `<select id="layer" aria-label="${t("Map layer","Слой карты")}">${Object.entries(layers()).map(([k,v]) =>
+      `<option value="${k}" ${k===layer?"selected":""}>${v}</option>`).join("")}</select>` + icon("down");
+  byId("detail").innerHTML = `<button id="market-view">${t("Market","Рынок")}</button>
+    <button id="development-view">${t("Development","Развитие")}</button>`;
   zoomMap(0);
   const label = t("Turn", "Ход");
   byId("transport").setAttribute("aria-label", t("Simulation playback","Воспроизведение симуляции"));
@@ -78,80 +95,129 @@ function mount() {
     <div class="speeds" role="group" aria-label="${t("Playback speed","Скорость")}">
       ${speeds.map(s => `<button id="speed-${s}" data-speed="${s}">${s}×</button>`).join("")}
     </div>`;
-  const labels = { price:t("Prices","Цены"), stock:t("Stocks","Запасы"), produced:t("Output","Выпуск"), traded:t("Local trade","Оборот") };
-  byId("markets-title").textContent = t("Markets", "Рынки");
+  const labels = { price:t("Prices","Цены"), stock:t("Stocks","Запасы"), produced:t("Output","Выпуск"), traded:t("Trade","Оборот"), used:t("Use","Расход") };
+  byId("markets-title").innerHTML = t("Markets", "Рынки") + ` <small>${geo.towns.length}</small>`;
   byId("metrics").setAttribute("aria-label", t("Compare markets", "Сравнение рынков"));
   byId("metrics").innerHTML = metrics.map(m =>
     `<button id="metric-${m}" data-metric="${m}">${labels[m]}</button>`).join("");
   byId("history").setAttribute("role","group");
   byId("history").setAttribute("aria-label",t("Select a turn on the price chart or use the playback slider","Выберите ход на графике цены или ползунком времени"));
+  currentChain = lastSelection = "";
   byId("table").innerHTML = `<thead><tr><th>${t("City","Город")}</th>${goods.map(g =>
-    `<th>${ru && g === "tools" ? '<abbr title="Инструменты">Инстр.</abbr>' : items[g]}</th>`).join("")}<th title="${t("Household savings per resident","Сбережения на человека")}">${t("Cash / head","На чел.")}</th></tr></thead>
-    <tbody>${cities.map(c => `<tr id="row-${c}"><th><button data-city="${c}">${names()[c]}</button></th>
-      ${goods.map(g => `<td><button id="cell-${c}-${g}" data-city="${c}" data-good="${g}"><span></span></button></td>`).join("")}
-      <td id="cash-${c}"></td></tr>`).join("")}</tbody>`;
-  byId("quantities").innerHTML = `<h3>${t("Supply and demand","Предложение и спрос")}</h3>
-    <div class="legend"><span>${t("Supply","Предложение")}</span><span>${t("Demand","Спрос")}</span></div>
-    ${goods.map(g => `<button class="bars" id="bars-${g}" data-good="${g}">
-      <span>${items[g]}</span><span class="measure"><i></i><i></i></span>
-      <span class="readings"><b></b><b></b></span></button>`).join("")}`;
+    `<th><button data-good="${g}" id="column-${g}" title="${items[g]}">${ru && g === "tools" ? "Инстр." : items[g]}</button></th>`).join("")}</tr></thead>
+    <tbody>${geo.towns.map(({id:c}) => `<tr id="row-${c}"><th><button data-city="${c}">${names()[c]}</button></th>
+      ${goods.map(g => `<td><button id="cell-${c}-${g}" data-city="${c}" data-good="${g}"><span></span></button></td>`).join("")}</tr>`).join("")}</tbody>`;
 }
 
 function paintTable(frame: Frame) {
   metrics.forEach(m => mark("metric-" + m, metric === m));
-  for (const c of cities) {
+  const items = commodities();
+  const towns = names();
+  for (const g of goods) mark("column-" + g, good === g);
+  for (const {id:c} of geo.towns) {
     byId("row-" + c).classList.toggle("selected",c === city);
-    byId("cash-" + c).textContent = fmt(frame.cash[c],1);
     for (const g of goods) {
       const id = `cell-${c}-${g}`;
-      const value = frame.markets[c][g][metric];
+      const value = frame.markets[c]![g][metric];
       const number = fmt(value,metric === "price" ? 2 : 1);
       const cell = byId(id);
-      cell.setAttribute("aria-label", [names()[c], commodities()[g], number].join(", "));
-      cell.innerHTML = `<span>${number}</span>` + spark(frames,index,c,g,metric);
+      cell.setAttribute("aria-label", [towns[c],items[g],number].join(", "));
+      cell.innerHTML = `<span>${number}</span>` + (g === good ? spark(frames,index,c,g,metric) : "");
+      cell.classList.toggle("highlight",g === good);
       mark(id, c === city && good === g);
     }
   }
+  if (lastSelection !== city + good) {
+    lastSelection = city + good;
+    const scroller = byId("scroller");
+    const cell = byId(`cell-${city}-${good}`).parentElement!;
+    const head = byId("table").querySelector("th")!;
+    const visible = scroller.getBoundingClientRect();
+    const rect = cell.getBoundingClientRect();
+    if (rect.left < visible.left + head.offsetWidth || rect.right > visible.right)
+      scroller.scrollLeft += rect.left-visible.left-head.offsetWidth;
+    if (rect.top < visible.top+head.offsetHeight || rect.bottom > visible.bottom)
+      scroller.scrollTop += rect.top-visible.top-head.offsetHeight;
+  }
+}
+
+function paintChain() {
+  if (currentChain === good) return;
+  currentChain = good;
+  const items = commodities();
+  const item = (g: Good) => `<button data-good="${g}" aria-pressed="${g===good}">${icon(g)}${items[g]}</button>`;
+  const arrow = icon("arrow");
+  const plus = '<span class="plus">+</span>';
+  const chain = byId("chain");
+  chain.setAttribute("aria-label",t("Supply chain","Цепочка производства"));
+  if (good === "food" || good === "grain") {
+    chain.innerHTML = `<div>${item("grain")}${arrow}${item("food")}${arrow}<span>${t("Nutrition","Питание")}</span></div>`;
+  } else if (good === "cloth") {
+    chain.innerHTML = `<div>${item("cloth")}${arrow}<span>${t("Clothing","Одежда")}</span></div>`;
+  } else {
+    chain.innerHTML = `<div>${item("wood")}${arrow}${item("iron")}${plus}${item("copper")}${arrow}${item("tools")}</div>
+      <div class="building">${item("tools")}${plus}${item("stone")}${arrow}<span>${t("Construction","Стройка")}</span></div>`;
+  }
+}
+
+function bars(rows: [string,number][], max: number, precision: number, unit = "") {
+  return rows.map(([name,value]) => `<div class="bars"><span>${name}</span>
+    <i><b style="width:${100 * value/max}%"></b></i><strong>${fmt(value,precision)}${unit}</strong></div>`).join("");
 }
 
 function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: string[] }) {
-  const all = frame.markets[city];
-  const local = all[good];
-  const item = commodities()[good];
-  const role = {
-    capital: t("River capital","Речная столица"), forest: t("Timber district","Лесной край"),
-    forge: t("Ironworks","Кузницы"), farm: t("Farmland","Пашни"),
-  };
-  byId("identity").innerHTML = `<div><small>${role[city]}</small><h2 id="city-name">${names()[city]}</h2></div>
-    <div class="coverage"><small>${t(item + " needs met","Потребность закрыта")}</small><strong>${fmt(100 * local.satisfaction,1)}%</strong></div>`;
-  const previous = frames[index - 1]?.markets[city][good].price;
-  const change = previous === undefined ? 0 : (local.price / previous - 1) * 100;
-  const movement = previous === undefined ? "—" : (change > 0 ? "+" : "") + fmt(change,1) + "%";
-  const priceLabel = t(item + " price", { food: "Цена еды", wood: "Цена леса", tools: "Цена инструментов" }[good]);
-  byId("quote").innerHTML = `<h3>${priceLabel}</h3>
-    <strong id="price">${priceFormat(local.price)}</strong>
-    <span class="change ${change < 0 ? "fall" : ""}" title="${t("Change since last turn","Изменение с прошлого хода")}">${movement}</span>`;
-  byId("history").innerHTML = graph(frames,index,city,good,fmt);
-  const quantityMax = Math.max(1,...goods.flatMap(g => [all[g].supply,all[g].demand]));
-  for (const g of goods) {
-    const id = "bars-" + g;
-    mark(id, g === good);
-    const bar = byId(id);
-    const { supply, demand } = all[g];
-    [supply,demand].forEach((value,i) => {
-      bar.querySelectorAll("i")[i]!.style.width = 100 * value / quantityMax + "%";
-      bar.querySelectorAll("b")[i]!.textContent = fmt(value);
-    });
-    bar.setAttribute("aria-label", commodities()[g] + t(", supply ", ", предложение ") + fmt(supply) +
-      t(", demand ",", спрос ") + fmt(demand));
+  const local = frame.markets[city]![good];
+  const town = geo.towns.find(town => town.id === city)!;
+  const s = frame.settlements[city]!;
+  const items = commodities();
+  const towns = names();
+  const role = stages()[s.stage];
+  const change = s.population - town.population;
+  const population = t("Population","Население");
+  byId("identity").innerHTML = `<div><small>${role} · ${icon("people")} ${s.population}</small>
+    <h2 id="city-name">${towns[city]}</h2></div>
+    <div class="coverage"><small>${t("Prosperity","Достаток")}</small><strong>${fmt(100 * s.prosperity,1)}%</strong></div>`;
+  mark("market-view",!development);
+  mark("development-view",development);
+  byId("market").hidden = development;
+  byId("development").hidden = !development;
+  if (development) {
+    const work = Math.min(s.coverage.stone,s.coverage.tools);
+    const limiting = items[s.coverage.stone < s.coverage.tools ? "stone" : "tools"];
+    const roads = geo.roads.flatMap((r,i) => r.from === city || r.to === city ?
+      [`<div class="road-stat"><span>${towns[r.from === city ? r.to : r.from]}</span><b>${fmt(frame.roadCapacity[i]!)}</b></div>`] : []);
+    byId("development").innerHTML = `<section class="progress">
+      <h3>${t("Infrastructure","Инфраструктура")} <strong>${fmt(100*s.works,1)}%</strong></h3>
+      <div class="stages">${stages().map((name,i)=>`<i title="${name}"><b style="width:${Math.min(100, Math.max(0,500*s.works-100*i))}%"></b></i>`).join("")}</div>
+      <p>${t("Construction","Строительство")} · ${fmt(100*work,0)}% ${work<.999 ? " · " + t("Limited by ","Дефицит — ") + limiting.toLowerCase() : ""}</p>
+      <div class="road-stat">${population}<b>${s.population} (${change>0?"+":""}${change})</b></div>
+      <div class="road-stat">${t("Savings per resident","Сбережения на человека")}<b>${fmt(s.cash)}</b></div>
+      </section>
+      <section><h3>${t("Needs met","Обеспеченность")}</h3>
+      ${bars(Object.entries(s.coverage).map(([g,v])=>[items[g as Good],100*v]),100,0,"%")}</section>
+      <section><h3>${t("Relative abundance","Богатство местных ресурсов")}</h3>
+      ${bars(natural.map(g=>[icon(g)+items[g],town.resources[g]*100]),100,0,"%")}</section>
+      <section><h3>${t("Road capacity per turn","Вместимость дорог за ход")}</h3>${roads.join("")}</section>`;
+    return;
   }
-
-  const partners = (ids: string[]) => ids.map(id => names()[id as City]).join(", ") || "—";
-  byId("exchange").innerHTML = `<h3>${t(item + " in transit","В пути") + (ru ? " / " + item : "")}</h3>
+  const previous = frames[index - 1]?.markets[city]![good].price;
+  const pct = previous === undefined ? 0 : (local.price / previous - 1) * 100;
+  const movement = previous === undefined ? "—" : (pct > 0 ? "+" : "") + fmt(pct,1) + "%";
+  byId("quote").innerHTML = `<h3>${icon(good)}${items[good]}</h3>
+    <strong id="price">${priceFormat(local.price)}</strong>
+    <span class="change ${pct < 0 ? "fall" : ""}" title="${t("Price change since last turn","Изменение цены с прошлого хода")}">${movement}</span>`;
+  byId("history").innerHTML = graph(frames,index,city,good,fmt);
+  paintChain();
+  const rows: [string,number][] = [
+    [t("Output","Выпуск"),local.produced], [t("Use","Расход"),local.used],
+    [t("Supply","Предложение"),local.supply], [t("Demand","Спрос"),local.demand],
+  ];
+  byId("quantities").innerHTML = bars(rows, Math.max(1,...rows.map(row=>row[1])),1);
+  const partners = (ids: string[]) => ids.map(id => towns[id]).join(", ") || "—";
+  byId("exchange").innerHTML = `<h3>${t("In transit","В пути")}</h3>
     <div><span>${t("Inbound","Сюда")}</span><span>${partners(connections.incoming)}</span><b>${fmt(local.imported)}</b></div>
     <div><span>${t("Outbound","Отсюда")}</span><span>${partners(connections.outgoing)}</span><b>${fmt(local.exported)}</b></div>`;
 }
-
 function render() {
   const frame = frames[index];
   if (!frame) return;
@@ -173,9 +239,20 @@ function render() {
   (byId("back") as HTMLButtonElement).disabled = index === 0;
   (byId("rewind") as HTMLButtonElement).disabled = index === 0;
   for (const g of goods) mark("good-" + g, good === g);
-  byId("key").innerHTML = `<span class="key-line">${icon("arrow")}</span>${t("To capital","В столицу")}
-    <span class="key-line">${icon("arrow")}</span>${t("From capital","Из столицы")}`;
-  const connections = paintMap(frame,city,good,names(),priceFormat);
+  const units = frame.cargo.filter(c=>c.good===good).reduce((n,c)=>n+c.quantity,0);
+  const items = commodities();
+  const key = {
+    trade: icon("arrow")+" "+items[good]+" · "+fmt(units)+" "+t("in transit","в пути"),
+    prices: items[good]+t(" · price per unit"," · цена за единицу"),
+    population: icon("people")+" "+Object.values(frame.settlements).reduce((n,s)=>n+s.population,0)+" "+t("residents","жителей"),
+    infrastructure: t("Road capacity · city works","Мощность дорог · развитие"),
+    resources: t("Main local resource","Главный местный ресурс"),
+    production: items[good]+t(" · output"," · выпуск"),
+    geography: geo.towns.length+t(" towns · "," городов · ")+geo.roads.length+t(" roads"," дорог"),
+    prosperity: t("Living standards","Уровень жизни"),
+  };
+  byId("key").innerHTML = key[layer];
+  const connections = paintMap(frame,city,good,layer,names(),items,fmt);
   paintTable(frame);
   paintCity(frame,connections);
   paintTip();
@@ -230,7 +307,9 @@ function start(value: number) {
   deferred = undefined;
   pending = true;
   byId("fault").hidden = true;
-  byId("seed-value").textContent = String(seed);
+  geo = generateWorld(seed);
+  city = geo.towns[0]!.id;
+  mount();
   byId("turn").textContent = "…";
   document.body.classList.add("starting");
   const current = worker = new Worker(workerUrl);
@@ -252,6 +331,7 @@ function start(value: number) {
     setPlayback(false);
   };
   current.postMessage(seed);
+  drawWorld(geo);
   setPlayback(true);
 }
 
@@ -261,16 +341,18 @@ function seekTo(position: number) {
 }
 
 function about() {
-  const title = t("How the valley works","Как устроена долина");
+  const title = t("A living atlas","Живой атлас");
   dialog.innerHTML = control("close",t("Close","Закрыть")) + `<h2 id="modal-title">${title}</h2>` +
-    t(`<p>Four cities, 400 residents and 12 workshops share one currency. The TypeScript engine runs here in your browser. Open the seed menu to run the same world again or start a new one.</p>
-       <p>Each year lasts 48 turns. Seasons, local conditions and prices change how much workshops can produce. Households earn wages, buy goods and consume them. Cash per head is household savings per resident.</p>
-       <p>Arrows point to buyers. Wider lines carry more goods. Shipments arrive next turn. Supply, demand and local trade show the market left after dispatch. Stocks are unsold workshop goods.</p>
-       <p>Click a city or a table cell. The graph holds the last ${historyLimit} turns, the small charts up to 30. Select a past turn to pause. Play catches up and continues the simulation.</p>`,
-      `<p>В четырёх городах живут 400 человек и работают 12 мастерских. Валюта общая. Движок на TypeScript считает каждый ход в браузере. В меню сида можно повторить мир или создать новый.</p>
-       <p>Год длится 48 ходов. Время года, местные условия и цены влияют на объём производства. Жители получают зарплату, покупают и потребляют товары. В последнем столбце указаны сбережения на человека.</p>
-       <p>Стрелка указывает на покупателя. Чем толще линия, тем больше груз. Доставка занимает один ход. Спрос, предложение и оборот показаны для местного рынка после отправок. Запасы — непроданные товары мастерских.</p>
-       <p>Выберите город или ячейку таблицы. График хранит до ${historyLimit} последних ходов, линии в таблице — до 30. Выберите прошлый ход для паузы. После продолжения симуляция дойдёт до последнего хода и продолжит расчёт.</p>`) +
+    t(`<p>Each seed generates a coast, rivers, mountains, resources and 4–12 settlements. The TypeScript engine runs locally. Enter the same seed to repeat a world.</p>
+       <p>Follow a good from its market to a related industry. Grain feeds bakeries. Timber supports iron mines. Iron and copper go to toolmakers. Cloth and food help sustain the population.</p>
+       <p>Open Development to see local resources and needs. Each town uses stone and tools for construction and upkeep. The scarcer one limits building. Better roads carry more. Housing and prosperity affect population every 12 turns. A year lasts 48 turns.</p>
+       <p>Arrows show paid shipments of the selected good, delivered next turn. Width indicates volume. Supply and demand show the local market after dispatch. Trade counts local sales. Stocks include workshop and household inventories. Use counts production inputs and household consumption.</p>
+       <p>Change layers on the map or click a price to compare cities. Select any of the last ${historyLimit} turns to pause. Play catches up and continues. Cell charts show up to 30 turns.</p>`,
+    `<p>Сид задаёт берег, реки, горы, ресурсы и от 4 до 12 поселений. Движок на TypeScript работает в браузере. Введите тот же сид, чтобы повторить мир.</p>
+       <p>Выберите товар и переходите по цепочке производства. Из зерна пекут хлеб, древесиной укрепляют железные рудники, из железа и меди делают инструменты. Жителям нужны еда и ткань.</p>
+       <p>Во вкладке «Развитие» видны местные ресурсы и потребности. Строительство и ремонт требуют камня и инструментов. Темп работ ограничивает тот материал, которого не хватает. Развитые дороги пропускают больше грузов. Каждые 12 ходов жильё и достаток влияют на численность жителей. Год длится 48 ходов.</p>
+       <p>Стрелка показывает направление оплаченной поставки, толщина линии — объём. Груз придёт на следующем ходу. Спрос и предложение показаны после отправок. Оборот учитывает местные продажи. Запасы включают товары мастерских и жителей. Расход учитывает сырьё и потребление жителей.</p>
+       <p>Переключайте слои карты и выбирайте цены в таблице. Нажмите на график, чтобы изучить любой из последних ${historyLimit} ходов. Линии в таблице показывают до 30 ходов.</p>`) +
     `<a href="./research.html">${t("Research runs","Исследовательские прогоны")}</a>`;
   dialog.showModal();
   setPlayback(playing);
@@ -317,7 +399,7 @@ function paintTip() {
   const tip = document.createElement("span");
   tip.className = "tip";
   tip.style.left = (Math.max(.25, Math.min(.75, hover)) * 100) + "%";
-  tip.textContent = t("Turn ","Ход ") + frame.turn + " · " + priceFormat(frame.markets[city][good].price);
+  tip.textContent = t("Turn ","Ход ") + frame.turn + " · " + priceFormat(frame.markets[city]![good].price);
   byId("history").querySelector(".plot")!.append(tip);
 }
 byId("history").addEventListener("pointermove", e => {
@@ -333,6 +415,17 @@ byId("history").addEventListener("pointerleave", () => {
 byId("history").addEventListener("click", event => {
   if (frames.length) seekTo(Math.round(position(event.clientX) * (frames.length - 1)));
 });
+window.addEventListener("resize", () => {
+  lastSelection = "";
+  if (frames.length) paintTable(frames[index]!);
+});
+document.addEventListener("change", e => {
+  const select = e.target as HTMLSelectElement;
+  if (select.id !== "layer") return;
+  layer = select.value as Layer;
+  development = ["resources","population","prosperity","infrastructure"].includes(layer);
+  render();
+});
 document.addEventListener("input", e => {
   const input = e.target as HTMLInputElement;
   if (input.id === "seek") seekTo(input.valueAsNumber - Number(input.min));
@@ -345,6 +438,8 @@ document.addEventListener("click", e => {
   if (!button || button.disabled) return;
   const data = button.dataset;
   switch (button.id) {
+    case "market-view": development = false; return render();
+    case "development-view": development = true; return render();
     case "info": return about();
     case "seed": return chooseSeed();
     case "random": dialog.close(); return start(randomSeed());
@@ -370,13 +465,20 @@ document.addEventListener("click", e => {
     return setPlayback(playing);
   }
   if (data.city) city = data.city as City;
-  if (data.good) good = data.good as Good;
+  if (data.good) {
+    development = false;
+    good = data.good as Good;
+    if (layer !== "prices" && layer !== "production") {
+      layer = "trade";
+      (byId("layer") as HTMLSelectElement).value = layer;
+    }
+  }
   if (data.metric) metric = data.metric as Metric;
   render();
 });
 document.addEventListener("keydown", event => {
   if (dialog.open || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
-      (event.target as Element).closest("input,button,a")) return;
+      (event.target as Element).closest("input,button,a,select")) return;
   if (event.code === "Space") {
     event.preventDefault();
     setPlayback(!playing);
@@ -385,6 +487,4 @@ document.addEventListener("keydown", event => {
 });
 dialog.addEventListener("close", () => setPlayback(playing));
 document.addEventListener("visibilitychange", () => setPlayback(playing));
-seed = randomSeed();
-mount();
-start(seed);
+start(randomSeed());

@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { maxSeed } from "./model";
+import { generateWorld } from "./geography";
+import { goods, maxSeed, type Frame, type Good } from "./model";
 import { createSimulation } from "./simulation";
 
 const root = "https://example.test/trade_simulation/";
@@ -16,6 +17,7 @@ async function openPage(width: number, run: (page: Page) => Promise<void>) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(10_000);
   try {
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -37,8 +39,25 @@ async function openPage(width: number, run: (page: Page) => Promise<void>) {
 // Control only the page's interval. The real worker completes asynchronously
 // and the page must display its reply before we advance the clock again.
 async function waitForTurn(page: Page, turn: number) {
-  await page.locator(`#turn:text-is("${turn}")`).waitFor();
+  await page.locator(`#turn:text-is("${turn}")`).waitFor({ timeout: 10_000 });
   expect(await page.locator('input#seek[type="range"]').inputValue()).toBe(String(turn));
+}
+
+async function checkTowns(page: Page, seed: number) {
+  const { towns } = generateWorld(seed);
+  expect(await page.locator("#markers .pin").count()).toBe(towns.length);
+  expect(await page.locator("#table tbody tr").count()).toBe(towns.length);
+  for (const { id, name } of towns) {
+    expect(await page.locator("#city-" + id).count()).toBe(1);
+    expect(await page.locator("#row-" + id).textContent()).toContain(name.en);
+  }
+}
+
+async function checkCargo(page: Page, frame: Frame, good: Good) {
+  const expected = frame.cargo.filter(c => c.good === good).map(c => c.from + ">" + c.to);
+  const actual = await page.locator("#roads g.active[data-from][data-to]").evaluateAll(groups =>
+    groups.map(g => g.getAttribute("data-from") + ">" + g.getAttribute("data-to")));
+  expect(actual.sort()).toEqual([...new Set(expected)].sort());
 }
 
 async function openAtlas(page: Page) {
@@ -107,6 +126,7 @@ it("validates the seed, restarts reproducibly and chooses fresh worlds on random
     const seed = page.locator("#seed-value");
     const firstSeed = await seed.textContent();
     expect(firstSeed).toMatch(/^\d+$/);
+    await checkTowns(page, Number(firstSeed));
     await page.clock.runFor(1000);
     await waitForTurn(page, 2);
     await page.locator("#seed").click();
@@ -119,6 +139,7 @@ it("validates the seed, restarts reproducibly and chooses fresh worlds on random
     await page.keyboard.press("Escape");
 
     await startSeed(page, 42);
+    await checkTowns(page, 42);
     await page.clock.runFor(1000);
     await waitForTurn(page, 2);
     const table = page.locator("#table");
@@ -134,13 +155,14 @@ it("validates the seed, restarts reproducibly and chooses fresh worlds on random
     await waitForTurn(page, 1);
     expect(await seed.textContent()).toMatch(/^\d+$/);
     expect(await seed.textContent()).not.toBe("42");
+    await checkTowns(page, Number(await seed.textContent()));
     expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("true");
     await page.reload();
     await waitForTurn(page, 1);
     expect(await seed.textContent()).toMatch(/^\d+$/);
     expect(await seed.textContent()).not.toBe(firstSeed);
   });
-}, 30_000);
+}, 50_000);
 
 it.each([1280, 390])("links the map, price history and market table at %ipx", async width => {
   await openPage(width, async page => {
@@ -152,7 +174,9 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     const price = page.locator("#price");
     const name = page.locator("#city-name");
     const html = page.locator("html");
-    const advance = createSimulation(42);
+    const world = generateWorld(42);
+    const home = world.towns[0]!, neighbor = world.towns[1]!;
+    const advance = createSimulation(42, world);
     const first = advance();
     const second = advance();
     await openAtlas(page);
@@ -166,42 +190,78 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     expect(await html.getAttribute("lang")).toBe("en");
     expect(await page.locator("#send, #gold, #quantity, #reset, #results").count()).toBe(0);
     expect(await page.locator("svg#history, #history svg").first().isVisible()).toBe(true);
-    await click("city-capital");
+    const map = page.locator("#land canvas.valley");
+    expect(await map.isVisible()).toBe(true);
+    // Sample the painted terrain without a pixel-perfect screenshot dependency.
+    expect(await map.evaluate(el => {
+      const sample = document.createElement("canvas");
+      const ctx = sample.getContext("2d")!;
+      ctx.drawImage(el as HTMLCanvasElement, 0, 0, 16, 9);
+      return new Set(new Uint32Array(ctx.getImageData(0, 0, 16, 9).data.buffer)).size;
+    })).toBeGreaterThan(8);
+    expect(await page.locator("#goods button[data-good]").count()).toBe(goods.length);
+    await click("city-" + home.id);
     await click("good-food");
-    expect(await name.innerText()).toContain("Highcourt");
-    const food = first.markets.capital.food;
+    expect(await name.innerText()).toContain(home.name.en);
+    const food = first.markets[home.id]!.food;
     expect(await price.innerText()).toBe(food.price.toFixed(2));
-    expect(await page.locator("#exchange").innerText()).toContain(food.imported.toFixed(1));
-    for (const city of ["farm", "forest", "forge"] as const) {
-      const { imported, exported } = first.markets[city].food;
-      const road = page.locator("#flow-" + city);
-      expect(await road.isVisible()).toBe(imported !== exported);
-      if (imported !== exported) {
-        expect(await road.evaluate(el => el.classList.contains("reverse"))).toBe(imported > exported);
+    const exchange = await page.locator("#exchange").innerText();
+    expect(exchange).toContain(food.imported.toFixed(1));
+    expect(exchange).toContain(food.exported.toFixed(1));
+    await checkCargo(page, first, "food");
+    const layer = page.locator("#layer");
+    const labels = new Set<string>();
+    for (const mode of ["geography", "resources", "population", "production", "prices", "prosperity", "infrastructure", "trade"]) {
+      await layer.selectOption(mode);
+      expect(await layer.inputValue()).toBe(mode);
+      labels.add(await page.locator("#markers").textContent() ?? "");
+      const town = first.settlements[home.id]!;
+      const badge = page.locator(`#city-${home.id} small`);
+      if (mode === "resources") {
+        expect(await page.locator("#development").isVisible()).toBe(true);
+        expect(await page.locator("#development .bars").count()).toBe(9);
+        expect(await page.locator("#development .progress strong").innerText()).toBe((town.works * 100).toFixed(1) + "%");
       }
+      if (mode === "population") expect(await badge.innerText()).toBe(String(town.population));
+      if (mode === "infrastructure") {
+        const capacities = world.roads.flatMap((r,i) => r.from === home.id || r.to === home.id ?
+          [first.roadCapacity[i]!.toFixed(1)] : []);
+        expect(await page.locator("#development section:last-child b").allInnerTexts()).toEqual(capacities);
+      }
+      if (mode === "production") expect(await badge.innerText()).toBe(food.produced.toFixed(1));
     }
-    for (const metric of ["stock", "traded", "produced"] as const) {
+    expect(labels.size).toBeGreaterThan(1);
+    await checkCargo(page, first, "food");
+    for (const metric of ["stock", "traded", "produced", "used"] as const) {
       await click("metric-" + metric);
-      expect(await page.locator("#cell-capital-food").innerText()).toBe(food[metric].toFixed(1));
+      expect(await page.locator(`#cell-${home.id}-food`).innerText()).toBe(food[metric].toFixed(1));
     }
     await click("metric-price");
     expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("false");
     await click("step");
-    expect(await price.innerText()).toBe(second.markets.capital.food.price.toFixed(2));
+    expect(await price.innerText()).toBe(second.markets[home.id]!.food.price.toFixed(2));
+    await checkCargo(page, second, "food");
     await click("back");
     await fits();
 
-    await click("city-forest");
+    await click("city-" + neighbor.id);
     await click("good-tools");
-    expect(await page.locator("#city-forest").getAttribute("aria-pressed")).toBe("true");
-    expect(await name.innerText()).toContain("Pinewood");
-    expect(await price.innerText()).toBe(first.markets.forest.tools.price.toFixed(2));
-    await click("city-capital");
-    await click("cell-forest-wood");
-    expect(await name.innerText()).toContain("Pinewood");
-    expect(await price.innerText()).toBe(first.markets.forest.wood.price.toFixed(2));
+    expect(await page.locator("#city-" + neighbor.id).getAttribute("aria-pressed")).toBe("true");
+    expect(await name.innerText()).toContain(neighbor.name.en);
+    expect(await price.innerText()).toBe(first.markets[neighbor.id]!.tools.price.toFixed(2));
+    await checkCargo(page, first, "tools");
+    expect(await page.locator("#chain button").evaluateAll(nodes =>
+      nodes.map(n => n.getAttribute("data-good")))).toEqual(["wood", "iron", "copper", "tools", "tools", "stone"]);
+    await page.locator('#chain button[data-good="iron"]').click();
+    expect(await page.locator("#good-iron").getAttribute("aria-pressed")).toBe("true");
+    expect(await price.innerText()).toBe(first.markets[neighbor.id]!.iron.price.toFixed(2));
+    await checkCargo(page, first, "iron");
+    await click("city-" + home.id);
+    await click(`cell-${neighbor.id}-wood`);
+    expect(await name.innerText()).toContain(neighbor.name.en);
+    expect(await price.innerText()).toBe(first.markets[neighbor.id]!.wood.price.toFixed(2));
     await page.locator("#seek").press("End");
-    expect(await price.innerText()).toBe(second.markets.forest.wood.price.toFixed(2));
+    expect(await price.innerText()).toBe(second.markets[neighbor.id]!.wood.price.toFixed(2));
 
     await click("zoom-in");
     expect(await page.locator("#zoom-out").isEnabled()).toBe(true);
@@ -209,7 +269,7 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     expect(await page.locator("#zoom-out").isDisabled()).toBe(true);
     await click("lang-ru");
     expect(await html.getAttribute("lang")).toBe("ru");
-    expect(await name.innerText()).toMatch(/[А-Яа-я]/);
+    expect(await name.innerText()).toContain(neighbor.name.ru);
     await fits();
     await page.reload();
     await waitForTurn(page, 1);
@@ -226,7 +286,7 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     await page.waitForURL(root + "research.html");
     await page.locator("#showcase-title").waitFor();
   });
-}, 30_000);
+}, 50_000);
 
 it.each(["?m4=x", "#chapter-m3"])("keeps the original viewer deep link %s", async suffix => {
   await openPage(1280, async page => {
