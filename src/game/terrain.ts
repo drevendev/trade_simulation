@@ -318,37 +318,59 @@ function waterways(c: Pen, rivers: Point[][], random: Random, noise: ReturnType<
   return water;
 }
 
-function roadsAndBridges(c: Pen, roads: Geography["roads"], water: Path2D) {
-  const routes = new Path2D();
-  for (const road of roads) {
-    routes.moveTo(road.points[0]!.x, road.points[0]!.y);
-    for (const p of road.points) routes.lineTo(p.x,p.y);
-  }
-  const coat = (width: number, color: string) => {
-    c.strokeStyle = color;
-    c.lineWidth = width;
-    c.stroke(routes);
+// The terrain is immutable. Keep it free of roads so seeking backwards
+// restores the original woodland, including at the sites of future bridges.
+function roadPainter(canvas: HTMLCanvasElement, background: HTMLCanvasElement, world: Geography, water: Path2D) {
+  const c = canvas.getContext("2d", { alpha: false })!;
+  c.scale(canvas.width / world.width, canvas.height / world.height);
+  c.lineCap = c.lineJoin = "round";
+  const paths = world.roads.map(road => {
+    const path = new Path2D();
+    for (const p of road.points) path.lineTo(p.x,p.y);
+    return path;
+  });
+  let previous: string | undefined;
+  return (capacity: number[]) => {
+    // At most a quarter of a map pixel per step. No canvas work for price
+    // changes, zoom, hover or a small capacity change in the same interval.
+    const widths = capacity.map(value => value > 0 ? 2 + Math.round(Math.min(32,value) * .75)/4 : 0);
+    const key = widths.join(",");
+    if (previous === key) return;
+    previous = key;
+    c.drawImage(background, 0, 0, world.width, world.height);
+    const coat = (offset: number, color: string, dash: number[] = []) => {
+      c.strokeStyle = color;
+      c.setLineDash(dash);
+      paths.forEach((path, i) => {
+        const width = widths[i]!;
+        if (width <= 0 || width + offset <= 0) return;
+        c.lineWidth = width + offset;
+        c.stroke(path);
+      });
+    };
+    // Fine earth tracks gradually gain a bright paved centre. The final
+    // strokes are clipped to the channel and form timber bridge decking.
+    coat(3.5, "#fff3c897");
+    coat(0, "#684628");
+    coat(-1.6, "#d99958");
+    coat(-3.2, "#f9d99d");
+    c.save();
+    c.clip(water);
+    c.lineCap = "butt";
+    coat(2.4, "#392f23");
+    coat(0, "#8e6446");
+    coat(0, "#e8c599", [2.5, .85]);
+    c.restore();
   };
-  coat(8, "#fff3c87a");
-  coat(5.5, "#684628");
-  coat(3.9, "#db995c");
-  coat(2.5, "#f7d291");
-  c.save();
-  c.clip(water);
-  c.lineCap = "butt";
-  coat(8, "#392f23");
-  coat(5.5, "#8e6446");
-  c.setLineDash([2.5, .85]);
-  coat(5.5, "#e8c599");
-  c.restore();
 }
 
-export function paintTerrain(canvas: HTMLCanvasElement, world: Geography): void {
-  const { seed, width, height, towns, roads, rivers, terrain } = world;
+export function paintTerrain(canvas: HTMLCanvasElement, world: Geography) {
+  const { seed, width, height, rivers, terrain } = world;
+  const towns = world.towns.filter(t => !t.frontier);
   const scale = Math.min(1.5, Math.max(1, canvas.clientWidth * devicePixelRatio / width));
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
-  const c = canvas.getContext("2d", { alpha: false })!;
+  const c = paper(canvas.width, canvas.height);
   c.scale(canvas.width / width, canvas.height / height);
   c.lineCap = c.lineJoin = "round";
   const random = ink(seed);
@@ -356,7 +378,7 @@ export function paintTerrain(canvas: HTMLCanvasElement, world: Geography): void 
   const { shore, siteAt } = landscape(c, world, noise, random);
   fields(c, world, random, noise);
 
-  // Reserve corridors and clearings before placing trees or rocky outcrops.
+  // Only inhabited sites at genesis and the riverbanks shape the clearings.
   const columns = Math.ceil(width / 4);
   const index = (x: number, y: number) => Math.floor(x/4) + Math.floor(y/4)*columns;
   const mask = new Uint8Array(columns * Math.ceil(height/4));
@@ -371,7 +393,6 @@ export function paintTerrain(canvas: HTMLCanvasElement, world: Geography): void 
   }
   const bank = 1, clear = 2;
   for (const {x,y} of towns) reserve(x, y, 35, clear);
-  for (const {points} of roads) for (const {x,y} of points) reserve(x, y, 10, clear);
   rivers.forEach((river,i) => river.forEach(({x,y}) => {
     reserve(x, y, i ? 19 : 27, bank);
     reserve(x, y, i ? 7 : 12, clear);
@@ -408,5 +429,5 @@ export function paintTerrain(canvas: HTMLCanvasElement, world: Geography): void 
     const size = (.3 + random()*.32) * (pine ? 1.3 : 1);
     c.drawImage(trees.canvas, stamp*44,0,44,58, px-10*size, py-25*size, size*22, size*29);
   }
-  roadsAndBridges(c, roads, water);
+  return roadPainter(canvas, c.canvas, world, water);
 }

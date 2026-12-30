@@ -20,7 +20,18 @@ export interface Market {
   exported: number;
 }
 
+export interface WorldEvent {
+  kind: "founding" | "migration" | "abandonment" | "return" | "road" | "disuse" | "growth" | "decline";
+  from: City;
+  to: City;
+  people: number;
+  reason: "land" | "jobs" | "supply" | "trade" | "upkeep" | "resources";
+}
+
 export interface Settlement {
+  state: "wild" | "active" | "ruins";
+  founded: number;
+  netMigration: number;
   population: number;
   cash: number;
   prosperity: number;
@@ -42,6 +53,7 @@ export interface Frame {
   markets: Record<City, Record<Good, Market>>;
   settlements: Record<City, Settlement>;
   cargo: Cargo[];
+  events: WorldEvent[];
   roadCapacity: number[];
 }
 

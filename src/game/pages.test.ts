@@ -45,11 +45,15 @@ async function waitForTurn(page: Page, turn: number) {
 
 async function checkTowns(page: Page, seed: number) {
   const { towns } = generateWorld(seed);
-  expect(await page.locator("#markers .pin").count()).toBe(towns.length);
-  expect(await page.locator("#table tbody tr").count()).toBe(towns.length);
-  for (const { id, name } of towns) {
-    expect(await page.locator("#city-" + id).count()).toBe(1);
-    expect(await page.locator("#row-" + id).textContent()).toContain(name.en);
+  const founders = towns.filter(t => !t.frontier);
+  expect(await page.locator("#markers .pin:visible").count()).toBe(founders.length);
+  expect(await page.locator("#table tbody tr:visible").count()).toBe(founders.length);
+  expect(await page.locator("#market-count").innerText()).toBe(String(founders.length));
+  for (const { id, name, frontier } of towns) {
+    expect(await page.locator("#city-" + id).isVisible()).toBe(!frontier);
+    const row = page.locator("#row-" + id);
+    expect(await row.isVisible()).toBe(!frontier);
+    if (!frontier) expect(await row.textContent()).toContain(name.en);
   }
 }
 
@@ -164,6 +168,124 @@ it("validates the seed, restarts reproducibly and chooses fresh worlds on random
   });
 }, 50_000);
 
+it("keeps the worker and the source on the same routes past the first 100 turns", async () => {
+  await openPage(1280, async page => {
+    await openAtlas(page);
+    // Compare discrete decisions. Native exp can vary in the final bit of a price.
+    const observed = await page.evaluate(async url => {
+      const worker = new Worker(url);
+      const log: string[][] = [];
+      try {
+        return await new Promise<string[][]>((resolve, reject) => {
+          worker.onerror = event => reject(Error(event.message));
+          worker.onmessage = ({ data }: MessageEvent<Frame>) => {
+            log.push(data.cargo.map(c => [c.from,c.to,c.good].join("/")).sort());
+            if (data.turn === 120) resolve(log);
+            else worker.postMessage(null);
+          };
+          worker.postMessage(42);
+        });
+      } finally {
+        worker.terminate();
+      }
+    }, page.workers()[0]!.url());
+    const next = createSimulation(42);
+    expect(observed).toHaveLength(120);
+    for (const shipments of observed) {
+      const expected = next();
+      expect(shipments, "Turn " + expected.turn).toEqual(
+        expected.cargo.map(c => [c.from,c.to,c.good].join("/")).sort());
+    }
+  });
+}, 60_000);
+
+it("revisits a founding, its migration and road without leaking them into earlier turns", async () => {
+  const world = generateWorld(42);
+  const advance = createSimulation(42, world);
+  let first = advance();
+  while (first.turn < 96 && !first.events.some(e => e.kind === "founding")) first = advance();
+  const founding = first.events.find(e => e.kind === "founding");
+  if (!founding) throw Error("Seed 42 has no founding in its first two years");
+  const { from, to, people } = founding;
+  const destination = world.towns.find(t => t.id === to)!;
+  expect(destination.frontier).toBe(true);
+  const route = world.roads.findIndex(r =>
+    (r.from === from && r.to === to) || (r.from === to && r.to === from));
+  expect(first.roadCapacity[route]).toBeGreaterThan(0);
+  const points = world.roads[route]!.points;
+  await openPage(1280, async page => {
+    await openAtlas(page);
+    await startSeed(page, 42);
+    const pin = page.locator("#city-" + to);
+    const row = page.locator("#row-" + to);
+    const road = page.locator("#flow-" + route);
+    const layer = page.locator("#layer");
+    const entry = page.locator(`#entries [data-event="founding"][data-focus="${to}"]`);
+    const migrants = page.locator(`.migration[data-from="${from}"][data-to="${to}"]`);
+    // Sample the base artwork separately from the infrastructure overlay.
+    const surface = () => page.locator("canvas.valley").evaluate((el, point) => {
+      const canvas = el as HTMLCanvasElement;
+      const x = Math.round(point.x * canvas.width / 1672);
+      const y = Math.round(point.y * canvas.height / 941);
+      return [...canvas.getContext("2d")!.getImageData(x-4, y-4, 9, 9).data];
+    }, points[Math.floor(points.length/2)]!);
+    await layer.selectOption("infrastructure");
+    expect(await pin.isVisible()).toBe(false);
+    expect(await row.isVisible()).toBe(false);
+    expect(await road.isVisible()).toBe(false);
+
+    // Wait for each real worker response before advancing its host timer.
+    await page.locator("#speed-4").click();
+    for (let turn = 2; turn < first.turn; turn++) {
+      await page.clock.runFor(250);
+      await waitForTurn(page, turn);
+    }
+    const oldSurface = await surface();
+    await page.clock.runFor(250);
+    await waitForTurn(page, first.turn);
+    expect(await road.isVisible()).toBe(true);
+    expect(Number(await road.getAttribute("data-capacity"))).toBeCloseTo(first.roadCapacity[route]!, 6);
+    expect(await surface()).not.toEqual(oldSurface);
+    expect(await pin.isVisible()).toBe(true);
+    expect(await pin.getAttribute("data-camp")).toBe("true");
+    expect(await row.isVisible()).toBe(true);
+    await page.clock.runFor(250);
+    await waitForTurn(page, first.turn + 1);
+    await layer.selectOption("migration");
+    expect(await pin.locator("small").innerText()).toBe("+" + people);
+    await page.locator("#bulletin").click();
+    expect(await entry.getAttribute("data-jump")).toBe(String(first.turn));
+    expect(await entry.innerText()).toContain(destination.name.en);
+    expect(await entry.innerText()).toContain(String(people));
+    await entry.click();
+    await waitForTurn(page, first.turn);
+    expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("false");
+    expect(await layer.inputValue()).toBe("migration");
+    expect(await pin.getAttribute("aria-pressed")).toBe("true");
+    expect(await migrants.isVisible()).toBe(true);
+    expect(await pin.locator("small").innerText()).toBe("+" + people);
+    expect(await page.locator("#city-name").innerText()).toBe(destination.name.en);
+    expect(await page.locator("#development").innerText()).toContain("The market opens next turn.");
+
+    await page.locator("#back").click();
+    await waitForTurn(page, first.turn - 1);
+    expect(await pin.isVisible()).toBe(false);
+    expect(await row.isVisible()).toBe(false);
+    expect(await migrants.count()).toBe(0);
+    expect(await surface()).toEqual(oldSurface);
+    await page.locator("#bulletin").click();
+    expect(await entry.count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await layer.selectOption("infrastructure");
+    expect(await road.isVisible()).toBe(false);
+    await page.locator("#latest").click();
+    await waitForTurn(page, first.turn + 1);
+    expect(await pin.isVisible()).toBe(true);
+    expect(await row.isVisible()).toBe(true);
+    expect(await road.isVisible()).toBe(true);
+  });
+}, 60_000);
+
 it.each([1280, 390])("links the map, price history and market table at %ipx", async width => {
   await openPage(width, async page => {
     const click = (id: string) => page.locator("#" + id).click();
@@ -175,7 +297,8 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     const name = page.locator("#city-name");
     const html = page.locator("html");
     const world = generateWorld(42);
-    const home = world.towns[0]!, neighbor = world.towns[1]!;
+    const founders = world.towns.filter(t => !t.frontier);
+    const home = founders[0]!, neighbor = founders[1]!;
     const advance = createSimulation(42, world);
     const first = advance();
     const second = advance();
@@ -211,7 +334,7 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
     await checkCargo(page, first, "food");
     const layer = page.locator("#layer");
     const labels = new Set<string>();
-    for (const mode of ["geography", "resources", "population", "production", "prices", "prosperity", "infrastructure", "trade"]) {
+    for (const mode of ["geography", "resources", "population", "migration", "production", "prices", "prosperity", "infrastructure", "trade"]) {
       await layer.selectOption(mode);
       expect(await layer.inputValue()).toBe(mode);
       labels.add(await page.locator("#markers").textContent() ?? "");
@@ -223,8 +346,9 @@ it.each([1280, 390])("links the map, price history and market table at %ipx", as
         expect(await page.locator("#development .progress strong").innerText()).toBe((town.works * 100).toFixed(1) + "%");
       }
       if (mode === "population") expect(await badge.innerText()).toBe(String(town.population));
+      if (mode === "migration") expect(await badge.innerText()).toBe("");
       if (mode === "infrastructure") {
-        const capacities = world.roads.flatMap((r,i) => r.from === home.id || r.to === home.id ?
+        const capacities = world.roads.flatMap((r,i) => first.roadCapacity[i]! > 0 && (r.from === home.id || r.to === home.id) ?
           [first.roadCapacity[i]!.toFixed(1)] : []);
         expect(await page.locator("#development section:last-child b").allInnerTexts()).toEqual(capacities);
       }

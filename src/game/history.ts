@@ -10,7 +10,9 @@ function x(i: number, count: number) {
 export function spark(frames: Frame[], index: number, city: City, good: Good, metric: Metric): string {
   // When inspecting an earlier turn, keep later observations out of both
   // the polyline and its scale. Flat series stay centered.
-  const data = frames.slice(Math.max(0, index - 29), index + 1).map(f => f.markets[city]![good][metric]);
+  const founded = frames[index]!.settlements[city]?.founded ?? 0;
+  const data = frames.slice(Math.max(0, index - 29), index + 1)
+    .filter(f=>f.turn >= founded).map(f => f.markets[city]![good][metric]);
   const min = Math.min(...data);
   const max = Math.max(...data);
   const middle = (max + min) / 2;
@@ -58,10 +60,19 @@ export function graph(
   fmt: (n: number, places?: number) => string,
 ): string {
   const data = frames.map(f => f.markets[city]![good].price);
-  const { labels, places, y } = priceScale(data);
+  const active = frames.map(f=>(f.settlements[city]?.state ?? "active") === "active");
+  const { labels, places, y } = priceScale(data.filter((_,i)=>active[i]));
   const ticks = labels.map(n => fmt(n, places));
   const width = Math.max(...ticks.map(label => label.length)) + 1;
-  const line = data.map((v, i) => `${i === 0 ? "M" : "L"}${x(i, data.length).toFixed(2)} ${y(v)}`).join("");
+  // Prices have gaps before settlement and during abandonment. Never join
+  // a pre-departure quote to the price at the later resettlement.
+  const line = data.map((v, i) => !active[i] ? "" :
+    `${active[i-1] ? "L" : "M"}${x(i, data.length).toFixed(2)} ${y(v)}`).join("");
+  const fill = data.map((v,i)=>{
+    if (!active[i]) return "";
+    const u = x(i, data.length).toFixed(2);
+    return `${active[i-1] ? "" : "M"+u+" 100"}L${u} ${y(v)}${active[i+1] ? "" : "L"+u+" 100Z"}`;
+  }).join("");
   return `<div class="plot" style="margin-left:max(34px,${width}ch)">
     <div class="axis">${ticks.map(label => `<span>${label}</span>`).join("")}</div>
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -69,7 +80,7 @@ export function graph(
         <stop stop-color="#298571" stop-opacity=".24"/>
         <stop offset="1" stop-color="#298571" stop-opacity=".025"/>
       </linearGradient></defs>
-      ${data.length > 1 ? `<path class="area" style="fill:url(#price-fade)" d="${line}L100 100H0Z"/>` : ""}
+      ${data.length > 1 ? `<path class="area" style="fill:url(#price-fade)" d="${fill}"/>` : ""}
       <path class="series-line" d="${line}" vector-effect="non-scaling-stroke"/>
     </svg>
     <div class="vertical" style="left:${x(index, data.length)}%"><span style="top:${y(data[index]!)}%"></span></div>

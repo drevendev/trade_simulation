@@ -7,6 +7,7 @@ import { executeM5AutonomousRegionalTradeTick, type M5AutonomousRegionalTradeOpt
 import { buildInitialWorld, type WorldState } from "../simulation/worldState";
 import type { Geography, Town } from "./geography";
 import { goods, inputs, minerals, type Good, type Settlement } from "./model";
+import { advanceFrontier, initialFrontier, initialWorks, type Frontier } from "./frontier";
 
 // The engine settles in crowns. The atlas quotes smaller prices in pennies.
 // Modest wallet magnitudes keep multi-region payments within the engine's
@@ -80,7 +81,9 @@ export function endowment(town: Town, g: Good) {
 }
 
 export type Land = Pick<Geography, "seed" | "towns" | "roads">;
-export function openValley({ seed, towns, roads }: Land) {
+export type Valley = WorldState & { readonly frontier: Frontier };
+export function openValley(land: Land): Valley {
+  const { seed, towns, roads } = land;
   const variation = (key: string) => draw(seed, 0, key) * 2 - 1;
   const scenario: ScenarioDefinition = {
     id: "world", name: "Tradecraft", description: "Regional markets", version: "1", definitionPackId: pack.id,
@@ -93,7 +96,7 @@ export function openValley({ seed, towns, roads }: Land) {
     clans: [{ key: clan, name: "Valley", treasury: {}, preferences: {} }],
     geography: towns.map(t => ({
       key: region(t.id), name: t.name.en, controllerStateKey: state, settlementCurrencyKey: currency,
-      settlementLevel: .1 + .26 * (t.population - 78) / 67,
+      settlementLevel: t.frontier ? 0 : initialWorks(t.population),
       infrastructure: Object.fromEntries(goods.map(g => [g, 1])),
       climateHabitabilityInputs: { fertility: t.resources.grain, forest: t.resources.wood },
       deposits: minerals.map(g => ({
@@ -114,31 +117,26 @@ export function openValley({ seed, towns, roads }: Land) {
     })),
     cohorts: towns.map(t => ({
       key: "cohort:" + t.id, regionKey: region(t.id), clanKey: clan, ageBand: "WORKING", stratum: "WORKING_MIDDLE",
-      laborCategory: "GENERAL", population: t.population, wallet: { [currency]: t.population * 2000 / pennies }, householdInventory: {},
+      laborCategory: "GENERAL", population: t.frontier ? 0 : t.population,
+      wallet: { [currency]: t.frontier ? 0 : t.population * 2000 / pennies }, householdInventory: {},
       healthIndex: 1, prosperityEma: .85, essentialSatisfactionEma: 1, realIncomePerCapitaEma: 10,
       employmentRateEma: 1, migrationPressureEma: 0, mobilityAccumulator: 0, wageSignal: 10,
     })),
     productionUnits: towns.flatMap(t => goods.map(g => ({
       key: "unit:" + t.id + "-" + g, regionKey: region(t.id), recipeId: "recipe:" + g,
-      owner: { type: "CLAN" as const, key: clan }, status: "ACTIVE" as const,
-      wallet: { [currency]: 3_000_000 / pennies }, wageOffer: 15 / pennies, inputInventory: ingredients(g, t.population / 100), outputInventory: {},
-      installedCapital: t.population / 100 * (1.45 + .72 * endowment(t,g) + .06 * variation("capital:" + t.id + g)),
+      owner: { type: "CLAN" as const, key: clan }, status: t.frontier ? "MOTHBALLED" as const : "ACTIVE" as const,
+      wallet: { [currency]: t.frontier ? 0 : 3_000_000 / pennies }, wageOffer: 15 / pennies,
+      inputInventory: t.frontier ? {} : ingredients(g, t.population / 100), outputInventory: {},
+      installedCapital: t.frontier ? 0 : t.population / 100 * (1.45 + .72 * endowment(t,g) + .06 * variation("capital:" + t.id + g)),
       condition: 1,
     }))),
   };
   const config = createDefaultSimulationConfig();
-  return buildInitialWorld(scenario, pack, {
+  const world = buildInitialWorld(scenario, pack, {
     ...config, population: { ...config.population, minHouseholdCashPerCapita: 0, liquidityFloorShare: 0 },
     production: { ...config.production, maxInputCriticality: 1, inputCoverageTicks: .85 },
   }, seed);
-}
-
-function links(world: WorldState, land: Land) {
-  const levels = new Map([...world.regions.values()].map(r => [cityOf(r.seed.key), r.seed.settlementLevel]));
-  return land.roads.map(road => {
-    const quality = (levels.get(road.from)! + levels.get(road.to)!) / 2;
-    return Math.max(.4, Math.min(1, .77 - road.distance / 2200 + .38 * quality));
-  });
+  return { ...world, frontier: initialFrontier(land) };
 }
 
 function routes(world: WorldState, land: Land, quality: number[]): M5AutonomousRegionalTradeOptions {
@@ -164,7 +162,7 @@ function routes(world: WorldState, land: Land, quality: number[]): M5AutonomousR
       const ratio = prices.get(to)!.get(id)! / prices.get(from)!.get(id)!;
       return { from: ratio > 1 ? from : to, to: ratio > 1 ? to : from,
         score: Math.abs(Math.log(ratio)) * quality[i]!, factor: quality[i]! };
-    }).sort((a,b) => b.score - a.score);
+    }).filter(lane => lane.factor > 0).sort((a,b) => b.score - a.score);
     const sellers = new Set<string>(), buyers = new Set<string>();
     for (const lane of candidates) {
       if (sellers.has(lane.from) || buyers.has(lane.to)) continue;
@@ -184,7 +182,7 @@ function routes(world: WorldState, land: Land, quality: number[]): M5AutonomousR
         targetInventoryCoverageTicks: market.targetInventoryCoverageTicks!, minimumPrice: .5 / pennies, maximumPrice: 60 / pennies,
       },
     },
-    scorePolicy: { tradeProfitWeight: 1, shortageWeight: 1, minimumTradeScore: 0, maximumShortagePremiumShare: .25 },
+    scorePolicy: { tradeProfitWeight: 1, shortageWeight: 0, minimumTradeScore: .12, maximumShortagePremiumShare: 0 },
     transportFeeCostPolicy: { minimumConditionForCost: .01, maximumConditionCostMultiplier: 10 },
     infrastructureFactors: new Map([...direction].map(([id, key]) => [id, factors.get(key)!])),
     phase1TradeLawProvider: query => permits.get(direction.get(query.linkId)! + query.goodId),
@@ -204,7 +202,10 @@ function workingSeason(world: WorldState, tick: number): WorldState {
       const season = Math.sin(2 * Math.PI * (tick / 48 + i / 8));
       const weather = draw(world.seed, Math.floor(tick / 4), site.seed.key + g) - .5;
       const relative = prices.get(goodId(g))! * pennies / industries[g].price;
-      return [g, Math.max(.25, Math.min(1, .63 + .16 * season + .2 * weather + .6 * Math.log(relative) + .13 * site.seed.settlementLevel))];
+      // Quantize the seasonal signal, never money or goods. Native sin and
+      // log can otherwise differ in their last bit between JS engines.
+      const capacity = .63 + .16 * season + .2 * weather + .6 * Math.log(relative) + .13 * site.seed.settlementLevel;
+      return [g, Math.max(.25, Math.min(1, Math.round(capacity * 1e8) / 1e8))];
     }));
     regions.set(id, { ...site, seed: { ...site.seed, infrastructure } });
   }
@@ -225,15 +226,19 @@ export function develop(town: Town, population: number, works: number, prosperit
   const next = Math.max(0, Math.min(1, works + (built - upkeep) * .035));
   // Seasonal population review. Housing limits settlement size even in a boom.
   const housing = town.population * (.79 + next * .68);
-  const target = Math.max(.56 * town.population, housing * (1 + 1.1 * (welfare - .87)));
-  const growth = tick % 12 ? 0 : Math.round((target - population) * .15);
+  const target = housing * (1 + 1.1 * (welfare - .87));
+  const limit = Math.max(1, Math.round(population * .025));
+  const growth = tick % 12 ? 0 : Math.max(-limit, Math.min(limit, Math.round((target - population) * .15)));
   return { population: population + growth, growth, works: next, prosperity: welfare,
     stage: Math.min(4, Math.floor(next * 5)), coverage };
 }
 
-export function advanceValley(previous: WorldState, tick: number, land: Land) {
+export function advanceValley(previous: Valley, tick: number, land: Land) {
   const opening = workingSeason(previous, tick);
-  const quality = links(opening, land);
+  const quality = previous.frontier.roads.map((road, i) => {
+    const { from, to } = land.roads[i]!;
+    return previous.frontier.sites[from]!.draining || previous.frontier.sites[to]!.draining ? 0 : road.factor;
+  });
   const result = executeM5AutonomousRegionalTradeTick(opening, tick, (world, context) =>
     context.phase !== 1 ? context : {
       ...context,
@@ -241,23 +246,22 @@ export function advanceValley(previous: WorldState, tick: number, land: Land) {
     }, (_phase, world) => world, routes(opening, land, quality));
   if (result.reconciliationErrors !== null) throw Error(JSON.stringify(result.reconciliationErrors));
   const { world, context } = result;
-  const regions = new Map(world.regions);
-  const cohorts = new Map(world.cohorts);
   const settlements: Record<string, Settlement> = {};
   for (const execution of context.householdConsumptionExecutions!) {
-    const household = cohorts.get(execution.cohortId)!;
-    const site = [...regions.values()].find(r => r.seed.key === household.seed.regionKey)!;
+    const household = world.cohorts.get(execution.cohortId)!;
+    const site = [...world.regions.values()].find(r => r.seed.key === household.seed.regionKey)!;
     const city = cityOf(site.seed.key);
     const town = land.towns.find(t => t.id === city)!;
     const met = (g: Good) => execution.categories.find(c => c.categoryId === industries[g].need)!.coverage;
     const change = develop(town, household.seed.population, site.seed.settlementLevel, household.seed.prosperityEma,
       { food: met("food"), cloth: met("cloth"), stone: met("stone"), tools: met("tools") }, tick);
-    settlements[city] = {
-      ...change, cash: [...household.wallet.values()].reduce((a,b) => a+b, 0) * pennies / change.population,
-    };
-    regions.set(site.regionId, { ...site, seed: { ...site.seed, settlementLevel: change.works } });
-    cohorts.set(household.cohortId, { ...household, seed: { ...household.seed,
-      population: change.population, prosperityEma: change.prosperity } });
+    settlements[city] = { ...change, state: "active", founded: previous.frontier.sites[city]!.founded,
+      netMigration: 0, cash: 0 };
   }
-  return { world: { ...world, cohorts, regions }, context, settlements, roadCapacity: quality.map(f => f * 32) };
+  const next = advanceFrontier(world, previous.frontier, land, settlements, tick);
+  for (const household of next.world.cohorts.values()) {
+    const s = settlements[cityOf(household.seed.regionKey)]!;
+    s.cash = s.population ? [...household.wallet.values()].reduce((a,b) => a+b, 0) * pennies / s.population : 0;
+  }
+  return { ...next, context, settlements, roadCapacity: next.world.frontier.roads.map(r => r.factor * 32) };
 }

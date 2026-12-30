@@ -1,0 +1,39 @@
+/* Only known settlements appear on the atlas. Ruins keep a full hit target. */
+.pin[hidden],
+.pin[data-state=ruins]:not([aria-pressed=true]) .label { display: none }
+.pin[data-state=ruins] .settlement { width: clamp(36px,5.9cqw,82px) }
+.pin[data-state=ruins]:is(:focus-visible,:hover) .town-art {
+  filter: drop-shadow(0 1px 2px #fffbee) drop-shadow(0 0 3px #fffbee);
+}
+#land .pin[data-state=ruins]::before { width: 92%; background: none; opacity: 1 }
+.pin[data-camp=true]:not([aria-pressed=true]) .label { color: #69360f; background: #fff3d4 }
+
+/* Gold routes describe people moving between settlements. The count stays
+   upright and at normal text size when the map is magnified. */
+#land[data-layer=migration] .valley { filter: saturate(.67) brightness(1.05) }
+#land[data-layer=migration] .pin[data-net=gain]:not([aria-pressed=true]) small { color: #086345 }
+#land[data-layer=migration] .pin[data-net=loss]:not([aria-pressed=true]) small { color: #aa4523 }
+.migration .trail-edge { stroke: #fff9e2; stroke-width: 10px }
+.migration .trail { stroke: #80501d; stroke-width: 6.5px }
+.migration .footsteps { stroke: #ffce58; stroke-width: 5px; stroke-dasharray: 8 13 }
+.travel-arrow { fill: #fbbc3e; stroke: #683b0b; stroke-width: 3px; paint-order: stroke }
+#journeys { position: absolute; inset: 0; pointer-events: none }
+.party {
+  position: absolute; display: flex; align-items: center; gap: .32em;
+  transform: translate(-50%,-50%) scale(var(--unzoom));
+  padding: .18em .55em .22em; border: 1px solid #774218; border-radius: 1em;
+  background: #ffda7c; color: #513211; box-shadow: 0 0 0 1.5px #fff7da,0 2px 6px #69370650;
+  font-size: clamp(11px,1.42cqw,16px); font-weight: 700;
+}
+.party .icon { width: 1.14em; height: 1.14em; stroke-width: 2.2px }
+@container (max-width:680px) {
+  .party { gap: .2em; padding: 1px 4px; font-size: 10px }
+  .migration .trail-edge { stroke-width: 15px }
+  .migration .trail { stroke-width: 10px }
+  .migration .footsteps { stroke-width: 8px; stroke-dasharray: 10 18 }
+  .travel-arrow { transform-box: fill-box; transform-origin: center; scale: 1.35 }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .playing .migration .footsteps { animation: walk 1.25s infinite linear }
+  @keyframes walk { to { stroke-dashoffset: -84 } }
+}

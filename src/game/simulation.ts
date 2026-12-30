@@ -5,7 +5,7 @@ import { advanceValley, cityOf, goodId, openValley, pennies, type Land } from ".
 
 // Only the worker keeps the authoritative world. The atlas receives
 // current-turn receipts and closing balances, never forecasts.
-export function project({ world, context, settlements, roadCapacity }: ReturnType<typeof advanceValley>): Frame {
+export function project({ world, context, settlements, roadCapacity, events }: ReturnType<typeof advanceValley>): Frame {
   const markets: Frame["markets"] = {};
   for (const local of world.markets.values()) {
     const city = cityOf(local.seed.regionKey);
@@ -36,10 +36,14 @@ export function project({ world, context, settlements, roadCapacity }: ReturnTyp
     const household = world.cohorts.get(execution.cohortId)!;
     const local = markets[cityOf(household.seed.regionKey)]!;
     for (const g of goods) {
-      const id = goodId(g);
-      local[g].used += execution.consumedByGood[id] ?? 0;
-      local[g].stock += household.householdInventory.get(id) ?? 0;
+      local[g].used += execution.consumedByGood[goodId(g)] ?? 0;
     }
+  }
+  // Settlers carry their goods with them when a new cohort starts after
+  // Phase 9. Stocks belong to the closing household, use to the consumer.
+  for (const household of world.cohorts.values()) {
+    const local = markets[cityOf(household.seed.regionKey)]!;
+    for (const g of goods) local[g].stock += household.householdInventory.get(goodId(g)) ?? 0;
   }
   const cargo: Cargo[] = [];
   for (const shipment of world.shipments?.values() ?? []) {
@@ -50,7 +54,7 @@ export function project({ world, context, settlements, roadCapacity }: ReturnTyp
     markets[to]![good].imported += shipment.quantity;
     cargo.push({ from, to, good, quantity: shipment.quantity });
   }
-  return { turn: context.tick, markets, settlements, cargo, roadCapacity };
+  return { turn: context.tick, markets, settlements, cargo, roadCapacity, events };
 }
 
 export function createSimulation(seed: number, land: Land = generateWorld(seed)) {

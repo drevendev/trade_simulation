@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { generateWorld } from "./geography";
+import { initialFrontier } from "./frontier";
 
 describe("Procedural geography", () => {
   it("recreates the entire map from its seed without sampling-order dependence", () => {
@@ -12,18 +13,27 @@ describe("Procedural geography", () => {
     for (const p of map.towns) expect(lookup(p.x, p.y)).toEqual(terrain(p.x, p.y));
   });
 
-  it("builds a connected network of well-spaced land settlements", () => {
+  it("connects the original towns independently of future settlement sites", () => {
     const counts = new Set<number>();
+    const emptySites = new Set<number>();
     // Cover every settlement count, plus a world where a coastal road must
     // detour inland (24) and the upper boundary of the seed control.
     for (const seed of [0, 1, 2, 3, 4, 6, 15, 22, 24, 28, 0xffff_ffff]) {
-      const { towns, roads, width, height, rivers, terrain } = generateWorld(seed);
-      counts.add(towns.length);
-      expect(towns.length).toBeGreaterThanOrEqual(4);
-      expect(towns.length).toBeLessThanOrEqual(12);
+      const world = generateWorld(seed);
+      const { towns, roads, width, height, rivers, terrain } = world;
+      const initial = initialFrontier(world);
+      const founders = towns.filter(t => !t.frontier);
+      const frontier = towns.filter(t => t.frontier);
+      counts.add(founders.length);
+      emptySites.add(frontier.length);
+      expect(founders.length).toBeGreaterThanOrEqual(4);
+      expect(founders.length).toBeLessThanOrEqual(8);
+      expect([3,4]).toContain(frontier.length);
+      expect(towns[0]!.frontier).toBe(false);
       expect(new Set(towns.map(t => t.name.en)).size).toBe(towns.length);
       expect(new Set(towns.map(t => t.name.ru)).size).toBe(towns.length);
       for (const town of towns) {
+        expect(initial.sites[town.id]!.state).toBe(town.frontier ? "wild" : "active");
         expect(Math.min(town.x, town.y, width - town.x, height - town.y)).toBeGreaterThan(130);
         expect(terrain(town.x, town.y).elevation).toBeGreaterThan(0);
         expect(town.name.ru).toMatch(/[А-Я]/);
@@ -46,18 +56,27 @@ describe("Procedural geography", () => {
       expect(land.some(p => p.elevation > .65)).toBe(true);
       expect(land.some(p => p.forest > .7)).toBe(true);
       expect(land.some(p => p.fertility > .8)).toBe(true);
-      const connected = new Set([towns[0]!.id]);
-      for (let i = 0; i < towns.length; i++) for (const { from, to } of roads) {
-        if (connected.has(from) || connected.has(to)) connected.add(from).add(to);
+      function reachable(paths: typeof roads) {
+        const connected = new Set([towns[0]!.id]);
+        for (let i = 0; i < towns.length; i++) for (const { from, to } of paths) {
+          if (connected.has(from) || connected.has(to)) connected.add(from).add(to);
+        }
+        return connected;
       }
-      expect(connected.size).toBe(towns.length);
-      for (const road of roads) {
+      const open = roads.filter((_,i) => initial.roads[i]!.factor > 0);
+      expect(reachable(open)).toEqual(new Set(founders.map(t => t.id)));
+      expect(reachable(roads)).toEqual(new Set(towns.map(t => t.id)));
+      for (const [i, road] of roads.entries()) {
+        if (frontier.some(t => t.id === road.from || t.id === road.to)) {
+          expect(initial.roads[i]!.factor).toBe(0);
+        }
         expect(towns.find(t => t.id === road.from)).toMatchObject(road.points[0]!);
         expect(towns.find(t => t.id === road.to)).toMatchObject(road.points.at(-1)!);
         expect(road.distance).toBeGreaterThan(180);
         expect(road.points.every(p => terrain(p.x, p.y).elevation >= 0), "seed " + seed).toBe(true);
       }
     }
-    expect(counts.size).toBe(9);
+    expect(counts).toEqual(new Set([4,5,6,7,8]));
+    expect(emptySites).toEqual(new Set([3,4]));
   });
 });

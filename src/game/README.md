@@ -19,15 +19,25 @@ in production and goods consumed by households. Trade counts local sales.
 Supply and demand show local offers and effective demand after dispatch.
 Prices and savings use pennies, with 100 pennies per crown.
 
-Switch layers to inspect geography, local resources, population, output,
-prices, prosperity or infrastructure. Open **Development** to compare
-needs met, construction and road capacity. Local abundance ranks a town's
-surroundings relative to other towns in this world. Zero denotes the
-lowest local yield. All towns have some capacity in every industry.
+Switch layers to compare geography, resources, output, prices, prosperity
+and infrastructure. **Development** shows household needs, construction,
+open road capacities and net migration over up to 48 turns. Resource
+abundance ranks the surveyed sites in this world. Zero marks the lowest
+local yield.
+
+On **Migration** and **Population**, gold arrows show moves over the last
+12 turns ending at the selected turn. Each count combines moves in the
+same direction. **Migration** labels show arrivals minus departures for
+each town over that same period.
+
+Open the [Chronicle](chronicle.ts) to see how the numbers of residents,
+towns and roads changed. Select an event to pause at that turn and focus
+on the town. The list covers the retained history up to the selected turn.
 
 The price chart holds up to 180 computed turns. Its vertical scale follows
 the visible range. The price change uses unrounded consecutive prices.
-Cell charts use up to 30 turns ending at the selected turn.
+Gaps mark periods without an active market. Cell charts use up to 30 turns
+ending at the selected turn, starting no earlier than the latest founding.
 
 Click the chart, drag the timeline or step to pause. **Latest** jumps to
 the last computed turn. Play advances through any intervening turns, then
@@ -36,13 +46,33 @@ and the arrow keys step. Choose 1×, 4× or 16× for a target of 1, 4 or 16
 turns per second. Hidden tabs and dialogs suspend autoplay. Reduced motion
 disables animated routes and seasonal transitions.
 
-## Scenario and limits
+## Experimental M8 scenario
 
 [The generator](geography.ts) builds a drainage network, elevation, forests,
-fertility and ore fields. It picks 4–12 spaced settlements on the mainland,
-samples the land around each site and connects them with roads that favour
-easier terrain. The seed also determines initial population, market prices
-and installed capital. Try 1, 42 and 28 for four, eight and twelve towns.
+fertility and ore fields. It starts with 4–8 towns and surveys 3–4 more
+sites where terrain permits. The seed fixes this finite pool, possible
+road routes, initial populations, prices and installed capital. Empty
+sites stay hidden until settlers arrive. Try seed 42 and follow the first
+founding in the Chronicle.
+
+[The frontier rules](frontier.ts) run after each economic turn. Residents
+compare prosperity, public works and crowding along open roads. A sustained
+advantage draws families to a neighbour. A town with at least 65 residents
+can send about 30% of them to settle a site once enough construction work
+has accumulated. Crowding and resource opportunities encourage expansion.
+Distance slows it down.
+
+Migrants carry their share of household cash and goods. The first settlers
+also transfer a share of workshop capital, cash and inventories. A struggling
+town can lose its last residents once pending shipments arrive. Its ruins
+remain selectable. Returning settlers reopen the existing workshops.
+
+Road capacity responds to traffic, upkeep, development and distance.
+Neglected routes can close. Price differences and construction supplies
+can bring a route back into use. New settlements open a road to their
+town of origin.
+
+## Production and limits
 
 [The scenario](valley.ts) creates a single currency, one working cohort and
 eight production units per town. Labour is required throughout. Each row
@@ -66,8 +96,7 @@ Every 12 turns, population adjusts toward a target based on housing and
 prosperity. A year lasts 48 turns.
 
 Workshop capacity responds to seasons, seeded local conditions, development
-and previous prices. Longer roads carry less, and development at both ends
-raises capacity. A town can book one incoming and one outgoing shipment per
+and previous prices. A town can book one incoming and one outgoing shipment per
 good per turn. Permits favour large prior price spreads along better roads.
 The trade phase checks actual quotes, stocks, demand, budgets and available
 capacity. The scenario omits taxes, shipping fees, equipment depreciation
@@ -90,6 +119,13 @@ or data fetch is needed. Use `npm run build:game -- --check` to verify the
 checked-in script, `npm run typecheck` for types and `npm test -- src/game`
 for conservation, deterministic restarts, charts and Chromium tests.
 The canonical library still builds with `npm run build`.
+
+For the [100-turn feature check](../../ROADMAP.md#feature-delivery), run
+`npm test -- src/game/feature.test.ts`. It runs seed 42 twice and compares
+every frame, checking assets, residents and the recipients of paid freight.
+Terrain yields and seasonal capacity use eight decimal places to keep
+small engine-dependent differences in terrain and weather functions out
+of trade decisions. This does not round inventories, wallets or payments.
 
 The GameDevelopmentPlatform route inspection helper at revision 484c9936
 provides incoming and outgoing partners for the selected town. It is copied

@@ -5,7 +5,9 @@ export interface Town extends Point {
   id: string;
   name: { en: string; ru: string };
   resources: Record<"grain" | "wood" | "stone" | "iron" | "copper", number>;
+  // Reference size for local employment and land. Frontier sites start unoccupied.
   population: number;
+  frontier: boolean;
 }
 export interface Road { from: string; to: string; points: Point[]; distance: number }
 interface Terrain { elevation: number; forest: number; fertility: number; ore: number }
@@ -137,7 +139,8 @@ const names = {
 const materials = Object.keys(names) as (keyof Town["resources"])[];
 
 function settle(draw: Draw, { terrain, inland }: ReturnType<typeof landscape>, rivers: Point[][]): Town[] {
-  const count = 4 + Math.floor(draw("count") * 9);
+  const initial = 4 + Math.floor(draw("count") * 5);
+  const count = initial + 3 + Math.floor(draw("frontier") * 2);
   const candidates = [];
   const channels = rivers.flat();
   for (let y = 152; y <= height - 145; y += 31) for (let x = 145; x <= width - 140; x += 31) {
@@ -184,7 +187,9 @@ function settle(draw: Draw, { terrain, inland }: ReturnType<typeof landscape>, r
   for (const key of materials) {
     const yields = sites.map(s => s.resources[key]);
     const lo = Math.min(...yields), hi = Math.max(...yields);
-    for (const site of sites) site.resources[key] = hi === lo ? 1 : (site.resources[key] - lo) / (hi - lo);
+    // Survey resolution keeps tiny differences in terrain math out of the economy.
+    for (const site of sites) site.resources[key] = hi === lo ? 1 :
+      Math.round(1e8 * (site.resources[key] - lo) / (hi - lo)) / 1e8;
   }
   const taken = new Set<string>();
   return sites.map((site, i) => {
@@ -192,7 +197,7 @@ function settle(draw: Draw, { terrain, inland }: ReturnType<typeof landscape>, r
     const options = ranked.flatMap(key => [...names[key]].filter(([en]) => !taken.has(en)));
     const [en,ru] = options[Math.floor(draw("name" + i) * Math.min(4, options.length))]!;
     taken.add(en);
-    return { ...site, id: "c" + i, name: { en, ru }, population: 78 + Math.floor(draw("population" + i) * 68) };
+    return { ...site, id: "c" + i, frontier: i >= initial, name: { en, ru }, population: 78 + Math.floor(draw("population" + i) * 68) };
   });
 }
 
@@ -247,7 +252,11 @@ function connect(towns: Town[], { terrain, inland }: ReturnType<typeof landscape
   // includes a spanning tree and permits short alternate trading routes.
   const roads: Road[] = [];
   for (const a of towns) for (const b of towns) {
-    if (a.id >= b.id || towns.some(p => p !== a && p !== b &&
+    if (a.id >= b.id) continue;
+    // Keep the original connected network even where an unoccupied site
+    // separates two founders. New links follow the surveyed mainland too.
+    const frontier = a.frontier || b.frontier;
+    if (towns.some(p => p !== a && p !== b && (frontier || !p.frontier) &&
       (p.x-a.x) * (p.x-b.x) + (p.y-a.y) * (p.y-b.y) <= 0)) continue;
     const points = route(a,b);
     const length = points.reduce((s,p,i) => i ? s + distance(p, points[i-1]!) : 0, 0);
