@@ -1,51 +1,78 @@
-import type { Frame, City, Good, Market } from "./recording";
+import type { Frame, City, Good } from "./model";
 
-export type Metric = "price" | "stock" | "traded";
-type Trace = { top: number; line: string; values: number[] };
-const cache = new Map<string, Trace>();
+export type Metric = "price" | "stock" | "traded" | "produced";
 
-// Scale each series once for the whole run. Scrubbing only moves the cursor.
-export function trace(frames: Frame[], city: City, good: Good, metric: Metric): Trace {
-  const key = city + good + metric;
-  const found = cache.get(key);
-  if (found) return found;
-  const data = frames.map(f => f.markets[city][good][metric]);
-  const peak = Math.max(...data);
-  const step = peak <= 2 ? .5 : peak <= 6 ? 1 : peak <= 20 ? 2 : 10;
-  const top = Math.ceil(peak / step) * step || 1;
-  const values = data.map(n => 100 - 100 * n / top);
-  const line = values.map((y,i) => `${i === 0 ? "M" : "L"}${i} ${y.toFixed(2)}`).join("");
-  const record = { top, values, line };
-  cache.set(key, record);
-  return record;
+// Coordinates in the current window. A new world has just one observation.
+function x(i: number, count: number) {
+  return count === 1 ? 50 : 100 * i / (count - 1);
 }
 
-// Short trailing window for cells. The first 30 turns stay in view at the
-// beginning of the run. The point marks exactly the turn printed beside it.
-export function spark(record: Trace, index: number) {
-  const start = Math.max(0, index - 29);
-  const window = record.values.slice(start, start + 30);
-  const min = Math.min(...window);
-  const range = Math.max(0.01, Math.max(...window) - min);
-  const y = (v: number) => (10 + 80 * (v - min) / range).toFixed(1);
-  const points = window.map((v,i) => `${10*i},${y(v)}`).join(" ");
-  return `<svg class="spark" viewBox="-4 0 298 100" preserveAspectRatio="none" aria-hidden="true">
-    <polyline points="${points}" fill="none" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
-    <circle cx="${10*(index-start)}" cy="${y(record.values[index]!)}" r="8" fill="var(--rust)"/>
+export function spark(frames: Frame[], index: number, city: City, good: Good, metric: Metric): string {
+  // When inspecting an earlier turn, keep later observations out of both
+  // the polyline and its scale. Flat series stay centered.
+  const data = frames.slice(Math.max(0, index - 29), index + 1).map(f => f.markets[city][good][metric]);
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const middle = (max + min) / 2;
+  const span = Math.max(.01, max - min);
+  const points = data.map((v, i) => ({
+    x: (2.9 * x(i, data.length)).toFixed(1),
+    y: (50 - 80 * (v - middle) / span).toFixed(1),
+  }));
+  const end = points.at(-1)!;
+  return `<svg class="spark" viewBox="-8 0 306 100" preserveAspectRatio="none" aria-hidden="true">
+    <polyline points="${points.map(p => p.x + "," + p.y).join(" ")}" fill="none" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+    <circle cx="${end.x}" cy="${end.y}" r="8" fill="var(--rust)"/>
   </svg>`;
 }
 
-export function graph(record: Trace, value: Market, frame: Frame, fmt: (n:number, places?:number) => string) {
-  const last = record.values.length;
-  const x = frame.turn - 1;
-  const percent = 100*x/(last-1);
-  return `<div class="plot">
-    <div class="axis"><span>${fmt(record.top,1)}</span><span>${fmt(record.top/2,record.top % 1 ? 2 : 1)}</span><span>0</span></div>
-    <svg viewBox="0 0 ${last-1} 100" preserveAspectRatio="none" aria-hidden="true">
-      <path class="area" d="${record.line} L${last-1} 100H0Z"/>
-      <path class="series-line" d="${record.line}" vector-effect="non-scaling-stroke"/>
+function priceScale(prices: number[]) {
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  // Leave room for the point at either extreme. Round outwards in multiples
+  // of two minor units so the middle label is exact at the same precision.
+  const pad = Math.max(.02, high * .005, (high - low) * .09);
+  const places = Math.max(0, Math.min(2, -Math.floor(Math.log10(pad))));
+  const step = 2 * 10 ** -places;
+  const bottom = Math.max(0, Math.floor((low - pad) / step) * step);
+  const top = Math.ceil((high + pad) / step) * step;
+  return {
+    places,
+    labels: [top, (top + bottom) / 2, bottom],
+    y: (price: number) => (100 * (top - price) / (top - bottom)).toFixed(2),
+  };
+}
+
+function turnLabels(frames: Frame[]) {
+  const last = frames.length - 1;
+  const count = last < 2 ? last + 1 : last < 6 || frames[last]!.turn >= 100_000 ? 3 : 4;
+  return Array.from({ length: count }, (_, n) => {
+    const i = Math.round(last * x(n, count) / 100);
+    const align = count === 1 ? 50 : n === 0 ? 0 : n === count - 1 ? 100 : 50;
+    return `<span style="position:absolute;left:${x(i, frames.length)}%;transform:translateX(-${align}%)">${frames[i]!.turn}</span>`;
+  }).join("");
+}
+
+export function graph(
+  frames: Frame[], index: number, city: City, good: Good,
+  fmt: (n: number, places?: number) => string,
+): string {
+  const data = frames.map(f => f.markets[city][good].price);
+  const { labels, places, y } = priceScale(data);
+  const ticks = labels.map(n => fmt(n, places));
+  const width = Math.max(...ticks.map(label => label.length)) + 1;
+  const line = data.map((v, i) => `${i === 0 ? "M" : "L"}${x(i, data.length).toFixed(2)} ${y(v)}`).join("");
+  return `<div class="plot" style="margin-left:max(34px,${width}ch)">
+    <div class="axis">${ticks.map(label => `<span>${label}</span>`).join("")}</div>
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="price-fade" x2="0" y2="1">
+        <stop stop-color="#298571" stop-opacity=".24"/>
+        <stop offset="1" stop-color="#298571" stop-opacity=".025"/>
+      </linearGradient></defs>
+      ${data.length > 1 ? `<path class="area" style="fill:url(#price-fade)" d="${line}L100 100H0Z"/>` : ""}
+      <path class="series-line" d="${line}" vector-effect="non-scaling-stroke"/>
     </svg>
-    <div class="vertical" style="left:${percent}%"><span style="top:${100-100*value.price/record.top}%"></span></div>
-    <div class="ticks"><span>1</span><span>${last/3}</span><span>${2*last/3}</span><span>${last}</span></div>
+    <div class="vertical" style="left:${x(index, data.length)}%"><span style="top:${y(data[index]!)}%"></span></div>
+    <div class="ticks">${turnLabels(frames)}</div>
   </div>`;
 }
