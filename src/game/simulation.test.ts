@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { generateWorld } from "./geography";
+import { splitStock } from "./frontier";
 import { goods, inputs, maxSeed, minerals, parseSeed } from "./model";
 import { createSimulation } from "./simulation";
 import { advanceValley, develop, goodId, openValley } from "./valley";
@@ -30,7 +31,7 @@ it("restarts a complete sequence from the seed and links both ends of in-flight 
     }
     for (const { id } of land.towns) {
       const settlement = frame.settlements[id]!;
-      expect(settlement.population).toBeGreaterThan(0);
+      expect(settlement.population > 0).toBe(settlement.state === "active");
       expect(Object.values(settlement.coverage).every(v => v >= 0 && v <= 1)).toBe(true);
       for (const good of goods) {
         const report = frame.markets[id]![good];
@@ -42,6 +43,55 @@ it("restarts a complete sequence from the seed and links both ends of in-flight 
     }
   }
 }, 30_000);
+
+it("moves savings and stock pro rata, carrying the exact remainder on final departure", () => {
+  const opening = new Map([["food", 13], ["cloth", 4]]);
+  const [left, received] = splitStock(opening, new Map([["cloth", 8]]), .25);
+  expect(left).toEqual(new Map([["food", 9.75], ["cloth", 3]]));
+  expect(received).toEqual(new Map([["food", 3.25], ["cloth", 9]]));
+  const [empty, total] = splitStock(left, received, 1);
+  expect([...empty.values()]).toEqual([0, 0]);
+  expect(total).toEqual(new Map([["food", 13], ["cloth", 12]]));
+  expect(opening.get("food")).toBe(13);
+});
+
+it.each([42, 28])("settles new land without creating a second endowment, seed %i", seed => {
+  const land = generateWorld(seed);
+  let world = openValley(land);
+  const { capital, cash } = balances(world);
+  const reserves = new Set(land.towns.filter(t => t.frontier).map(t => t.id));
+  expect(reserves.size).toBeGreaterThan(0);
+  for (const [i, road] of land.roads.entries()) {
+    expect(world.frontier.roads[i]!.factor > 0).toBe(!reserves.has(road.from) && !reserves.has(road.to));
+  }
+  for (const home of world.cohorts.values()) {
+    if (!reserves.has(home.seed.regionKey.slice("region:".length))) continue;
+    expect(home.seed.population).toBe(0);
+    expect(home.wallet.size).toBe(0);
+  }
+  for (const unit of world.productionUnits.values()) {
+    if (!reserves.has(unit.seed.regionKey.slice("region:".length))) continue;
+    expect(unit.status).toBe("MOTHBALLED");
+    expect(unit.installedCapital).toBe(0);
+    expect(unit.wallet.size + unit.inputInventory.size + unit.outputInventory.size).toBe(0);
+  }
+  for (let tick = 1; tick <= 120; tick++) {
+    const result = advanceValley(world, tick, land);
+    world = result.world;
+    const founding = result.events.find(event => event.kind === "founding");
+    if (!founding) continue;
+    expect(reserves.has(founding.to)).toBe(true);
+    expect(result.settlements[founding.to]).toMatchObject({
+      state: "active", founded: tick, population: founding.people, netMigration: founding.people,
+    });
+    expect(result.settlements[founding.from]!.netMigration).toBe(-founding.people);
+    const after = balances(world);
+    expect(after.cash).toBeCloseTo(cash, 5);
+    expect(after.capital).toBeCloseTo(capital, 8);
+    return;
+  }
+  throw Error("No settlement founded");
+}, 60_000);
 
 it("requires both stone and tools for development, with food and cloth supporting welfare", () => {
   const land = generateWorld(42);
@@ -89,13 +139,15 @@ function balances(world: WorldState) {
     expect(Math.min(...quantities)).toBeGreaterThanOrEqual(0);
     return quantities.reduce((a,b) => a+b, 0);
   });
-  return { cash: amounts.reduce((a,b) => a+b, 0), stock };
+  const capital = [...world.productionUnits.values()].reduce((sum, u) => sum + u.installedCapital, 0);
+  return { cash: amounts.reduce((a,b) => a+b, 0), stock, capital };
 }
 
 it("conserves cash and physical goods across paid dispatch, arrival, production and consumption past turn 300", () => {
   const land = generateWorld(1);
   let world = openValley(land);
-  const { cash, stock } = balances(world);
+  const { cash, stock, capital } = balances(world);
+  const seen = new Set<string>();
   const prices = new Set<string>();
   const sources = new Set<string>();
   const paid = new Set<string>();
@@ -107,6 +159,41 @@ it("conserves cash and physical goods across paid dispatch, arrival, production 
   for (let tick = 1; tick <= 360; tick++) {
     const result = advanceValley(world, tick, land);
     const { context } = result;
+    for (const event of result.events) {
+      seen.add(event.kind);
+      if (event.kind === "abandonment") {
+        expect(result.settlements[event.from]).toMatchObject({ state: "ruins", population: 0, cash: 0 });
+        for (const unit of result.world.productionUnits.values()) {
+          if (unit.seed.regionKey === "region:" + event.from) expect(unit.status).toBe("MOTHBALLED");
+        }
+      }
+      if (event.kind === "return") {
+        expect(world.frontier.sites[event.to]!.state).toBe("ruins");
+        expect(result.settlements[event.to]!.founded).toBe(tick);
+      }
+    }
+    for (const [i, road] of land.roads.entries()) {
+      if (result.settlements[road.from]!.state !== "active" || result.settlements[road.to]!.state !== "active") {
+        expect(result.roadCapacity[i]).toBe(0);
+      }
+    }
+    const net = Object.values(result.settlements).reduce((sum,s) => sum + s.netMigration, 0);
+    expect(net).toBe(0);
+    for (const [id, home] of world.cohorts) {
+      const town = result.settlements[home.seed.regionKey.slice("region:".length)]!;
+      expect(town.population).toBe(home.seed.population + town.growth + town.netMigration);
+      expect(result.world.cohorts.get(id)!.seed.population).toBe(town.population);
+      expect(town.population > 0).toBe(town.state === "active");
+    }
+    // Every one-turn shipment, including the last before a town closes,
+    // must reach its original owner exactly once.
+    const arrivals = context.transactions.filter(tx => tx.type === "SHIPMENT_DELIVERY");
+    expect(arrivals).toHaveLength(world.shipments!.size);
+    for (const lot of world.shipments!.values()) {
+      const tx = arrivals.find(tx => tx.bundleId === "tb:delivery:" + lot.id)!;
+      expect(tx.destination).toEqual(lot.beneficialOwner);
+      expect(tx.quantity).toBe(lot.quantity);
+    }
     for (const execution of context.productionExecutions!) {
       const mine = execution.resourceConsumption;
       if (!mine) continue;
@@ -120,6 +207,7 @@ it("conserves cash and physical goods across paid dispatch, arrival, production 
     world = result.world;
     const after = balances(world);
     expect(after.cash).toBeCloseTo(cash, 5);
+    expect(after.capital).toBeCloseTo(capital, 8);
     for (const tx of context.transactions) {
       if (!tx.goodId || (tx.quantity ?? 0) <= 0) continue;
       if (tx.type === "TRADE_GOODS_SALE" && (tx.moneyAmount ?? 0) > 0) paid.add(tx.goodId);
@@ -148,6 +236,9 @@ it("conserves cash and physical goods across paid dispatch, arrival, production 
     }
   }
   const allGoods = new Set(goods.map(goodId));
+  for (const kind of ["founding", "road", "migration", "abandonment", "disuse", "return"]) {
+    expect(seen).toContain(kind);
+  }
   expect(produced).toEqual(allGoods);
   expect(used).toEqual(allGoods);
   expect(processed).toEqual(new Set(Object.values(inputs).flatMap(recipe => Object.keys(recipe))));

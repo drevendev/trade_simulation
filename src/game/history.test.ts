@@ -14,7 +14,7 @@ function series(prices: number[], start = 1): Frame[] {
     return {
       turn: start + i,
       markets: { capital: town, forest: town, forge: town, farm: town },
-      settlements: {}, cargo: [], roadCapacity: [],
+      settlements: {}, events: [], cargo: [], roadCapacity: [],
     };
   });
 }

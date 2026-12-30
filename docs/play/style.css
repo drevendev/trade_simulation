@@ -476,3 +476,57 @@ dialog a { color: var(--sea); font-weight: 600 }
   #identity small { font-size: .73rem }
   #city-name { font-size: 21px }
 }
+
+
+/* The latest event and the historical ledger share a single time cursor. */
+#bulletin {
+  display: flex; flex: none; width: calc(100% + var(--pad) * 2);
+  margin-inline: calc(-1 * var(--pad)); padding: 0 var(--pad); height: 39px;
+  color: #613d21; background: #f5edda; border-bottom: 1px solid #dcd0b5;
+  gap: 9px; font-size: .86rem; text-align: left;
+}
+#bulletin:hover { background: #efe3c9 }
+#bulletin > span { flex: 1; text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+#bulletin strong { font-family: var(--serif); font-weight: 640; margin-right: 7px }
+#bulletin > svg:first-child { color: #a04922; width: 20px; height: 20px }
+#comparison .section-title { min-height: 18% }
+#ruin p { margin: 18px 0; line-height: 1.65; color: var(--quiet) }
+#ruin { padding-block: 20px; border-top: 1px solid var(--rule) }
+#open-book { font-weight: 650; color: var(--sea) }
+dialog:has(#entries) { width: min(94%,570px); padding: 0; max-height: 84dvh; overflow-y: auto }
+dialog:has(#entries) #modal-title { padding: 24px 24px 18px; display: flex; align-items: center; gap: 10px }
+#modal-title .icon { color: var(--rust) }
+.summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); background: #f5edda; padding-block: 17px }
+.summary > div { padding: 0 24px; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 10px }
+.summary > div + div { border-left: 1px solid #cebf9f }
+.summary span { grid-column: span 2; font-size: .86rem; color: #69462d }
+.summary b { font: 560 1.24rem var(--serif) }
+.summary svg { width: 100%; height: 24px; color: #146858 }
+.summary + p { padding: 0 24px; font-size: .84rem; color: var(--quiet) }
+#entries { padding: 0 24px 18px }
+#entries button {
+  display: grid; width: 100%; grid-template-columns: 67px 24px 1fr 18px;
+  gap: 12px; text-align: left; padding-block: 14px; border-top: 1px solid var(--rule);
+}
+#entries button:hover { color: var(--sea); background: #edf2e8 }
+#entries time { font-size: .81rem; color: var(--quiet) }
+#entries b { font-size: .97rem; font-weight: 610 }
+#entries small { display: block; color: var(--quiet); margin-top: 3px }
+#entries svg { color: var(--sea) }
+#entries :is([data-event=abandonment],[data-event=disuse],[data-event=decline]) svg:first-of-type { color: var(--rust) }
+#entries [data-event=migration] svg:first-of-type { color: #966318 }
+#entries button > svg:last-child { width: 17px }
+@media (min-width:901px) and (max-width:1160px) { #comparison { --pad: 12px } }
+@media (max-width:600px) {
+  #comparison { --pad: 10px; height: 266px }
+  #bulletin { height: 39px; font-size: .78rem; gap: 6px }
+  #bulletin strong { margin-right: 2px }
+  #entries { padding-inline: 12px }
+  #entries button { grid-template-columns: 56px 18px 1fr 14px; gap: 7px }
+  #entries time, #entries small { font-size: .75rem }
+  #entries b { font-size: .86rem }
+  .summary > div { padding-inline: 12px; gap: 4px }
+  .summary + p { padding-inline: 12px }
+  .summary span { font-size: .77rem }
+}
+@media (max-width:390px) { #bulletin strong { position: absolute; width: 1px; overflow: hidden } }

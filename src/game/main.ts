@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { goods, natural, historyLimit, parseSeed, type City, type Good, type Frame } from "./model";
 import { generateWorld, type Geography } from "./geography";
+import { bulletin, chronicle } from "./chronicle";
 import { control, icon } from "./art";
 import { zoomMap, paintMap, drawWorld, type Layer } from "./map";
 import { graph, spark, type Metric } from "./history";
@@ -43,7 +44,7 @@ const stages = () => ru ? ["Деревня","Посёлок","Город","Бо�
   ["Village","Borough","Town","City","Metropolis"];
 const layers = () => ({
   trade:t("Trade routes","Торговля"), geography:t("Geography","География"),
-  resources:t("Resources","Ресурсы"), population:t("Population","Население"),
+  migration:t("Migration","Переселение"), population:t("Population","Население"), resources:t("Resources","Ресурсы"),
   production:t("Production","Производство"), prices:t("Prices","Цены"),
   prosperity:t("Prosperity","Достаток"), infrastructure:t("Infrastructure","Инфраструктура"),
 });
@@ -96,7 +97,7 @@ function mount() {
       ${speeds.map(s => `<button id="speed-${s}" data-speed="${s}">${s}×</button>`).join("")}
     </div>`;
   const labels = { price:t("Prices","Цены"), stock:t("Stocks","Запасы"), produced:t("Output","Выпуск"), traded:t("Trade","Оборот"), used:t("Use","Расход") };
-  byId("markets-title").innerHTML = t("Markets", "Рынки") + ` <small>${geo.towns.length}</small>`;
+  byId("markets-title").innerHTML = t("Markets", "Рынки") + ` <small id="market-count"></small>`;
   byId("metrics").setAttribute("aria-label", t("Compare markets", "Сравнение рынков"));
   byId("metrics").innerHTML = metrics.map(m =>
     `<button id="metric-${m}" data-metric="${m}">${labels[m]}</button>`).join("");
@@ -115,7 +116,10 @@ function paintTable(frame: Frame) {
   const towns = names();
   for (const g of goods) mark("column-" + g, good === g);
   for (const {id:c} of geo.towns) {
-    byId("row-" + c).classList.toggle("selected",c === city);
+    const row = byId("row-" + c);
+    row.hidden = frame.settlements[c]!.state !== "active";
+    if (row.hidden) continue;
+    row.classList.toggle("selected",c === city);
     for (const g of goods) {
       const id = `cell-${c}-${g}`;
       const value = frame.markets[c]![g][metric];
@@ -127,7 +131,7 @@ function paintTable(frame: Frame) {
       mark(id, c === city && good === g);
     }
   }
-  if (lastSelection !== city + good) {
+  if (frame.settlements[city]!.state === "active" && lastSelection !== city + good) {
     lastSelection = city + good;
     const scroller = byId("scroller");
     const cell = byId(`cell-${city}-${good}`).parentElement!;
@@ -171,36 +175,51 @@ function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: st
   const s = frame.settlements[city]!;
   const items = commodities();
   const towns = names();
-  const role = stages()[s.stage];
-  const change = s.population - town.population;
+  const ruined = s.state === "ruins";
+  const camp = s.population < 28 || (s.founded > 0 && frame.turn - s.founded < 18);
+  const role = ruined ? t("Abandoned","Покинуто") : camp ? t("Camp","Лагерь") : stages()[s.stage];
+  const change = s.population - (town.frontier ? 0 : town.population);
   const population = t("Population","Население");
   byId("identity").innerHTML = `<div><small>${role} · ${icon("people")} ${s.population}</small>
     <h2 id="city-name">${towns[city]}</h2></div>
-    <div class="coverage"><small>${t("Prosperity","Достаток")}</small><strong>${fmt(100 * s.prosperity,1)}%</strong></div>`;
+    <div class="coverage"><small>${t("Prosperity","Достаток")}</small><strong>${ruined ? "—" : fmt(100 * s.prosperity,1)+"%"}</strong></div>`;
   mark("market-view",!development);
   mark("development-view",development);
-  byId("market").hidden = development;
-  byId("development").hidden = !development;
+  byId("market").hidden = development || ruined;
+  byId("development").hidden = !development || ruined;
+  byId("ruin").hidden = !ruined;
+  byId("detail").hidden = ruined;
+  if (ruined) {
+    byId("ruin").innerHTML = `<h3>${t("Abandoned settlement","Заброшенное поселение")}</h3>
+      <p>${t("The last residents have left. The market is dormant. Remaining buildings and deposits may attract settlers again.",
+        "Последние жители уехали. Торги прекратились. Сохранившиеся постройки и месторождения могут снова привлечь поселенцев.")}</p>
+      <button id="open-book">${t("Open chronicle","Открыть летопись")} ${icon("arrow")}</button>`;
+    return;
+  }
   if (development) {
+    const justSettled = s.founded === frame.turn;
     const work = Math.min(s.coverage.stone,s.coverage.tools);
     const limiting = items[s.coverage.stone < s.coverage.tools ? "stone" : "tools"];
-    const roads = geo.roads.flatMap((r,i) => r.from === city || r.to === city ?
+    const roads = geo.roads.flatMap((r,i) => frame.roadCapacity[i]! > 0 && (r.from === city || r.to === city) ?
       [`<div class="road-stat"><span>${towns[r.from === city ? r.to : r.from]}</span><b>${fmt(frame.roadCapacity[i]!)}</b></div>`] : []);
+    const balance = frames.slice(Math.max(0,index-47),index+1).reduce((sum,f)=>sum+f.settlements[city]!.netMigration,0);
     byId("development").innerHTML = `<section class="progress">
       <h3>${t("Infrastructure","Инфраструктура")} <strong>${fmt(100*s.works,1)}%</strong></h3>
       <div class="stages">${stages().map((name,i)=>`<i title="${name}"><b style="width:${Math.min(100, Math.max(0,500*s.works-100*i))}%"></b></i>`).join("")}</div>
-      <p>${t("Construction","Строительство")} · ${fmt(100*work,0)}% ${work<.999 ? " · " + t("Limited by ","Дефицит — ") + limiting.toLowerCase() : ""}</p>
+      <p>${justSettled ? t("Settlers arrived. The market opens next turn.","Поселенцы прибыли. Рынок откроется на следующем ходу.") :
+        `${t("Construction","Строительство")} · ${fmt(100*work,0)}%${work<.999 ? " · " + t("Limited by ","Дефицит — ") + limiting.toLowerCase() : ""}`}</p>
       <div class="road-stat">${population}<b>${s.population} (${change>0?"+":""}${change})</b></div>
+      <div class="road-stat">${t("Net migration","Сальдо миграции")} · ${Math.min(48,index+1)} ${t("turns","ход.")}<b>${balance>0?"+":""}${balance}</b></div>
       <div class="road-stat">${t("Savings per resident","Сбережения на человека")}<b>${fmt(s.cash)}</b></div>
       </section>
-      <section><h3>${t("Needs met","Обеспеченность")}</h3>
-      ${bars(Object.entries(s.coverage).map(([g,v])=>[items[g as Good],100*v]),100,0,"%")}</section>
+      ${justSettled ? "" : `<section><h3>${t("Needs met","Обеспеченность")}</h3>
+      ${bars(Object.entries(s.coverage).map(([g,v])=>[items[g as Good],100*v]),100,0,"%")}</section>`}
       <section><h3>${t("Relative abundance","Богатство местных ресурсов")}</h3>
       ${bars(natural.map(g=>[icon(g)+items[g],town.resources[g]*100]),100,0,"%")}</section>
       <section><h3>${t("Road capacity per turn","Вместимость дорог за ход")}</h3>${roads.join("")}</section>`;
     return;
   }
-  const previous = frames[index - 1]?.markets[city]![good].price;
+  const previous = frames[index-1]?.settlements[city]!.state === "active" ? frames[index-1]!.markets[city]![good].price : undefined;
   const pct = previous === undefined ? 0 : (local.price / previous - 1) * 100;
   const movement = previous === undefined ? "—" : (pct > 0 ? "+" : "") + fmt(pct,1) + "%";
   byId("quote").innerHTML = `<h3>${icon(good)}${items[good]}</h3>
@@ -222,6 +241,16 @@ function render() {
   const frame = frames[index];
   if (!frame) return;
   const { turn } = frame;
+  const active = geo.towns.filter(t=>frame.settlements[t.id]!.state==="active");
+  if (frame.settlements[city]!.state === "wild") city = active[0]!.id;
+  byId("market-count").textContent = String(active.length);
+  const recent = frames.slice(Math.max(0,index-11),index+1).flatMap(f=>f.events.filter(e=>e.people>0 && e.from!==e.to));
+  const summary = bulletin(frames,index,names(),ru);
+  const strip = byId("bulletin");
+  if (strip.dataset.text !== summary) {
+    strip.innerHTML = summary;
+    strip.dataset.text = summary;
+  }
   const seek = byId("seek") as HTMLInputElement;
   byId("turn").textContent = String(turn);
   const season = Math.floor(((turn - 1) % 48) / 12);
@@ -248,11 +277,12 @@ function render() {
     infrastructure: t("Road capacity · city works","Мощность дорог · развитие"),
     resources: t("Main local resource","Главный местный ресурс"),
     production: items[good]+t(" · output"," · выпуск"),
-    geography: geo.towns.length+t(" towns · "," городов · ")+geo.roads.length+t(" roads"," дорог"),
+    migration: icon("people")+" "+recent.reduce((n,e)=>n+e.people,0)+t(" moved · "," чел. · ")+Math.min(12,index+1)+t(index===0 ? " turn" : " turns"," ход."),
+    geography: t("Towns ","Поселения ")+active.length+t(" · Roads "," · Дороги ")+frame.roadCapacity.filter(q=>q>0).length,
     prosperity: t("Living standards","Уровень жизни"),
   };
   byId("key").innerHTML = key[layer];
-  const connections = paintMap(frame,city,good,layer,names(),items,fmt);
+  const connections = paintMap(frame,city,good,layer,names(),items,fmt,recent,ru);
   paintTable(frame);
   paintCity(frame,connections);
   paintTip();
@@ -343,12 +373,12 @@ function seekTo(position: number) {
 function about() {
   const title = t("A living atlas","Живой атлас");
   dialog.innerHTML = control("close",t("Close","Закрыть")) + `<h2 id="modal-title">${title}</h2>` +
-    t(`<p>Each seed generates a coast, rivers, mountains, resources and 4–12 settlements. The TypeScript engine runs locally. Enter the same seed to repeat a world.</p>
+    t(`<p>Each seed starts with 4–8 towns. Open the Chronicle to revisit migrations, new camps, lost towns and roads. The Migration layer traces moves over the last 12 turns. The TypeScript engine runs locally. Enter the same seed to repeat a world.</p>
        <p>Follow a good from its market to a related industry. Grain feeds bakeries. Timber supports iron mines. Iron and copper go to toolmakers. Cloth and food help sustain the population.</p>
        <p>Open Development to see local resources and needs. Each town uses stone and tools for construction and upkeep. The scarcer one limits building. Better roads carry more. Housing and prosperity affect population every 12 turns. A year lasts 48 turns.</p>
        <p>Arrows show paid shipments of the selected good, delivered next turn. Width indicates volume. Supply and demand show the local market after dispatch. Trade counts local sales. Stocks include workshop and household inventories. Use counts production inputs and household consumption.</p>
        <p>Change layers on the map or click a price to compare cities. Select any of the last ${historyLimit} turns to pause. Play catches up and continues. Cell charts show up to 30 turns.</p>`,
-    `<p>Сид задаёт берег, реки, горы, ресурсы и от 4 до 12 поселений. Движок на TypeScript работает в браузере. Введите тот же сид, чтобы повторить мир.</p>
+    `<p>В начале в мире от 4 до 8 поселений. В летописи можно вернуться к основанию города, исходу жителей и открытию дорог. Слой «Переселение» показывает перемещения за последние 12 ходов. Движок на TypeScript работает в браузере. Введите тот же сид, чтобы повторить мир.</p>
        <p>Выберите товар и переходите по цепочке производства. Из зерна пекут хлеб, древесиной укрепляют железные рудники, из железа и меди делают инструменты. Жителям нужны еда и ткань.</p>
        <p>Во вкладке «Развитие» видны местные ресурсы и потребности. Строительство и ремонт требуют камня и инструментов. Темп работ ограничивает тот материал, которого не хватает. Развитые дороги пропускают больше грузов. Каждые 12 ходов жильё и достаток влияют на численность жителей. Год длится 48 ходов.</p>
        <p>Стрелка показывает направление оплаченной поставки, толщина линии — объём. Груз придёт на следующем ходу. Спрос и предложение показаны после отправок. Оборот учитывает местные продажи. Запасы включают товары мастерских и жителей. Расход учитывает сырьё и потребление жителей.</p>
@@ -394,12 +424,12 @@ function position(clientX: number) {
   return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
 }
 function paintTip() {
-  if (hover === undefined || !frames.length) return;
+  if (hover === undefined || !frames.length || byId("market").hidden) return;
   const frame = frames[Math.round(hover * (frames.length - 1))]!;
   const tip = document.createElement("span");
   tip.className = "tip";
   tip.style.left = (Math.max(.25, Math.min(.75, hover)) * 100) + "%";
-  tip.textContent = t("Turn ","Ход ") + frame.turn + " · " + priceFormat(frame.markets[city]![good].price);
+  tip.textContent = t("Turn ","Ход ") + frame.turn + " · " + (frame.settlements[city]!.state==="active" ? priceFormat(frame.markets[city]![good].price) : "—");
   byId("history").querySelector(".plot")!.append(tip);
 }
 byId("history").addEventListener("pointermove", e => {
@@ -423,7 +453,7 @@ document.addEventListener("change", e => {
   const select = e.target as HTMLSelectElement;
   if (select.id !== "layer") return;
   layer = select.value as Layer;
-  development = ["resources","population","prosperity","infrastructure"].includes(layer);
+  development = ["migration","resources","population","prosperity","infrastructure"].includes(layer);
   render();
 });
 document.addEventListener("input", e => {
@@ -437,7 +467,24 @@ document.addEventListener("click", e => {
   const button = (e.target as Element).closest("button");
   if (!button || button.disabled) return;
   const data = button.dataset;
+  if (data.jump) {
+    city = data.focus!;
+    layer = data.layer as Layer;
+    (byId("layer") as HTMLSelectElement).value = layer;
+    development = true;
+    dialog.close();
+    seekTo(Number(data.jump) - frames[0]!.turn);
+    byId("atlas").scrollIntoView({block:"nearest"});
+    return;
+  }
   switch (button.id) {
+    case "open-book": case "bulletin": {
+      if (!frames.length) return;
+      dialog.innerHTML = control("close",t("Close","Закрыть")) + chronicle(frames,index,names(),ru);
+      dialog.showModal();
+      dialog.scrollTop = 0;
+      return setPlayback(playing);
+    }
     case "market-view": development = false; return render();
     case "development-view": development = true; return render();
     case "info": return about();

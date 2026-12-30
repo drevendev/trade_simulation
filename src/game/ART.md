@@ -1,11 +1,21 @@
 # Economic atlas artwork
 
-[Geography](geography.ts) supplies one height and land-use model for the
-economy, roads and map. The [canvas renderer](terrain.ts) draws shaded relief,
-mountain hatching, woodlands, fields, water, bridges and roads once per seed.
-[Settlement drawings](settlement.ts) add houses, towers and walls as public
-works develop. [The overlay](map.ts) positions the labels, indicators and
-shipment arrows. The page draws all of this locally.
+[Geography](geography.ts) supplies the same terrain to the economy, road
+planner and map. The [canvas renderer](terrain.ts) paints shaded relief,
+hatched mountain ridges, woods, fields and waterways once per seed. It
+keeps that background intact and redraws roads when their visible widths
+change. Capacity determines width. Timber decking appears where roads
+cross rivers. Rewinding restores the roads and bridges of the selected turn.
+
+[Settlement drawings](settlement.ts) show tents for the first 18 turns
+after founding or resettlement, and for camps below 28 residents. Houses,
+towers and walls reflect public works. A broken arch marks an abandoned
+site. The market disappears, but the ruins remain selectable.
+
+[The map overlay](map.ts) draws freight along roads and uses curved gold
+arrows for migrations. Each gold badge counts people moving in one direction
+between two towns. The arcs connect endpoints without tracing a walking
+route. The browser renders all layers locally.
 
 ## Previous map
 

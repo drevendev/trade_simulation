@@ -1,12 +1,16 @@
 # TradeCraftSimulation
 
 **[Watch the living world](https://drevendev.github.io/trade_simulation/)**
-Tradecraft draws a new coast, rivers and trading roads on every visit. The
-TypeScript engine runs the economy of 4–12 towns as you watch. Choose **Seed**
-to repeat a world. Try `1` for four towns, `42` for eight or `28` for twelve.
-The M4 and M5 research runs remain available below.
+Each visit starts a live economy on a new map. Watch settlers follow work,
+build towns and reopen abandoned markets as trade routes shift. Select
+**Seed** to repeat a world. Try `1` for four starting towns, `42` for six
+or `28` for eight. The M4 and M5 research runs remain available below.
 
-![Tradecraft map showing food shipments, market prices and a town's price history.](docs/play/preview.jpg)
+![Migration in Tradecraft with new camps, settlers on the move and local resources.](docs/play/preview.jpg)
+
+On seed `42`, open the **Chronicle** after turn 32. Select the first
+founding to see the new camp and the road its residents opened. On turn 220
+the last residents leave it. On turn 239, settlers return.
 
 Pick a town, then follow any of eight goods from production to use. Switch
 the map from **Trade routes** to **Resources** to see local specialties.
