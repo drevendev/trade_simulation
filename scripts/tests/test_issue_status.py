@@ -63,6 +63,7 @@ class FakeForge:
         self.refused = {}  # label name -> stderr of a removal that fails
         self.lag = {}  # Issue -> newest events its history has not caught up with yet
         self.after_listing = None  # runs once, right after the listing is answered
+        self.after_history = None  # competing writer immediately after the final history read
 
     # -- the world
 
@@ -156,7 +157,14 @@ class FakeForge:
             number = int(events.group(1))
             history = self.issues[number]["events"]
             behind = self.lag.get(number, 0)
-            return self._answer(self._paged(history[:len(history) - behind]))
+            reply = self._answer(self._paged(history[:len(history) - behind]))
+            hook, self.after_history = self.after_history, None
+            if hook:
+                hook()
+            return reply
+        if path == "repos/%s/issues?state=open&per_page=100" % REPO:
+            items = [self._as_listed(n) for n in sorted(self.issues) if self.issues[n]["state"] == "open"]
+            return self._answer(self._paged(items))
         if path == "repos/%s/issues?state=closed&per_page=100" % REPO:
             closed = [self._as_listed(n) for n in sorted(self.issues) if self.issues[n]["state"] == "closed"]
             answer = self._answer(self._paged(closed))
@@ -181,6 +189,15 @@ class FakeForge:
 
 def follow(forge, number, action, applied=None, **kwargs):
     return issue_status.follow(REPO, number, action, applied, gh=forge, **kwargs)
+
+
+def exclusive(forge, number, status):
+    """The operator knows the application independently of the simulated stale API."""
+    event = next(e for e in reversed(forge.issues[number]["events"])
+                 if e["event"] == "labeled" and e["label"]["name"] == status)
+    with patch.dict(os.environ, GITHUB_ACTIONS=""):
+        return issue_status.reconcile_open(REPO, number, apply=True, writers_paused=True,
+                                           expect_event=event["id"], gh=forge)
 
 
 def run_main(argv, forge, *, summary=True):
@@ -288,13 +305,15 @@ class ClosedIssueTests(unittest.TestCase):
 class OpenIssueTests(unittest.TestCase):
     """#214 and #770 criterion 2: an open Issue carries one status label, the latest."""
 
-    def test_the_label_just_applied_replaces_the_one_before_it(self):
+    def test_the_label_just_applied_replaces_the_one_before_it_under_exclusive_control(self):
         forge = FakeForge().add(160, labels=OTHER_AXES)
         forge.apply(160, "status:ready")
         forge.apply(160, "status:in-progress", actor="zendev-author[bot]")
         outcome = follow(forge, 160, "labeled", "status:in-progress")
-        self.assertEqual(outcome.removed, ["status:ready"])
+        self.assertEqual(outcome.removed, [])
         self.assertEqual(outcome.decision.keep, "status:in-progress")
+        self.assertTrue(outcome.decision.review)
+        exclusive(forge, 160, "status:in-progress")
         self.assertEqual(forge.labels(160), OTHER_AXES + ["status:in-progress"])
 
     def test_one_status_label_is_left_alone(self):
@@ -349,7 +368,8 @@ class OpenIssueTests(unittest.TestCase):
     def test_a_dry_run_decides_and_removes_nothing(self):
         forge = FakeForge().add(13, labels=["status:ready", "status:in-progress"] + OTHER_AXES)
         outcome = follow(forge, 13, "labeled", "status:in-progress", dry_run=True)
-        self.assertEqual(outcome.decision.remove, ["status:ready"])
+        self.assertEqual(outcome.decision.remove, [])
+        self.assertTrue(outcome.decision.review)
         self.assertEqual(outcome.removed, [])
         self.assertEqual(forge.removals, [])
         self.assertEqual(forge.status(13), ["status:ready", "status:in-progress"])
@@ -368,6 +388,8 @@ class TimelineTests(unittest.TestCase):
                 forge, number = build()
                 for applied in order:
                     follow(forge, number, "labeled", applied)
+                self.assertEqual(forge.removals, [])
+                exclusive(forge, number, expected[0])
                 self.assertEqual(forge.status(number), expected)
                 self.assertTrue(set(OTHER_AXES) <= set(forge.labels(number)))
 
@@ -389,6 +411,8 @@ class TimelineTests(unittest.TestCase):
         for name in ("status:needs-triage", "status:ready", "status:in-progress"):
             forge.apply(21, name)
             follow(forge, 21, "labeled", name)
+        self.assertEqual(forge.removals, [])
+        exclusive(forge, 21, "status:in-progress")
         self.assertEqual(forge.status(21), ["status:in-progress"])
 
     def test_the_200_timeline_keeps_the_claim_that_came_last(self):
@@ -408,8 +432,10 @@ class TimelineTests(unittest.TestCase):
         # workflow, so the AUTHOR's label is the only event.
         forge, number = build()
         outcome = follow(forge, number, "labeled", "status:in-progress")
-        self.assertEqual(outcome.removed, ["status:ready"])
+        self.assertEqual(outcome.removed, [])
         self.assertEqual(outcome.kept_by.actor, "zendev-author[bot]")
+        exclusive(forge, 200, "status:in-progress")
+        self.assertEqual(forge.status(200), ["status:in-progress"])
         # And if a person had applied status:ready, so that both events ran, in any order.
         self.assert_survivor(build, ["status:ready", "status:in-progress"], ["status:in-progress"])
 
@@ -431,6 +457,8 @@ class TimelineTests(unittest.TestCase):
             forge.apply(23, name)
         forge.take_off(23, "status:in-progress")
         follow(forge, 23, "labeled", "status:in-progress")
+        self.assertEqual(forge.removals, [])
+        exclusive(forge, 23, "status:ready")
         self.assertEqual(forge.status(23), ["status:ready"])
 
     def test_a_history_that_has_not_caught_up_keeps_the_label_just_applied(self):
@@ -438,7 +466,11 @@ class TimelineTests(unittest.TestCase):
         forge.apply(24, "status:ready")
         forge.apply(24, "status:in-progress")
         forge.lag[24] = 1  # the event that started the run is not in the history yet
-        follow(forge, 24, "labeled", "status:in-progress")
+        outcome = follow(forge, 24, "labeled", "status:in-progress")
+        self.assertIsNone(outcome.decision.keep)
+        self.assertEqual(forge.removals, [])
+        forge.lag.clear()
+        exclusive(forge, 24, "status:in-progress")
         self.assertEqual(forge.status(24), ["status:in-progress"])
 
     def test_a_history_that_names_neither_label_removes_nothing(self):
@@ -450,13 +482,112 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(forge.removals, [])
         self.assertIn("does not say", outcome.decision.reason)
 
-    def test_only_applications_count_as_history(self):
+    def test_only_applications_count_for_ranking_but_removals_remain_visible(self):
         history = issue_status.read_history(REPO, 26, FakeForge().add(26, labels=["status:ready"]))
         self.assertEqual([event.name for event in history], ["status:ready"])
         forge = FakeForge().add(27, labels=["status:ready"])
         forge.take_off(27, "status:ready")
         forge.set_state(27, "closed")
-        self.assertEqual(len(issue_status.read_history(REPO, 27, forge)), 1)
+        events = issue_status.read_history(REPO, 27, forge)
+        self.assertEqual([e.kind for e in events], ["labeled", "unlabeled"])
+        self.assertEqual(issue_status.last_applications(events), {"status:ready": events[0]})
+
+
+class OpenConflictTests(unittest.TestCase):
+    a, b = "status:ready", "status:in-progress"
+    command = ["reconcile-open", "--repo", REPO, "--issue", "791"]
+
+    def setUp(self):
+        self.forge = FakeForge().add(791, labels=OTHER_AXES + [self.a, self.b])
+        self.event = str(self.forge.next_id)
+        self.apply = ["--apply", "--writers-paused", "--expect-event", self.event]
+
+    def test_older_trigger_and_lag_then_reliable_history_without_another_event(self):
+        self.forge.lag[791] = 1
+        outcome = follow(self.forge, 791, "labeled", self.a)
+        self.assertIsNone(outcome.decision.keep)
+        with self.assertRaises(issue_status.ForgeError):
+            exclusive(self.forge, 791, self.b)
+        self.assertEqual(self.forge.removals, [])
+        self.forge.lag.clear()
+        with patch.dict(os.environ, GITHUB_ACTIONS=""):
+            code, out, _ = run_main(self.command + ["--dry-run"], self.forge)
+            self.assertEqual(code, 0)
+            self.assertIn(self.event, out)
+            self.assertEqual(self.forge.removals, [])
+            self.assertEqual(run_main(self.command + self.apply, self.forge)[0], 0)
+        self.assertEqual(self.forge.labels(791), OTHER_AXES + [self.b])
+
+    def test_later_trigger_also_preserves_the_unseen_application(self):
+        self.forge.lag[791] = 1
+        follow(self.forge, 791, "labeled", self.a)
+        self.forge.lag.clear()
+        follow(self.forge, 791, "labeled", self.b)
+        self.assertEqual(self.forge.removals, [])
+        self.assertEqual(self.forge.status(791), [self.a, self.b])
+        exclusive(self.forge, 791, self.b)
+        self.assertEqual(self.forge.status(791), [self.b])
+
+    def reapply(self):
+        self.forge.take_off(791, self.a)
+        self.forge.apply(791, self.a)
+
+    def test_lagged_reapplication_with_and_without_visible_removal(self):
+        self.reapply()
+        for behind in (1, 2):
+            with self.subTest(behind=behind):
+                self.forge.lag[791] = behind
+                follow(self.forge, 791, "labeled", self.b)
+                with self.assertRaises(issue_status.ForgeError):
+                    exclusive(self.forge, 791, self.a)
+                self.assertEqual(self.forge.removals, [])
+        self.forge.lag.clear()
+        exclusive(self.forge, 791, self.a)
+        self.assertEqual(self.forge.status(791), [self.a])
+
+    def test_reapplication_between_history_and_any_automatic_removal(self):
+        self.forge.after_history = self.reapply
+        follow(self.forge, 791, "labeled", self.b)
+        self.assertIsNone(self.forge.after_history)
+        self.assertEqual(self.forge.status(791), [self.b, self.a])
+        self.assertEqual(self.forge.removals, [])
+
+    def test_batch_modes_report_ambiguous_open_issues_without_any_mutation(self):
+        for n in range(4):
+            self.forge.add(n + 1, labels=[self.a, self.b], pull_request=True)
+        self.forge.add(9, labels=[self.a])
+        for mode in ("dry-run", "apply"):
+            code, out, summary = run_main(["repair", "--repo", REPO, "--mode", mode], self.forge)
+            self.assertEqual(code, 0)
+            self.assertIn("::warning", out)
+            self.assertIn("Open #791 unchanged", summary)
+            self.assertNotIn("Open #1 ", summary)
+            self.assertNotIn("Open #9 ", summary)
+            self.assertEqual(self.forge.removals, [])
+
+    def test_local_apply_refuses_without_exclusivity_or_exact_evidence(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS=""):
+            for args in (["--apply"], ["--apply", "--writers-paused"],
+                         ["--apply", "--expect-event", self.event], self.apply[:-1] + ["12"]):
+                self.assertEqual(run_main(self.command + args, self.forge)[0], 1)
+            self.assertEqual(run_main(self.command, self.forge)[0], 0)
+        with patch.dict(os.environ, GITHUB_ACTIONS="true"):
+            self.assertEqual(run_main(self.command + self.apply, self.forge)[0], 1)
+        self.assertEqual(self.forge.removals, [])
+
+    def test_local_apply_stops_if_snapshot_changes(self):
+        self.forge.after_history = self.reapply
+        with self.assertRaises(issue_status.ForgeError):
+            exclusive(self.forge, 791, self.b)
+        self.assertEqual(self.forge.removals, [])
+
+    def test_local_apply_rejects_closed_issues_and_prs(self):
+        self.forge.add(1, state="closed", labels=[self.a, self.b])
+        self.forge.add(2, pull_request=True, labels=[self.a, self.b])
+        for n in (1, 2):
+            with self.assertRaises(issue_status.ForgeError):
+                exclusive(self.forge, n, self.b)
+        self.assertEqual(self.forge.removals, [])
 
 
 class RepairTests(unittest.TestCase):
@@ -586,10 +717,11 @@ class CommandLineTests(unittest.TestCase):
             ["event", "--repo", REPO, "--issue", "214", "--action", "labeled",
              "--applied=status:in-progress", "--sender=zendev-author[bot]"], forge)
         self.assertEqual(code, 0)
-        self.assertEqual(forge.status(214), ["status:in-progress"])
+        self.assertEqual(forge.status(214), ["status:ready", "status:in-progress"])
         for fragment in ("#214", "`status:ready`", "`status:in-progress`", "`zendev-author[bot]`"):
             self.assertIn(fragment, summary)
-        self.assertIn("::notice title=Second status label::#214: zendev-author[bot] applied", out)
+        self.assertIn("::warning title=Competing status labels::#214 unchanged", out)
+        self.assertIn("reconcile-open", out)
 
     def test_a_closure_arrives_with_an_empty_label(self):
         forge = FakeForge().add(765, labels=["status:in-progress"] + OTHER_AXES)
@@ -667,9 +799,9 @@ class ReportTests(unittest.TestCase):
         forge.apply(50, "status:ready")
         forge.apply(50, "status:in-progress", actor="zendev-author[bot]")
         report = issue_status.event_summary(follow(forge, 50, "labeled", "status:in-progress"), "zendev-author[bot]")
-        self.assertIn("`status:in-progress` was applied by `zendev-author[bot]` at 2026-09-06T11:00:", report)
-        self.assertIn("beside `status:ready`", report)
-        self.assertIn("Removed `status:ready`", report)
+        self.assertIn("applied `status:in-progress` by `zendev-author[bot]` at 2026-09-06T11:00:", report)
+        self.assertIn("`status:ready`", report)
+        self.assertIn("Nothing removed", report)
 
     def test_a_dry_run_report_says_what_it_would_remove(self):
         forge = FakeForge().add(51, labels=["status:ready", "status:blocked"])
@@ -689,11 +821,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(issue_status._escape("a%0A\r\n::error::x"), "a%250A%0D%0A::error::x")
         outcome = issue_status.Outcome(
             60, "labeled", "status:x\n::error::pwned", "open",
-            issue_status.Decision(["status:y"], "status:x\n::error::pwned", "r"), None,
-            ["status:y"], [], [], False)
+            issue_status.Decision([], "status:x\n::error::pwned", "r", True), None,
+            [], [], [], False)
         (line,) = issue_status.notices(outcome, "someone")
         self.assertNotIn("\n", line)
-        self.assertTrue(line.startswith("::notice "))
+        self.assertTrue(line.startswith("::warning "))
+        self.assertNotIn("pwned", line)
 
     def test_a_label_name_cannot_break_the_markdown_it_is_shown_in(self):
         self.assertEqual(issue_status._code("a`b|c\nd"), "`a'b\\|c d`")

@@ -56,6 +56,8 @@ VERDICT = re.compile(
 QA_FINDING = re.compile(r"\bQA:\s*FINDING\b", re.IGNORECASE)
 # The forge's own closing comments (rework_limit.py, stale_pull_requests.py).
 REWORK_BOUND = re.compile(r"^\s*#{1,4}\s*Rework bound reached", re.IGNORECASE | re.MULTILINE)
+# This is a review handoff (#771), distinct from the old forge closure.
+REWORK_HANDOFF = "## Rework bound reached\n\n<!-- rework-bound:mark-v1 -->"
 UNREACHABLE = re.compile(r"^\s*#{1,4}\s*Closed as unreachable", re.IGNORECASE | re.MULTILINE)
 
 STATE_OF = {
@@ -98,7 +100,7 @@ def _login_of(entry) -> str:
     return normalize_login((entry.get("user") or {}).get("login"))
 
 
-def verdicts(reviews, comments, owner):
+def owner_verdicts(reviews, comments, owner):
     """The verdict owner's verdicts in time order, reviews and verdict comments merged
     and de-duplicated. Pure.
 
@@ -114,7 +116,7 @@ def verdicts(reviews, comments, owner):
         state = (review.get("state") or "").upper()
         if state not in ("APPROVED", "CHANGES_REQUESTED") or _login_of(review) != owner:
             continue
-        found.append({"at": review.get("submitted_at"), "state": state, "source": "review"})
+        found.append({"at": review.get("submitted_at"), "state": state, "source": "review", "item": review})
     for comment in comments or []:
         if _login_of(comment) != owner:
             continue
@@ -125,6 +127,7 @@ def verdicts(reviews, comments, owner):
             "at": comment.get("created_at"),
             "state": STATE_OF[match.group(1).upper()],
             "source": "comment",
+            "item": comment,
         })
     floor = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     found.sort(key=lambda entry: parse_time(entry["at"]) or floor)
@@ -138,6 +141,12 @@ def verdicts(reviews, comments, owner):
     return kept
 
 
+def verdicts(reviews, comments, owner):
+    """Keep comment and review bodies out of the ledger."""
+    return [{key: entry[key] for key in ("at", "state", "source")}
+            for entry in owner_verdicts(reviews, comments, owner)]
+
+
 def closed_reason(pull, comments):
     """Why a pull request closed without merging. Pure.
 
@@ -149,7 +158,7 @@ def closed_reason(pull, comments):
         return None
     for comment in reversed(comments or []):
         body = comment.get("body") or ""
-        if REWORK_BOUND.search(body):
+        if REWORK_BOUND.search(body) and not body.startswith(REWORK_HANDOFF):
             return "rework_bound"
         if UNREACHABLE.search(body):
             return "unreachable"

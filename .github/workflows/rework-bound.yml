@@ -1,0 +1,43 @@
+name: Rework bound
+
+# issue_comment runs the reviewed default-branch definition and checkout.
+# The event only identifies the PR and comment. Read the actual verdicts
+# using the current scheme, without fetching or executing contributor code.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  mark:
+    name: rework-bound
+    if: >-
+      github.ref == 'refs/heads/master'
+      && github.event.issue.pull_request
+      && startsWith(github.event.comment.body, '## Verdict: REQUEST_CHANGES')
+    concurrency:
+      group: rework-bound-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A retried event must use today's reviewed descriptor as well.
+          ref: refs/heads/master
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Mark one pull request for researcher review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          python scripts/rework_bound.py --repo "$REPOSITORY" --pull "$PR_NUMBER" --comment "$COMMENT_ID"
