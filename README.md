@@ -77,6 +77,12 @@ and run `npm ci` from the directory containing [package.json](package.json).
 
 ## Current state
 
+[Roadmap for core v1 and the next settlement economy](ROADMAP.md) ·
+[Track the post-v1 work](https://github.com/drevendev/trade_simulation/issues/1366)
+
+The post-v1 plan connects farm output and household location to village services,
+district growth and regional trade. It starts after M12 and successor scope review.
+
 **Milestone 4:** Complete and [released as v0.4.0](https://github.com/drevendev/trade_simulation/releases/tag/v0.4.0).
 The one-region model combines production, employment, payroll, household consumption,
 finite extraction and capital formation. Its acceptance run covers 240 ticks.
