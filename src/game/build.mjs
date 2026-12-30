@@ -1,23 +1,24 @@
 import { build } from "vite";
 import { readFile, writeFile } from "node:fs/promises";
 
-// GitHub Pages serves docs/ directly. Keep the executable self-contained so
-// the complete recording works offline too. Normalize Git line endings.
-const output = new URL("../../docs/play/trade.js", import.meta.url);
-const recording = await readFile(new URL("../../docs/run.csv", import.meta.url), "utf8");
-const result = await build({
-  configFile: false,
-  define: { RECORDED_CSV: JSON.stringify(recording.replaceAll("\r\n", "\n")) },
-  build: {
-    lib: { entry: "src/game/main.ts", name: "Tradecraft", formats: ["iife"] },
-    write: false,
-    minify: false,
-    target: "es2022",
-  },
-});
-const [bundle] = Array.isArray(result) ? result : [result];
+// Inline the worker code, never a world or its results. This also allows
+// opening docs/index.html directly, where a file:// worker URL would fail.
+async function bundle(entry, define = {}) {
+  const result = await build({
+    configFile: false, define,
+    build: {
+      lib: { entry: "src/game/" + entry + ".ts", name: "Tradecraft", formats: ["iife"] },
+      write: false, minify: entry === "worker", target: "es2022",
+    },
+  });
+  const [output] = Array.isArray(result) ? result : [result];
+  return output.output[0].code.replaceAll("\r\n", "\n");
+}
+
+const worker = await bundle("worker");
 const code = "// Built by npm run build:game. Source in src/game/.\n" +
-  bundle.output[0].code.replaceAll("\r\n", "\n");
+  await bundle("main", { VALLEY_WORKER: JSON.stringify(worker) });
+const output = new URL("../../docs/play/trade.js", import.meta.url);
 if (process.argv.includes("--check")) {
   if ((await readFile(output, "utf8")).replaceAll("\r\n", "\n") !== code)
     throw Error("Run npm run build:game to update the Pages game.");
