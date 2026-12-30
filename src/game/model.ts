@@ -1,7 +1,12 @@
-export const cities = ["capital", "forest", "forge", "farm"] as const;
-export const goods = ["food", "wood", "tools"] as const;
-export type City = typeof cities[number];
+export const goods = ["food", "grain", "wood", "stone", "iron", "copper", "tools", "cloth"] as const;
 export type Good = typeof goods[number];
+export type City = string;
+export const minerals = ["stone", "iron", "copper"] as const;
+export const natural = ["grain", "wood", ...minerals] as const;
+export const inputs: Record<Good, Partial<Record<Good, number>>> = {
+  food: { grain: 32 }, grain: {}, wood: {}, stone: {},
+  iron: { wood: 12 }, copper: {}, tools: { iron: 8, copper: 4 }, cloth: {},
+};
 
 export interface Market {
   price: number;
@@ -10,15 +15,34 @@ export interface Market {
   traded: number;
   produced: number;
   stock: number;
-  satisfaction: number;
+  used: number;
   imported: number;
   exported: number;
+}
+
+export interface Settlement {
+  population: number;
+  cash: number;
+  prosperity: number;
+  works: number;
+  stage: number;
+  growth: number;
+  coverage: Record<"food" | "cloth" | "stone" | "tools", number>;
+}
+
+export interface Cargo {
+  from: City;
+  to: City;
+  good: Good;
+  quantity: number;
 }
 
 export interface Frame {
   turn: number;
   markets: Record<City, Record<Good, Market>>;
-  cash: Record<City, number>;
+  settlements: Record<City, Settlement>;
+  cargo: Cargo[];
+  roadCapacity: number[];
 }
 
 export const historyLimit = 180;
