@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fcfbf6">
-  <meta name="description" content="Watch four cities trade food, timber and tools over 300 turns. Explore prices, inventories and trade flows on the map.">
+  <meta name="description" content="Explore a living economy of four cities. Start a seeded simulation and follow production, prices and trade on the map.">
   <title>Tradecraft — Economic atlas</title>
   <script>
     if (new URLSearchParams(location.search).has("m4") ||
@@ -17,7 +17,7 @@
   <script defer src="./play/trade.js"></script>
 </head>
 <body>
-  <noscript>Enable JavaScript to watch this run. <a href="./run.csv">Download the data</a></noscript>
+  <noscript>Enable JavaScript to run the simulation. <a href="./research.html">Research</a></noscript>
   <header>
     <h1><img src="./play/mark.svg" alt="">Tradecraft</h1>
     <nav id="goods"></nav>
@@ -30,10 +30,12 @@
         <svg id="roads" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div id="markers"></div>
       </div>
+      <div id="calendar"></div>
       <div id="zoom"></div>
       <div id="key"></div>
     </section>
     <section id="transport"></section>
+    <div id="fault" role="alert" hidden></div>
     <section id="comparison">
       <div class="section-title"><h2 id="markets-title"></h2><nav id="metrics"></nav></div>
       <table id="table"></table>
