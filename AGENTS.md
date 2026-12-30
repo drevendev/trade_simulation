@@ -40,12 +40,17 @@ full head SHA, even when a previous decision could be carried forward for
 manual review. Policy changes, machine PRs, forks and unresolved stacks
 remain outside the integrator. See [the operating rules](docs/zendev/SCHEDULING.md).
 
-During #1349 recovery, pause unrelated feature PRs and maintain at most one
-active change per overlapping file set. Prioritize existing refusals,
-independent review, M5 evidence and queue recovery. Reassess the freeze
-after three consecutive verified integrations and explicit dispositions
-for the remaining backlog. Escalate three refusals on one change or a day
-without progress to the operator. Preserve the rejected work.
+The operator has resumed feature work after the #1349 queue incident.
+Maintain one active change per overlapping file set. Prioritize a current
+regression or refusal on that work. Escalate three refusals on one change
+or a day without progress to the operator. Preserve rejected work.
+
+Use [feature delivery](ROADMAP.md#feature-delivery) for development priority.
+After a clean, reproducible 100-turn run and the feature's own regression
+check, start the next experiment. Defer new extended accounting precision
+and long-run certification work to M10. Fix real loss, duplication and
+broken checks promptly. All existing tests, integration gates, authority
+limits and formal milestone evidence requirements remain in force.
 
 Exactly two automated roles run *in this repository's workflows*. They never run in the
 same job, and a run performs exactly one of them.

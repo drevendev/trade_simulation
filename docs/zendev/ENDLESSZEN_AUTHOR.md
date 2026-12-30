@@ -2,8 +2,12 @@
 
 Under scheme/10 the same author and reviewer continue. The watchdog integrates
 eligible current heads after independent acceptance. Operators handle exceptions.
-Follow the [queue recovery rules](SCHEDULING.md#scheme10-integration) while #1349
-is open. Wait for zen-edit to apply a pending edit before requesting review.
+Choose the next feature with the [100-turn development check](../../ROADMAP.md#feature-delivery).
+Record the seed, revision, scenario, observed behaviour and test outcome in
+the handoff. Schedule stronger precision and stress certification for M10.
+Continue to fix any real loss or duplication and retain all required checks.
+Prototype work does not advance the release ledger. Wait for zen-edit to
+apply a pending edit before requesting review.
 A refusal on the current SHA requires a corrected push. Never leave a pending
 edit file in the final diff.
 
@@ -135,12 +139,12 @@ body does not name; it is superseded, not a finding.
 - **A clean head** — nothing to find — gets `## Verdict: ACCEPT` on that head. That
   comment, together with the four checks green on the same head, is the whole of what
   the operator needs.
-- **The operator merges** an accepted pull request (squash, as every merge here), and
-  closes the Issue through `Closes #N`. Nothing merges by itself.
-- **Nothing closes a pull request by itself either.** The rework bound (three refusals)
-  and the unreachable-pull-request rule (24 idle hours) lived in the ACCEPTOR's workflow
-  and are not enforced under this scheme; a pull request that is going nowhere is closed
-  by a person, and its Issue returned to `status:ready` by hand.
+- The scheduled integrator can merge an eligible current head under
+  [scheme/10](SCHEDULING.md#scheme10-integration). The operator handles
+  exceptions. Use `Closes #N` for the linked Issue.
+- At the active rework bound the forge flags the PR for a researcher decision.
+  Repeated refusals never trigger automatic closure. See
+  [queue interventions](QUEUE_OPERATIONS.md) for controlled status repairs.
 
 ## What is measured
 

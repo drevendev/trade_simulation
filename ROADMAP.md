@@ -2,7 +2,51 @@
 
 [Current release and previews](README.md) · [Execution order](docs/spec/mirror/EXECUTION_ORDER.md) · [Requirement register](docs/spec/mirror/REQUIREMENTS_REGISTRY.csv) · [Delivery evidence](docs/spec/implementation_status.csv)
 
-**Direction recorded 2026-12-28.** The next major modelling goal after core v1 is an
+## Feature delivery
+
+Start the next playable feature after **100 clean consecutive turns** of the
+changed scenario. Record the revision, seed, scenario and outcome in its PR.
+Prefer one observable behaviour and the smallest test that demonstrates it.
+Keep one active change per overlapping file set. A working experiment can
+advance while the corresponding formal acceptance work is still open.
+
+1. **Now — settlement dynamics.** Use the live M5 worker for the
+   [M8 experiment](https://github.com/drevendev/trade_simulation/issues/1376).
+   Track movers, founding, decline, reopened markets and road use in the
+   same world. Show why a change happened and let the observer revisit it.
+2. **Next — consequences.** Exercise a temporary supply or access shock
+   inspired by M9. Compare with the same seed without the shock. Observe
+   how shortages, migration, trade and rebuilding change. Draw in fiscal
+   or monetary mechanisms from M6 and M7 when an experiment needs them.
+3. **M10 — certify accounting and scale.** Schedule extended precision
+   engineering here. Revisit exact balances and posting ownership
+   ([#797](https://github.com/drevendev/trade_simulation/issues/797),
+   [#798](https://github.com/drevendev/trade_simulation/issues/798),
+   [#800](https://github.com/drevendev/trade_simulation/issues/800)),
+   [long-run conservation](https://github.com/drevendev/trade_simulation/issues/799),
+   cross-currency stress, cumulative rounding drift, replay under reordered
+   registries and performance budgets. Retain the source milestone and
+   evidence for each obligation. Link any new precision finding to this pass.
+
+### What counts as a clean run
+
+Run from a fresh seed through turn 100, replay that seed, and compare the
+observations. Check that the intended feature actually runs. Fail on any
+exception, non-finite result, negative stock or balance, failed existing
+reconciliation, duplicated or missing paid cargo, or unexplained population
+transfer. Fix real loss, duplication and regressions immediately. Defer work
+whose sole purpose is stronger numeric precision or broader certification.
+If the feature cannot occur within that window, also supply a focused
+fixture that exercises it.
+
+This is the decision to begin the next feature. Continue running existing
+tests and all four required GitHub checks for integration. Formal milestone
+acceptance, the evidence ledger and releases retain their own requirements.
+Never mark an unmet requirement complete based on a prototype run.
+
+## Formal milestones
+
+The next major modelling goal after core v1 is an
 autonomous settlement economy on a single grid of ordinary hexes. A good run should
 explain why two farms pool their haulage, which market earns the crossing toll, and
 how a growing town can become dependent on imports when it builds over a field.
@@ -13,7 +57,7 @@ delivery sequence. They carry no release numbers or implementation credit. The
 specification owner assigns permanent requirement IDs and the execution order.
 Use the ledger for the status of each requirement.
 
-## Core v1 stays on its current path
+### Core v1 acceptance order
 
 At [the December baseline](https://github.com/drevendev/trade_simulation/commit/f02666030bf732e960d2ca6bf12b85a9dcdc6efe),
 M4 was released and M5 had a technical preview. A preview is insufficient evidence

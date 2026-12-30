@@ -67,10 +67,12 @@ green head. A refused edit must stay untouched on a second pass. If Actions
 or scheduled deliveries stop entirely, recovery resumes when they return.
 Independent refusals, product failures and author conflicts need a decision.
 
-During #1349 recovery the author works on repairs, reviews and M5 evidence
-only. Reuse an existing PR when files overlap. After three successful cycles
-check the verdict, master CI, Pages, refreshed statuses and recorded closure
-for each. The operator decides when to lift the temporary feature pause.
+The operator resumed feature development following #1349. Follow
+[feature delivery](../../ROADMAP.md#feature-delivery) and reuse an existing
+PR when files overlap. A local queue fault blocks the affected change.
+For a new queue-wide incident, record three consecutive recovery cycles
+including the decision, master CI, Pages, refreshed statuses and recorded
+closure for each. Record the disposition of every remaining blocked PR.
 
 ## Hourly worker dispatch
 
