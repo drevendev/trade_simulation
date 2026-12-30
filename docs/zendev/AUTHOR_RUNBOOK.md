@@ -48,8 +48,10 @@ Take the first applicable item and stop searching:
    recorded as `unknown`, and the next run repeats it;
 3. an Issue labelled `status:blocked` whose blocking condition is now demonstrably
    resolved — unblock it;
-4. an Issue labelled `status:ready`, highest `priority:*` first, respecting
-   `EXECUTION_ORDER`;
+4. a ready feature, ordered by [feature delivery](../../ROADMAP.md#feature-delivery)
+   and priority. A clean 100-turn replay with an observed feature permits the
+   next prototype while extended numeric certification waits for M10. Respect
+   `EXECUTION_ORDER` for formal requirement evidence and release gates;
 5. an Issue labelled `status:needs-triage` — turn exactly one into a ready Issue
    (fill Goal, Evidence, Scope, Non-goals, Acceptance criteria, Verification and the
    label axes), then stop for this run;

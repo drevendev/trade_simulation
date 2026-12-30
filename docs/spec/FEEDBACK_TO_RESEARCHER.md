@@ -444,3 +444,21 @@ one authoritative ledger.
 
 Impact: no v1 work is blocked or reclassified. The successor remains pending scope
 review and its own evidence. The documentation PR supplies no implementation credit.
+
+
+---
+
+## 2026-12-30 — development sequence and M10 precision certification
+
+The operator prioritizes feature iteration after a clean 100-turn run.
+[The roadmap](../../ROADMAP.md#feature-delivery) defines the development
+check and lists the extended accounting work for M10. An experimental
+settlement lifecycle can run on a single-currency M5 scenario before
+formal acceptance of fiscal or monetary subsystems.
+
+Please distinguish prototype dependencies from release dependencies in
+the next specification revision. Keep immediate loss, duplication, invalid
+balances and failed existing checks blocking. Review how to schedule
+stronger exact-posting, long-run and scaling evidence at M10 while keeping
+the source requirements traceable. Report any incompatible formal gates
+before changing their evidence status. Existing release criteria still apply.
