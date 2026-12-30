@@ -421,3 +421,26 @@ Because the eligible set is a subset of all Regions under either reading, this c
 reject worlds that both readings reject, so it cannot over-tighten. If reading 2 is intended
 *and* the baseline fixture is meant to change, the extra rejections are a follow-up, not a
 regression.
+
+---
+
+## 2026-12-28 — REQ-SCOPE-002 — versioned settlement economy after core v1
+
+Observed: REQ-SCOPE-001 preserves autonomous runs. REQ-SCOPE-002 excludes housing
+and property in core v1. REQ-ACCEPTANCE-016 keeps new economics outside M12.
+The owner requested a later path from ordinary hexes to agricultural production,
+settlement services and connected urban districts.
+
+Problem: regional labour and market totals alone cannot distinguish an accessible
+field from one across a closed crossing, or residents from non-resident service
+users. Treating occupied homes as additional people would duplicate cohort stocks.
+
+Proposal: after the M12 gate, review H0 in the [roadmap](../../ROADMAP.md)
+and [successor tracker](https://github.com/drevendev/trade_simulation/issues/1366).
+Record the version boundary, responsible owners for stocks, replay compatibility,
+controlled fixtures and budgets. Index accepted stages in the successor registry
+and execution order before implementation. Keep the existing monthly clock and
+one authoritative ledger.
+
+Impact: no v1 work is blocked or reclassified. The successor remains pending scope
+review and its own evidence. The documentation PR supplies no implementation credit.
