@@ -1,17 +1,21 @@
 # TradeCraftSimulation
 
-**[Watch the four-city simulation](https://drevendev.github.io/trade_simulation/)**
-Tradecraft starts a new economy in your browser on every visit. The TypeScript
-engine runs production, wages, markets, consumption and trade as you watch.
-Select **Seed** to repeat a world or start another. The M4 and M5 research
-runs remain available below.
+**[Watch the living world](https://drevendev.github.io/trade_simulation/)**
+Tradecraft draws a new coast, rivers and trading roads on every visit. The
+TypeScript engine runs the economy of 4–12 towns as you watch. Choose **Seed**
+to repeat a world. Try `1` for four towns, `42` for eight or `28` for twelve.
+The M4 and M5 research runs remain available below.
 
-![Tradecraft showing food flows, four city markets and the price history in Highcourt.](docs/play/preview.jpg)
+![Tradecraft map showing food shipments, market prices and a town's price history.](docs/play/preview.jpg)
+
+Pick a town, then follow any of eight goods from production to use. Switch
+the map from **Trade routes** to **Resources** to see local specialties.
+**Development** shows how well residents' needs are met and what limits
+construction. Click the chart or pause and step through the last 180 turns.
 
 Open [docs/index.html](docs/index.html) to watch offline. English is the default.
-Choose **RU** for Russian. Pause, step or select a point on the price chart to
-inspect a turn. Compare **Prices**, **Stocks**, **Output** and **Local trade**.
-The [atlas notes](src/game/README.md) describe the scenario and build.
+Choose **RU** for Russian. The [atlas notes](src/game/README.md) describe
+the scenario, controls and build.
 
 ## Research runs
 

@@ -348,7 +348,7 @@ describe("README conformance (REQ-VISUALIZATION-007)", () => {
   });
 
   it("links to the atlas and identifies the M4 saved run as the research viewer's starting point", () => {
-    expect(readme).toContain(`[Watch the four-city simulation](${PAGES_URL})`);
+    expect(readme).toContain(`[Watch the living world](${PAGES_URL})`);
     expect(readme).toContain(`[Explore the M4 saved run](${PAGES_URL}research.html)`);
     // Blocks, not lines: the README is hard-wrapped, so the link and the claim it carries are
     // routinely on different lines of the same paragraph.

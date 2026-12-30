@@ -7,13 +7,14 @@ function series(prices: number[], start = 1): Frame[] {
   return prices.map((price, i) => {
     const market = {
       price, traded: 0, stock: 0, produced: i, supply: 0, demand: 0,
-      imported: 0, exported: 0, satisfaction: 0,
+      imported: 0, exported: 0, used: 0,
     };
-    const town = { food: market, wood: market, tools: market };
+    const town = { food: market, grain: market, wood: market, tools: market,
+      iron: market, copper: market, cloth: market, stone: market };
     return {
       turn: start + i,
       markets: { capital: town, forest: town, forge: town, farm: town },
-      cash: { capital: 0, forest: 0, forge: 0, farm: 0 },
+      settlements: {}, cargo: [], roadCapacity: [],
     };
   });
 }
