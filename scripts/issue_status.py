@@ -1,51 +1,16 @@
-"""The status axis of an Issue is a true answer, and the forge keeps it one.
+"""Remove obsolete statuses from closed Issues and flag conflicts on open ones.
 
-A `status:*` label answers one question - what state is this Issue in - and it is worth
-something only while the answer is true. Two rules keep it true, and until now both were
-left to whoever touched the Issue last:
+GitHub deletes a label by name. A concurrent writer can reapply that name
+after our last read. A fresh event or a complete-looking timeline cannot
+make the subsequent deletion safe (#791, SLP-802-02). Events and batch
+repair therefore never choose a status to remove on an open Issue.
 
-* **A closed Issue carries no `status:*` label** (#121). `cleanup_closed_issues.py` has
-  said so since #130, and no workflow ever ran it: 88 closed Issues still carried a
-  status label when #770 was filed, #765 among them with `status:in-progress`.
-* **An open Issue carries at most one: the one applied last** (#214). The AUTHOR runbook
-  tells its role to replace the old label rather than add one beside it, and a model with
-  no memory does not always do it. #160 sat in `status:ready` and `status:in-progress`
-  for fifteen hours; #200 did the same ten minutes after `rework_limit.py` had set it
-  straight. Each time an operator rebuilt the state from the timeline.
-
-`.github/workflows/issue-status.yml` runs this on the events that break either rule:
-
-* `event --action closed`: every `status:*` label comes off the Issue.
-* `event --action labeled` with a `status:*` label: on an open Issue the status label
-  applied last stays and every other one comes off; on a closed Issue every one comes
-  off, the one just applied included.
-* `repair`: every closed Issue that still carries a status label, listed (`--mode
-  dry-run`, the default) or repaired (`--mode apply`). The catch-up for the weeks nothing
-  ran, and for whatever a missed event leaves behind.
-
-## Decided from the Issue, not from the event
-
-A run starts seconds after its event - minutes, on a slow queue - and the Issue may have
-moved in between. So a run reads the Issue as it is when the run starts, and on an open
-Issue it reads which status label was applied last from the Issue's own label history,
-not from the event that happened to start it. Every run of one Issue therefore reaches
-the same answer whatever order the runs go in: of two labels applied a second apart the
-later one stays even when the earlier one's run starts last, and a label taken off and
-put back counts from when it was put back, which is the shape of #200. The label the
-event applied matters only when the history has not caught up with it yet. An Issue
-reopened before its closure's run starts keeps its labels: its status is live again.
-
-## What it never does
-
-It removes `status:*` labels and nothing else. It never adds a label - absence is a real
-state before triage, and inventing a status would be worse than the ambiguity this
-fixes - never touches `priority:*`, `type:*`, `area:*`, `policy` or `qa`, never closes or
-reopens anything, and never touches a pull request, which the REST API lists among the
-Issues and which is dropped wherever it appears.
-
-What each run removed, who applied the label it kept, and why it removed nothing when it
-did not, go to the run's step summary: a role that keeps mislabelling is visible rather
-than silently corrected (#214).
+For a single open Issue, pause every writer and inspect the timeline first.
+Use reconcile-open --dry-run, independently verify the latest application
+among present statuses, then supply its numeric event ID with --apply
+--writers-paused --expect-event ID. Keep writers paused until a fresh dry
+run confirms a single status. An incomplete read or changed history stops
+the procedure. The operator owns exclusivity, which the API cannot prove.
 """
 
 from __future__ import annotations
@@ -53,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -77,18 +43,20 @@ PAUSE_SECONDS = 1.0
 
 
 class LabelEvent(NamedTuple):
-    """One application of a label, from the Issue's history."""
+    """One application or removal, from the Issue's history."""
 
     name: str
     at: str  # `created_at`, ISO 8601 UTC as the API writes it, so it sorts as text
     id: int  # the event's id, which orders two applications within one second
     actor: str
+    kind: str = LABELED
 
 
 class Decision(NamedTuple):
     remove: list  # status labels to take off, in the order the Issue lists them
-    keep: Optional[str]  # the status label that stays, when the rule chose one
+    keep: Optional[str]  # latest visible application, advisory only
     reason: str  # one line for the step summary
+    review: bool = False
 
 
 # ------------------------------------------------------------------------------ rules
@@ -103,34 +71,38 @@ def last_applications(history) -> dict:
     """The latest application of each label name in a history. Pure."""
     latest = {}
     for event in history:
+        if event.kind != LABELED:
+            continue
         known = latest.get(event.name)
         if known is None or (event.at, event.id) > (known.at, known.id):
             latest[event.name] = event
     return latest
 
 
-def applied_last(present, history, applied=None) -> Optional[str]:
-    """Which of `present` was applied most recently, or None if nothing can say. Pure.
+def applied_last(present, history) -> Optional[str]:
+    """Latest visible application, only if membership and history agree.
 
-    The Issue's history decides. A label the history does not show yet, but which the
-    event that started this run just applied, ranks above everything the history does
-    show: a history that has not caught up with this event holds nothing later than it.
-    A label with no application in the history and no event behind it ranks below
-    everything, and when that is all there is, None comes back and nothing is removed.
+    A removal followed by a missing reapplication must not give an old
+    application priority. An entirely invisible remove/reapply pair still
+    needs the operator's independently confirmed event ID.
     """
-    latest = last_applications(history)
-
-    def rank(name):
-        if name in latest:
-            return (1, latest[name].at, latest[name].id)
-        if applied is not None and name == applied:
-            return (2, "", 0)
-        return (0, "", 0)
-
-    best = max(present, key=rank, default=None)
-    if best is None or rank(best)[0] == 0:
+    visible = {}
+    seen = set()
+    for event in sorted(history, key=lambda e: (e.at, e.id)):
+        if not is_status_label(event.name):
+            continue
+        if not event.at or event.id <= 0 or event.id in seen:
+            return None
+        seen.add(event.id)
+        if event.kind == LABELED and event.name not in visible:
+            visible[event.name] = event
+        elif event.kind == "unlabeled" and event.name in visible:
+            del visible[event.name]
+        else:
+            return None
+    if not visible or set(present) != set(visible):
         return None
-    return best
+    return max(visible, key=lambda name: (visible[name].at, visible[name].id))
 
 
 def decide(action, state, labels, applied=None, history=(), is_pull_request=False) -> Decision:
@@ -162,18 +134,12 @@ def decide(action, state, labels, applied=None, history=(), is_pull_request=Fals
     if len(present) == 1:
         return Decision([], present[0], "carries one status label, %s" % _code(present[0]))
 
-    keep = applied_last(present, history, applied)
+    keep = applied_last(present, history)
     if keep is None:
-        return Decision(
-            [], None,
-            "the label history does not say which of %s was applied last, so none is removed"
-            % _codes(present),
-        )
-    return Decision(
-        [name for name in present if name != keep],
-        keep,
-        "%s was applied last; an open Issue carries one status label" % _code(keep),
-    )
+        why = "the history does not say which of %s is current" % _codes(present)
+    else:
+        why = "the latest visible application among %s is %s" % (_codes(present), _code(keep))
+    return Decision([], keep, why + ". Pause writers and verify the timeline before reconcile-open", True)
 
 
 def _clear(present, why) -> Decision:
@@ -250,7 +216,7 @@ def read_issue(repo, number, gh=None) -> dict:
 
 
 def read_history(repo, number, gh=None) -> list:
-    """Every application of a label to the Issue, as `LabelEvent`s, oldest first."""
+    """Applications and removals, including removals awaiting a newer application."""
     events = _pages(
         _read(
             gh or _gh,
@@ -261,11 +227,15 @@ def read_history(repo, number, gh=None) -> list:
     history = []
     for event in events:
         name = (event.get("label") or {}).get("name")
-        if event.get("event") != LABELED or not name:
+        kind = event.get("event")
+        if kind not in (LABELED, "unlabeled"):
             continue
+        if (not name or type(event.get("id")) is not int or
+                not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", event.get("created_at") or "")):
+            raise ForgeError("incomplete label event for #%d" % number)
         history.append(
-            LabelEvent(name, event.get("created_at") or "", int(event.get("id") or 0),
-                       (event.get("actor") or {}).get("login") or "")
+            LabelEvent(name, event["created_at"], event["id"],
+                       (event.get("actor") or {}).get("login") or "", kind)
         )
     return history
 
@@ -297,6 +267,66 @@ def list_closed_issues(repo, gh=None) -> list:
     )
 
 
+def open_conflicts(repo, gh=None):
+    """Read-only in both modes of batch repair. Include every page."""
+    items = _pages(_read(gh or _gh, [
+        "api", "--paginate", "--slurp", "repos/%s/issues?state=open&per_page=100" % repo,
+    ], "list the open Issues"))
+    conflicts = []
+    for item in items:
+        if "pull_request" in item or item.get("state") != "open":
+            continue
+        labels = status_labels(label.get("name") for label in item["labels"])
+        if len(labels) > 1:
+            conflicts.append((int(item["number"]), labels))
+    return sorted(conflicts)
+
+
+def _snapshot(repo, number, gh):
+    issue = read_issue(repo, number, gh)
+    if issue["state"] != "open" or issue["is_pull_request"]:
+        raise ForgeError("reconcile-open requires one open Issue")
+    present = status_labels(issue["labels"])
+    history = read_history(repo, number, gh)
+    keep = applied_last(present, history)
+    if keep is None or len(present) != len(set(present)):
+        raise ForgeError("missing or inconsistent status history for #%d. Wait and retry dry-run" % number)
+    return sorted(present), history, last_applications(history)[keep]
+
+
+def reconcile_open(repo, number, *, apply=False, writers_paused=False, expect_event=None, gh=None):
+    """Local operator procedure only. A read-back failure may follow a partial repair."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or number < 1:
+        raise ForgeError("supply one repository and a positive Issue number")
+    if apply and (os.environ.get("GITHUB_ACTIONS") or not writers_paused or not expect_event):
+        raise ForgeError("local apply requires --writers-paused and --expect-event EVENT_ID")
+    before = _snapshot(repo, number, gh)
+    present, history, latest = before
+    if expect_event is not None and latest.id != expect_event:
+        raise ForgeError("expected event does not match the latest visible status application")
+    if _snapshot(repo, number, gh) != before:
+        raise ForgeError("Issue or history changed. Stop writers and restart with dry-run")
+    others = [name for name in present if name != latest.name]
+    evidence = "#%d latest visible status %s (event %d, %s at %s)" % (
+        number, _code(latest.name), latest.id, _code(latest.actor), latest.at)
+    if not apply:
+        return ("%s. Dry run, competing labels %s. Verify the event independently and pause all "
+                "writers before --apply --writers-paused --expect-event %d." %
+                (evidence, _codes(others), latest.id))
+    for name in others:
+        if not remove_label(repo, number, name, gh):
+            raise ForgeError("status disappeared during repair. Repeat dry-run")
+        # This read-back is also the preflight for the next removal. Refuse even
+        # an invisible or late event caused by our own preceding request.
+        current, events, confirmed = _snapshot(repo, number, gh)
+        present.remove(name)
+        if (current != present or confirmed != latest or events[:-1] != history
+                or events[-1].kind != "unlabeled" or events[-1].name != name):
+            raise ForgeError("unexpected label change during repair. Repeat dry-run")
+        history = events
+    return "%s. Verified sole status. Removed %s." % (evidence, _codes(others))
+
+
 # ------------------------------------------------------------------------------ runs
 
 
@@ -317,16 +347,18 @@ def follow(repo, number, action, applied=None, *, dry_run=False, gh=None) -> Out
     """Apply the rule to one Issue after one `issues` event."""
     gh = gh or _gh
     issue = read_issue(repo, number, gh)
-    history = read_history(repo, number, gh) if action == LABELED else []
+    ambiguous = (action == LABELED and issue["state"] == "open" and not issue["is_pull_request"]
+                 and is_status_label(applied) and len(status_labels(issue["labels"])) > 1)
+    history = read_history(repo, number, gh) if ambiguous else []
     decision = decide(action, issue["state"], issue["labels"], applied, history, issue["is_pull_request"])
     removed, gone, failed = [], [], []
-    if not dry_run:
+    if not dry_run and issue["state"] == CLOSED:
         for name in decision.remove:
             try:
                 (removed if remove_label(repo, number, name, gh) else gone).append(name)
             except ForgeError as error:
                 failed.append((name, str(error)))
-    kept_by = last_applications(history).get(decision.keep) if decision.remove else None
+    kept_by = last_applications(history).get(decision.keep) if decision.review else None
     return Outcome(number, action, applied, issue["state"], decision, kept_by,
                    removed, gone, failed, dry_run)
 
@@ -404,10 +436,10 @@ def event_summary(outcome, sender="") -> str:
     lines = ["%s; the Issue is %s now." % (event, outcome.state or "unknown")]
     decision = outcome.decision
 
-    if decision.remove and decision.keep:
+    if decision.review and outcome.kept_by:
         who = outcome.kept_by
-        applied_by = " by %s at %s" % (_code(who.actor), who.at) if who and who.actor else ""
-        lines.append("%s was applied%s beside %s." % (_code(decision.keep), applied_by, _codes(decision.remove)))
+        lines.append("Last visible event %d applied %s by %s at %s." %
+                     (who.id, _code(who.name), _code(who.actor), who.at))
 
     if outcome.dry_run:
         if decision.remove:
@@ -427,14 +459,16 @@ def event_summary(outcome, sender="") -> str:
 
 
 def notices(outcome, sender="") -> list:
-    """The run page's own line when a second status label came off an open Issue (#214)."""
-    if outcome.dry_run or not outcome.removed or not outcome.decision.keep:
+    """Give the operator a bounded recovery path without mutating an open Issue."""
+    if outcome.dry_run or not outcome.decision.review:
         return []
-    who = (outcome.kept_by.actor if outcome.kept_by and outcome.kept_by.actor else sender) or "someone"
-    message = "#%d: %s applied %s beside %s; removed %s" % (
-        outcome.number, who, outcome.decision.keep,
-        ", ".join(outcome.decision.remove), ", ".join(outcome.removed))
-    return ["::notice title=Second status label::%s" % _escape(message)]
+    return [warning(outcome.number)]
+
+
+def warning(number):
+    return ("::warning title=Competing status labels::#%d unchanged. Pause writers, check label "
+            "history and run scripts/issue_status.py reconcile-open --repo OWNER/REPO "
+            "--issue %d --dry-run locally." % (number, number))
 
 
 def repair_summary(repo, found, results, apply) -> str:
@@ -514,10 +548,18 @@ def _parser():
     event.add_argument("--sender", default="", help="who acted, for the summary only")
     event.add_argument("--dry-run", action="store_true", help="decide and report; remove nothing")
 
-    fix = commands.add_parser("repair", help="every closed Issue that still carries a status label")
+    fix = commands.add_parser("repair", help="clean closed Issues and report open conflicts")
     fix.add_argument("--repo", required=True, help="owner/name")
     fix.add_argument("--mode", choices=(DRY_RUN, APPLY), default=DRY_RUN,
                      help="dry-run lists and removes nothing (the default); apply removes")
+    single = commands.add_parser("reconcile-open", help="verify one open Issue locally")
+    single.add_argument("--repo", required=True, help="owner/name")
+    single.add_argument("--issue", required=True, type=int)
+    mode = single.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="show latest visible status (default)")
+    mode.add_argument("--apply", action="store_true", help="remove older statuses locally")
+    single.add_argument("--writers-paused", action="store_true", help="confirm exclusive access")
+    single.add_argument("--expect-event", type=int, help="independently verified latest application ID")
     return parser
 
 
@@ -537,11 +579,20 @@ def main(argv=None) -> int:
         return 1 if outcome.failed else 0
 
     try:
+        if args.command == "reconcile-open":
+            publish(reconcile_open(args.repo, args.issue, apply=args.apply,
+                                   writers_paused=args.writers_paused, expect_event=args.expect_event))
+            return 0
+        conflicts = open_conflicts(args.repo)
         found, results = repair(args.repo, apply=args.mode == APPLY)
     except ForgeError as error:
         print("::error::issue-status: %s" % _escape(error))
         return 1
-    publish(repair_summary(args.repo, found, results, args.mode == APPLY))
+    text = repair_summary(args.repo, found, results, args.mode == APPLY)
+    for number, labels in conflicts:
+        text += "\nOpen #%d unchanged. Check %s with local `reconcile-open --dry-run`.\n" % (number, _codes(labels))
+        print(warning(number))
+    publish(text)
     return 1 if any(result.failed for result in results) else 0
 
 

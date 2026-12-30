@@ -1,44 +1,20 @@
 name: Issue status labels
 
-# The `status:*` axis answers one question - what state is this Issue in - and is worth
-# something only while the answer is true. Two rules keep it true, and until now both
-# were left to whoever touched the Issue last:
+# A closed Issue carries no status labels. A conflict on an open Issue is
+# reported and left intact (#791). Label DELETE has no event-ID precondition.
+# Batch repair lists open conflicts in both modes. The exclusive local
+# procedure is deliberately unavailable in Actions.
 #
-# - A closed Issue carries no `status:*` label (#121). scripts/cleanup_closed_issues.py
-#   has said so since #130, and nothing ran it: 88 closed Issues still carried one when
-#   #770 was filed.
-# - An open Issue carries at most one, the one applied last (#214). A role told to
-#   replace the old label sometimes adds beside it (#160, #200), and an operator then
-#   rebuilds the state from the timeline.
-#
-# scripts/issue_status.py applies both, with the one definition of a status label that
-# cleanup_closed_issues.py holds:
-#
-# - `closed`: every `status:*` label comes off.
-# - `labeled` with a `status:*` label: on an open Issue the status label applied last,
-#   by the Issue's own label history, stays and the others come off; on a closed Issue
-#   every one comes off.
-# - `workflow_dispatch`: the one-off repair of every closed Issue that still carries
-#   one. `dry-run`, the default, lists them and changes nothing; `apply` removes.
-#
-# It only ever removes `status:*` labels: it never adds one, never touches another axis,
-# never closes or reopens anything and never touches a pull request. What each run
-# removed, and who applied the label it kept, is in the run's step summary, so a role
-# that keeps mislabelling is visible rather than silently corrected.
-#
-# No loop. The removals are made with GITHUB_TOKEN, and an event made with GITHUB_TOKEN
-# starts no workflow run; a removal is also an `unlabeled` event, which this workflow
-# does not listen to. The same rule has a price: a status label applied, or an Issue
-# closed, by a step acting as GITHUB_TOKEN starts no run here either (rework_limit.py's
-# `status:ready` is one, and it already leaves exactly one status label). The
-# dispatched repair covers whatever the closed half misses.
+# Removals use GITHUB_TOKEN and produce only `unlabeled` events, which
+# do not trigger this workflow.
+
 on:
   issues:
     types: [closed, labeled]
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run lists the closed Issues that still carry a status label; apply removes those labels"
+        description: "Both modes list open conflicts. Apply removes status labels from closed Issues."
         type: choice
         options: [dry-run, apply]
         default: dry-run
@@ -60,11 +36,9 @@ jobs:
       github.event_name == 'issues'
       && (github.event.action == 'closed'
       || (github.event.action == 'labeled' && startsWith(github.event.label.name, 'status:')))
-    # One run per Issue at a time, none cancelled. Not for correctness - every run
-    # decides from the Issue as it is and from its whole label history, so any order
-    # converges on the same label - but so that each run's summary reports what that run
-    # removed, not a race with another. A pending run replaced by a newer one loses
-    # nothing: the newer one decides from the same history.
+    # Serialize diagnostics per Issue. Other writers can still change its
+    # labels, so this queue cannot grant exclusive access.
+
     concurrency:
       group: issue-status-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -105,15 +79,14 @@ jobs:
 
   repair:
     name: issue-status-repair
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     concurrency:
       group: issue-status-repair
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # No `ref:` either: a dispatch runs the revision it was dispatched on, the same one
-      # whose definition is running, and that is `master` unless someone chose otherwise.
+      # Only accept a dispatch on master.
       - name: Check out the reviewed definition
         uses: actions/checkout@v7
         with:
