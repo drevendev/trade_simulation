@@ -1,4 +1,4 @@
-import { cities, netImport, type City, type Good, type Frame } from "./recording";
+import { cities, type City, type Good, type Frame } from "./model";
 import { relationships } from "./platform/relationships";
 
 // Painted coordinates are independent of CSS canvas size and zoom.
@@ -9,7 +9,7 @@ const points = {
   farm: [349, 751],
 } as const;
 
-// Paths run from a province to the hub. The sign of recorded net imports
+// Paths run from a province to the hub. The sign of this turn’s net cargo
 // determines which way the arrows point for the selected good on this turn.
 const links = {
   forest: "M312 265 C375 302 427 292 430 356 S480 362 542 421 S590 425 722 486",
@@ -35,7 +35,8 @@ document.querySelector("#markers")!.innerHTML = cities.map(id => {
 export function paintMap(frame: Frame, city: City, good: Good, names: Record<City,string>, format: (n:number) => string) {
   const edges: {from: City; to: City}[] = [];
   for (const id of spokes) {
-    const net = netImport(frame, id, good);
+    const cargo = frame.markets[id][good];
+    const net = cargo.imported - cargo.exported;
     const group = roads.querySelector<SVGGElement>("#flow-" + id)!;
     group.style.display = net === 0 ? "none" : "";
     if (!net) continue;
@@ -49,7 +50,7 @@ export function paintMap(frame: Frame, city: City, good: Good, names: Record<Cit
     group.querySelector(".direction")!.setAttribute("transform", `translate(${x} ${y}) rotate(${angle}) scale(1.7)`);
     group.classList.toggle("reverse", net > 0);
     group.classList.toggle("secondary", city !== "capital" && city !== id);
-    group.style.setProperty("--weight", String(5 + Math.min(16, 1.5 * Math.sqrt(Math.abs(net)))));
+    group.style.setProperty("--weight", String(5 + 2.8 * Math.abs(net)));
   }
 
   for (const id of cities) {

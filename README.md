@@ -1,16 +1,17 @@
 # TradeCraftSimulation
 
 **[Watch the four-city simulation](https://drevendev.github.io/trade_simulation/)**
-Tradecraft automatically replays 300 turns of the original C# economy.
-Follow food, timber or tools across the valley, then select a city to see how
-prices, supply and demand change. The M4 and M5 research runs remain available below.
+Tradecraft starts a new economy in your browser on every visit. The TypeScript
+engine runs production, wages, markets, consumption and trade as you watch.
+Select **Seed** to repeat a world or start another. The M4 and M5 research
+runs remain available below.
 
 ![Tradecraft showing food flows, four city markets and the price history in Highcourt.](docs/play/preview.jpg)
 
 Open [docs/index.html](docs/index.html) to watch offline. English is the default.
 Choose **RU** for Russian. Pause, step or select a point on the price chart to
-inspect a turn. Compare **Prices**, **Stocks** and **Local trade** in the table.
-The [atlas notes](src/game/README.md) describe the source data and build.
+inspect a turn. Compare **Prices**, **Stocks**, **Output** and **Local trade**.
+The [atlas notes](src/game/README.md) describe the scenario and build.
 
 ## Research runs
 
