@@ -15,7 +15,7 @@
   --header: clamp(62px,8vh,84px);
   --control: clamp(60px,8vh,84px);
   --comparison: clamp(243px,31vh,365px);
-  --pad: clamp(20px,2.4vw,48px);
+  --pad: clamp(18px,2.1vw,42px);
   color: var(--ink);
   background: var(--paper);
   font: 16px/1.35 "Segoe UI", system-ui, sans-serif;
@@ -25,7 +25,7 @@
 body,h1,h2,h3,p { margin: 0 }
 button,input,a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; color: inherit; font: inherit }
 a { text-underline-offset: .23em }
-button { cursor: pointer; border: 0; background: none; padding: 0; display: inline-flex; gap: .55em; align-items: center; justify-content: center }
+button { cursor: pointer; border: 0; background: none; padding: 0; display: inline-flex; gap: .4em; align-items: center; justify-content: center }
 button:disabled { opacity: .38; cursor: default }
 button:not(:disabled):active { opacity: .75 }
 :focus-visible { outline: 3px solid #d3772c; outline-offset: -2px; position: relative; z-index: 4 }
@@ -34,15 +34,15 @@ h2 { font-size: 1.38rem }
 h3 { font-weight: 650; font-size: 1.05rem; letter-spacing: -.015em }
 .icon { width: 1.28em; height: 1.28em; flex: none; vertical-align: middle }
 header,nav,h1,#links a,.langs,#transport,.player,.speeds,.section-title,#identity,#quote,.legend,#key { display: flex; align-items: center }
-header { height: var(--header); gap: 5vw; padding: 0 var(--pad); border-bottom: 1px solid var(--rule) }
-h1 { font-size: clamp(25px,2vw,37px); gap: .4em; letter-spacing: -.05em; font-weight: 620 }
+header { height: var(--header); gap: 2.4vw; padding: 0 var(--pad); border-bottom: 1px solid var(--rule) }
+h1 { font-size: clamp(22px,1.82vw,34px); gap: .4em; letter-spacing: -.05em; font-weight: 620 }
 h1 img { height: 1.16em }
-#goods { height: 100%; gap: clamp(20px,2.8vw,50px) }
+#goods { height: 100%; gap: .45vw; justify-content: space-between; flex: 1; font-size: .9rem }
 #goods button { height: 100%; color: var(--quiet); font-weight: 550; border-bottom: 3px solid transparent; padding: 3px 4px 0 }
 #goods button[aria-pressed=true] { border-color: var(--rust); color: var(--rust) }
 #goods button:hover, #links :is(a,button):hover { color: var(--rust) }
 #goods .icon { width: 1.4em; height: 1.4em }
-#links { margin-left: auto; gap: clamp(12px,1.8vw,30px); color: #445450; font-size: .93rem }
+#links { margin-left: auto; gap: clamp(9px,1vw,20px); color: #445450; font-size: .93rem }
 #links a { gap: .3em; text-decoration: none }
 #links a .icon { width: .95em }
 #links button { min-height: 36px }
@@ -57,7 +57,8 @@ main {
   grid-template-rows: minmax(0,1fr) var(--control) var(--comparison);
   grid-template-areas: "map city" "player city" "markets city";
 }
-#atlas { grid-area: map; position: relative; isolation: isolate; overflow: hidden; background: #e6dfc9; user-select: none }
+#atlas { container-type:inline-size; grid-area: map; position: relative; isolation: isolate; overflow: hidden; background: #e6dfc9; user-select: none }
+#viewport { position: absolute; inset: 0; overflow: clip }
 #land,.valley,#roads { position: absolute; inset: 0; width: 100%; height: 100% }
 #land { --unzoom: 1 }
 #land.zoomed { cursor: grab; touch-action: none }
@@ -67,9 +68,9 @@ main {
 #land[data-season=autumn] .valley { filter: sepia(.17) saturate(1.15) }
 #land[data-season=winter] .valley { filter: saturate(.62) brightness(1.045) }
 #roads { fill: none; pointer-events: none; stroke-linecap: round; stroke-linejoin: round }
-#roads g { --tone: #0c584d; stroke: var(--tone) }
-#roads g.reverse { --tone: #ac4925 }
-#roads g.secondary { opacity: .6 }
+#roads > g { --tone: #0c584d; stroke: var(--tone) }
+#roads g.outgoing { --tone: #ac4925 }
+#roads g.secondary { opacity: .84 }
 .underlay { stroke: #fffdf2; stroke-width: calc(var(--weight) + 5) }
 .ribbon { stroke-width: var(--weight) }
 .direction { stroke-width: 6px; stroke: #fff; paint-order: stroke; fill: var(--tone); stroke-linecap: square; stroke-linejoin: miter }
@@ -77,40 +78,69 @@ main {
 .playing .motion { animation-play-state: running }
 .reverse .motion { animation-direction: reverse }
 @keyframes flow { to { stroke-dashoffset: -42 } }
+
+#roads .reverse .direction { transform: rotate(180deg) }
+#land[data-layer=infrastructure] .motion, #land[data-layer=infrastructure] .direction { display: none }
+#land[data-layer=infrastructure] #roads > g { stroke: #816034 }
+#land:is([data-layer=population],[data-layer=prosperity],[data-layer=prices],[data-layer=production],[data-layer=infrastructure]) .valley {
+  filter: saturate(.72) brightness(1.05);
+}
 .pin {
-  --dot: 17px;
   position: absolute; width: 44px; height: 44px;
   transform: translate(-50%,-50%) scale(var(--unzoom));
-  font-size: clamp(14px,1.15vw,20px);
+  font-size: clamp(12px,1.47cqw,17px);
+  outline-offset: 3px;
 }
-.pin::after {
-  content: ""; height: var(--dot); width: var(--dot); border: 3px solid #fffef7; border-radius: 50%;
-  box-sizing: border-box; background: var(--ink); box-shadow: 0 0 0 1.5px #18352dc9;
+.pin .settlement {
+  position: absolute; display: block; width: clamp(39px,6.7cqw,108px);
+  left: 50%; top: 50%; transform: translate(-50%,-62%) scale(var(--scale-art));
+  pointer-events: none; line-height: 0;
 }
-.pin span {
-  position: absolute; bottom: calc(50% + 15px); display: flex; align-items: center;
-  font-family: var(--serif); background: #fffdf4; color: #132d2b;
-  box-shadow: 0 2px 6px #30271835,0 0 0 1px #60583c55;
-  padding: .38em .7em .46em; border-radius: 3px;
-  white-space: nowrap; gap: .62em;
+.town-art { width: 100%; overflow: visible; filter: drop-shadow(0 1px 1px #fff3ce) }
+.pin::before {
+  content: ""; position: absolute; left: 50%; top: 50%; border-radius: 50%;
+  width: 104%; aspect-ratio: 1; transform: translate(-50%,-50%) scale(var(--scale-art));
 }
+#land:is([data-layer=population],[data-layer=prosperity],[data-layer=prices],[data-layer=production],[data-layer=infrastructure]) .pin::before {
+  width: calc(44px + 84px * var(--intensity)); opacity: var(--intensity);
+  background: radial-gradient(closest-side, #006848d9 35%, transparent);
+}
+#land[data-layer=prices] .pin::before { background: radial-gradient(closest-side,#c24c25dc 35%,transparent) }
+.pin[aria-pressed=true]::before { box-shadow: 0 0 0 2px #fffbee, 0 0 0 4px var(--rust); background: #f7e7c288 }
+.pin[aria-pressed=true] { z-index: 1 }
+.pin .label {
+  position: absolute; display: flex; align-items: center; left: 50%; top: 50%; white-space: nowrap;
+  font-family: var(--serif); background: #fffdf4f7; color: #132d2b;
+  box-shadow: 0 2px 6px #30271835,0 0 0 1px #60583c66;
+  padding: .3em .55em .38em; border-radius: 3px; gap: .5em;
+}
+.pin.abbreviated .label b { display: none }
+.pin.abbreviated small { padding-left: 0; border: 0 }
+.pin.compact:not(:hover,:focus-visible) .label { visibility: hidden }
+.pin:hover,.pin:focus-visible { z-index: 2 }
 .pin b { font-weight: 640; letter-spacing: -.015em }
-.pin small { font: 600 .93em/1.15 "Segoe UI",system-ui,sans-serif; padding-left: .65em; border-left: 1px solid #8e937a66 }
-.pin[aria-pressed=true]::after { --dot: 23px; background: #ba4b27; box-shadow: 0 0 0 2px #913f23 }
-.pin[aria-pressed=true] span { color: #fffef5; background: #183c39; box-shadow: 0 0 0 1px #fffcef,0 2px 5px #3027184d }
+.pin small { font: 600 .93em/1.15 "Segoe UI",system-ui,sans-serif; padding-left: .55em; border-left: 1px solid #8e937a66 }
+.pin small:empty { display: none }
+.pin[aria-pressed=true] .label { color: #fffef5; background: #183c39; box-shadow: 0 0 0 1px #fffcef,0 2px 5px #3027184d }
 .pin[aria-pressed=true] small { color: #ffdb9c }
-.pin:hover span,.pin:focus-visible span { box-shadow: 0 0 0 2px #b5552b,0 3px 8px #13241f55 }
+.pin:hover .label,.pin:focus-visible .label { box-shadow: 0 0 0 2px #b5552b,0 3px 8px #13241f55 }
 #zoom,#key { position: absolute; bottom: 17px; background: #fffef6f5; border: 1px solid #424e3b52; border-radius: 4px; box-shadow: 0 1px 5px #161f1f20 }
 #zoom { right: 18px; display: flex }
 #zoom button { width: 36px; height: 35px }
 #zoom button + button { border-left: 1px solid #414a3d3d }
 #zoom button:hover:not(:disabled) { background: #edeadf }
 #key { left: 18px; font-size: .85rem; font-weight: 600; gap: 8px; padding: 8px 12px; pointer-events: none }
-.key-line { color: var(--sea); display: flex }
-.key-line + .key-line { color: var(--rust); margin-left: .55em }
-.key-line .icon { width: 21px; height: 19px; stroke-width: 2.4 }
 
-#transport { grid-area: player; padding: 0 var(--pad); background: #163d39; color: #fffdf3; gap: 1.6vw }
+#key .icon { color: var(--sea); stroke-width: 2.5 }
+#layers { position:absolute; top: 16px; left: 18px; color: #183c39; font-size: .9rem; font-weight: 600 }
+#layers svg { position: absolute; pointer-events: none; top: 50%; transform: translateY(-50%) }
+#layers svg:first-child { left: 11px }
+#layers svg:last-child { right: 7px; width: 16px }
+#layer {
+  appearance: none; border: 1px solid #424e3b52; border-radius: 4px; background: #fffef6f5;
+  color: inherit; font: inherit; height: 37px; padding: 0 29px 0 37px; cursor: pointer; box-shadow: 0 1px 5px #161f1f20;
+}
+#transport { grid-area: player; padding: 0 var(--pad); background: #163d39; color: #fffdf3; gap: 1.2vw }
 #transport button { width: 36px; height: 36px; border-radius: 4px; font-size: .92em }
 #transport button:hover:not(:disabled) { background-color: #ffffff19 }
 .player { gap: 4px }
@@ -128,36 +158,49 @@ main {
 .speeds button { color: #c5d6d1; font-weight: 550 }
 .speeds [aria-pressed=true] { box-shadow: inset 0 0 0 1px #ffffff57; color: #fff; background: #ffffff12 }
 
-#comparison { grid-area: markets; padding: 0 var(--pad) 10px; display: flex; flex-direction: column }
+#comparison { min-height: 0; min-width: 0; grid-area: markets; padding: 0 var(--pad) 10px; display: flex; flex-direction: column }
 .section-title { justify-content: space-between; gap: 1em; min-height: 24% }
+#markets-title small { font: 520 .72em/1 "Segoe UI",system-ui,sans-serif; color: var(--quiet); margin-left: .14em }
 #metrics { gap: 1.5vw }
 #metrics button { font-size: .9rem; font-weight: 550; color: var(--quiet); min-height: 36px; border-bottom: 2px solid transparent }
 #metrics button[aria-pressed=true] { color: var(--sea); border-color: currentColor }
-#table { width: 100%; flex: 1; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: .95rem }
-th,td { padding: 0; font-weight: 500; border-bottom: 1px solid var(--rule) }
-thead th { height: 29px; font-size: .8rem; color: var(--quiet); padding-inline: 8px }
-#table tr > :last-child { text-align: right; padding-right: 8px; width: 17% }
-#table tr > :first-child { width: 21% }
-tbody tr:last-child > * { border: none }
-tbody button { width: 100%; height: 100%; justify-content: flex-start; min-height: 32px; padding-inline: 8px; gap: .8em; font-weight: 520 }
-tbody th button { font-weight: 610; font-size: .97em }
-#table .selected { color: #134f45; background: #eaf0e8; box-shadow: inset 3px 0 #186456 }
-#table button[aria-pressed=true] { background: #d5e6db; font-weight: 700 }
-#table button:hover,#metrics button:hover { color: #a64c27; background: #edeadc }
-#table td span { text-align: right; min-width: 4ch }
-.spark { height: clamp(19px,2.7vh,32px); width: min(57%,118px); overflow: visible; color: #547e73 }
-td [aria-pressed=true] .spark { color: #105649 }
 
+#scroller { overflow-anchor: none; overflow: auto; scrollbar-width: thin; scrollbar-color: #9eb4aa transparent; flex: 1 }
+#table { width: 100%; min-width: 700px; border-spacing: 0; text-align: left; font-size: .9rem; table-layout: fixed }
+th,td { padding: 0; font-weight: 500; border-bottom: 1px solid var(--rule) }
+#table th { background: var(--paper); position: sticky; left: 0; width: 16% }
+#table thead th { top: 0; z-index: 1; font-size: .82rem; color: var(--quiet); width: auto }
+#table thead th:first-child { width: 16%; z-index: 2; padding-left: 7px }
+#table thead th:has(button[aria-pressed=true]) { width: 17%; color: var(--sea) }
+#table button { width: 100%; font-weight: 530; padding: 0 6px; justify-content: flex-end; gap: 7px; min-height: clamp(32px,4.35vh,48px) }
+#table thead button { min-height: 29px; font-size: .96em }
+#table th button[aria-pressed=true], #table td.highlight button, #table tbody th button { justify-content: flex-start }
+#table tbody th button { text-align: left; font-weight: 630; font-size: .95em }
+#table tbody tr.selected > * { color: #134f45; background: #eaf0e8 }
+#table tbody tr.selected th { box-shadow: inset 3px 0 #186456 }
+#table tbody button[aria-pressed=true] { background: #d5e6db; font-weight: 700 }
+#table button:hover,#metrics button:hover { color: #a64c27; background: #edeadc }
+#table td.highlight span { min-width: 4.1ch; text-align: right }
+.spark { height: 19px; width: 46%; min-width: 0; color: #547e73 }
+td [aria-pressed=true] .spark { color: #105649 }
 aside {
   grid-area: city; background: #f7f6ef; border-left: 1px solid var(--rule);
   display: flex; flex-direction: column; padding: 0 var(--pad);
   overflow-y: auto;
 }
-aside > * { flex: none; padding-block: clamp(16px,2.4vh,30px) }
-aside > * + * { border-top: 1px solid #cdd3c8 }
-#identity { align-items: flex-end; justify-content: space-between; gap: .75em; padding-block: clamp(19px,3.2vh,46px) }
+
+aside [hidden] { display: none !important }
+#identity,#detail { flex: none }
+#detail { gap: 25px; border-bottom: 1px solid var(--rule) }
+#detail button { font-weight: 600; color: var(--quiet); padding-bottom: 11px; border-bottom: 2px solid transparent; font-size: .94rem }
+#detail button[aria-pressed=true] { border-color: var(--sea); color: var(--sea) }
+#market { flex: 1; display: flex; flex-direction: column }
+#market > section, #development section { padding-block: clamp(14px,2.1vh,28px) }
+#market > section + section, #development section + section { border-top: 1px solid #cdd3c8 }
+#identity small svg { width: 1.08em; vertical-align: -.2em }
+#identity { align-items: flex-end; justify-content: space-between; gap: .75em; padding-block: clamp(17px,2.8vh,37px) }
 #identity small { display: block; font-size: .83rem; color: var(--quiet); margin-bottom: .34rem }
-#city-name { font-size: clamp(26px,2.15vw,38px) }
+#city-name { font-size: clamp(23px,2vw,38px) }
 .coverage { text-align: right }
 .coverage strong { font-size: 1.36rem; font-weight: 550; color: var(--sea) }
 #quote { align-items: baseline; gap: 10px }
@@ -166,7 +209,7 @@ aside > * + * { border-top: 1px solid #cdd3c8 }
 .change { color: #136653; font-weight: 600; font-size: .86rem; text-align: right; min-width: 5.7ch }
 .fall { color: var(--rust) }
 #series { display: flex; flex-direction: column; flex: 1.4 0 auto }
-#history { cursor: crosshair; display: flex; flex: 1; padding: 22px 4px 24px 0; min-height: clamp(144px,20vh,310px) }
+#history { cursor: crosshair; display: flex; flex: 1; padding: 22px 4px 24px 0; min-height: clamp(134px,18vh,315px) }
 .plot {
   position: relative; flex: 1; margin-left: 34px; font-size: .76rem; color: var(--quiet);
   border-block: 1px solid #cccfc4;
@@ -179,20 +222,39 @@ aside > * + * { border-top: 1px solid #cdd3c8 }
 .series-line { stroke: #176557; stroke-width: 1.55; stroke-linejoin: round; fill: none }
 .vertical { position: absolute; top: 0; height: 100%; border-left: 1.5px solid var(--rust) }
 .vertical span { display: block; width: 11px; height: 11px; border-radius: 50%; background: var(--rust); border: 2px solid #fff; position: absolute; transform: translate(-55%,-50%) }
+
+#quote h3 .icon { margin-right: .4em; color: var(--sea); vertical-align: -.28em }
+#chain { display: grid; gap: 10px; font-size: .89rem; color: var(--quiet) }
+#chain > div { display: flex; align-items: center; justify-content: space-between; gap: 3px }
+#chain .plus { font-weight: 650; color: #638276 }
+#chain .building { justify-content: center; gap: .6em; padding-top: 9px; border-top: 1px dotted #cdd3c8; font-size: .94em }
+#chain .building button { flex-direction: row; min-width: 0 }
+#chain .building button .icon { width: 1.25em; height: 1.25em }
+#chain button { flex-direction: column; font-size: .92em; font-weight: 550; gap: 3px; min-width: 44px; color: var(--sea) }
+#chain button[aria-pressed=true] { color: var(--rust); font-weight: 700 }
+#chain button:hover { text-decoration: underline }
+#chain button .icon { width: 22px; height: 22px }
+#chain > div > .icon { color: #82988d; width: 1.3em }
 #quantities { display: flex; flex-direction: column; flex: .7 0 auto }
-.legend { gap: 19px; margin: .55em 0; color: var(--quiet); font-size: .84rem }
-.legend span { display: inline-flex; gap: 6px; align-items: center }
-.legend span::before { content: ""; height: 9px; width: 9px; background: var(--sea) }
-.legend span + span::before { background: #bf653c }
-.bars { flex: 1 0 auto; display: grid; width: 100%; grid-template-columns: minmax(6em,26%) 1fr 4.5ch; align-items: center; gap: 10px; min-height: clamp(43px,6vh,68px); font-size: .92rem; text-align: left }
-:lang(ru) .bars { grid-template-columns: minmax(7.7em,27%) 1fr 4.5ch }
-.bars:hover { color: var(--rust) }
-.bars[aria-pressed=true] > :first-child { color: var(--sea); font-weight: 700 }
-.measure { display: grid; gap: 5px }
-.measure i { display: block; height: clamp(6px,.94vh,12px); background: var(--sea) }
-.measure i + i { background: #bf653c }
-.readings b { display: block; text-align: right; color: var(--sea); font-size: .94em; font-weight: 580 }
-.readings b + b { color: var(--rust) }
+#quantities .bars { flex: 1; min-height: clamp(29px,4.1vh,48px) }
+.bars { display: grid; grid-template-columns: minmax(6.7em,27%) 1fr 4ch; align-items: center; gap: 12px; min-height: clamp(27px,3.75vh,48px); font-size: .9rem }
+.bars i { display: block; height: 7px; background: #e3e5da }
+.bars i b { display: block; height: 100%; background: var(--sea) }
+.bars strong { font-weight: 600; text-align: right; color: var(--sea) }
+#quantities .bars:nth-child(even) strong { color: var(--rust) }
+#quantities .bars:nth-child(even) b { background: #bf653c }
+#quantities .bars:nth-child(3) { margin-top: .6em }
+#market #chain { padding-block: 15px }
+#chain button { min-height: 28px }
+#development h3 { margin-bottom: 10px }
+#development h3 strong { float: right; color: var(--sea); font-weight: 600 }
+#development .icon { width: 17px; margin-right: 5px; vertical-align: -.27em }
+.stages { display: flex; gap: 4px }
+.stages i { background: #e2e1d5; height: 9px; flex: 1 }
+.stages b { display: block; height: 100%; background: var(--sea) }
+.progress p { font-size: .86rem; color: #75472d; margin: 10px 0 }
+.road-stat { display: flex; align-items: center; justify-content: space-between; min-height: 29px; font-size: .9rem }
+.road-stat b { font-weight: 580 }
 #exchange h3 { margin-bottom: .6em }
 #exchange div { display: grid; grid-template-columns: 22% 1fr auto; align-items: baseline; gap: .65em; min-height: clamp(30px,4.2vh,55px); font-size: .9rem }
 #exchange div span:nth-child(2) { color: var(--quiet); font-size: .95em }
@@ -204,141 +266,8 @@ dialog p { margin-block: 1em; line-height: 1.52 }
 dialog a { color: var(--sea); font-weight: 600 }
 #close { position: absolute; top: 10px; right: 12px; width: 38px; height: 38px }
 @media (min-width:1650px) and (min-height:940px) { :root { font-size: 18px } }
-@media (max-width:1180px) {
-  :root { --pad: 18px }
-  #info span { display: none }
-  header { gap: 3.5vw }
-  #goods { gap: 20px }
-  .player { gap: 0 }
-  #transport button { width: 32px }
-  #transport { gap: 14px }
-  tbody button { padding-inline: 5px; gap: 7px }
-  #table { font-size: .87rem }
-  .spark { width: 46% }
-  .pin { font-size: 13px }
-  #exchange div { font-size: .86rem }
-}
-@media (min-width:901px) and (max-height:765px) {
-  main { min-height: 618px }
-  aside > * { padding-block: 13px }
-  #identity { padding-block: 17px }
-  .bars { min-height: 41px }
-  #exchange { padding-bottom: 8px }
-}
-@media (max-width:990px) {
-  #goods { gap: 14px }
-  #links { gap: 11px }
-  #links a { font-size: .87rem }
-  .pin { font-size: 12px }
-  #table .spark { display: none }
-  #table td span { text-align: left }
-  #comparison { padding-inline: 13px }
-}
-@media (max-width:900px) {
-  :root { --header: 62px; --pad: 20px; --control: 59px }
-  main { display: flex; flex-direction: column; height: auto; min-height: 0 }
-  #atlas { aspect-ratio: 1.75 }
-  #transport { min-height: var(--control); position: sticky; top: 0; z-index: 3; gap: 18px }
-  #comparison { height: 260px; padding: 0 var(--pad) 12px }
-  #table .spark { display: block }
-  #table td span { text-align: right }
-  #table td button { gap: 10px }
-  aside { border-left: 0; border-top: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px }
-  #identity,#exchange { grid-column: 1/-1 }
-  #identity { padding-block: 20px }
-  #history { min-height: 180px }
-  #goods button { font-size: .9rem }
-  #links a svg { display: none }
-  h1 { font-size: 22px }
-  header { gap: 2.5vw }
-  #exchange div { grid-template-columns: 15% 1fr auto }
-}
-@media (max-width:785px) {
-  :root { --header: 94px; --pad: 15px }
-  header { flex-wrap: wrap; gap: 0; height: auto }
-  h1,#links { height: 51px }
-  #goods { width: 100%; height: 43px; order: 3; justify-content: space-around; border-top: 1px solid var(--rule) }
-  #goods button { flex: 1; font-size: .96rem }
-  #links { font-size: .9rem }
-  #goods .icon { width: 1.22em }
-  .langs { gap: 2px }
-  .langs button { min-width: 28px }
-  .pin span { flex-direction: column; gap: 2px; padding: 4px 7px 5px; bottom: calc(50% + 12px) }
-  .pin small { border: 0; padding: 0; font-size: 1em }
-  #table .spark { display: none }
-  #table td span { text-align: left }
-  #transport { gap: 12px }
-  #key { bottom: 10px; left: 10px }
-  #zoom { right: 10px; bottom: 10px }
-  aside { display: flex; gap: 0 }
-  #exchange div { grid-template-columns: 22% 1fr auto }
-}
-@media (max-width:600px) {
-  header { padding-inline: 12px }
-  #links { gap: 8px }
-  #links a { font-size: .82rem }
-  #goods { gap: 3px }
-  h1 { font-size: 20px }
-  #atlas { aspect-ratio: 1.39 }
-  .pin { font-size: 12px; --dot: 14px }
-  .pin span { bottom: calc(50% + 11px) }
-  .pin[aria-pressed=true]::after { --dot: 18px }
-  #zoom button { width: 32px; height: 32px }
-  #key { font-size: .72rem; gap: 4px; padding: 4px 6px; left: 7px; bottom: 8px }
-  .key-line .icon { width: 15px }
-  #transport { display: grid; grid-template-columns: auto 1fr auto; gap: 0 6px; padding: 6px 10px 0 }
-  #transport .icon { width: 1.1em }
-  #transport button { width: 29px; height: 36px }
-  #transport #run { width: 35px; height: 35px }
-  #transport label { font-size: .85rem; gap: 3px; justify-self: center }
-  #seek { grid-row: 2; grid-column: 1/-1; height: 30px }
-  .speeds { gap: 0 }
-  #comparison { padding-inline: 9px; height: 266px }
-  .section-title { min-height: 54px; padding-inline: 4px; gap: 4px }
-  .section-title h2 { font-size: 1.12rem }
-  #metrics { gap: 12px }
-  #metrics button { font-size: .8rem }
-  thead th { font-size: .74rem; padding-inline: 1px; white-space: normal }
-  #table { font-size: .85rem }
-  #table tr > :first-child { width: 26%; padding-left: 5px }
-  #table tr > :last-child { width: 22%; padding-right: 3px }
-  #table thead th:not(:first-child) { text-align: right }
-  #table td button { justify-content: flex-end; padding: 0 1px }
-  tbody th button { padding: 0 }
-  #table td span { min-width: 0 }
-  #table tr > :nth-child(4) { width: 19% }
-  .pin.farm span { right: 24%; transform: translateX(12%) }
-  #history { min-height: 168px }
-}
-@media (max-width:400px) {
-  h1 { font-size: 18px }
-  h1 img { height: 1.06em }
-  .langs button { font-size: .8rem }
-  #links { gap: 5px }
-  #goods button { font-size: .88rem }
-  #table { font-size: .8rem }
-  #metrics { gap: 8px }
-  .pin { font-size: 11px }
-  #zoom { right: 6px; bottom: 6px }
-  #zoom button { width: 30px; height: 30px }
-}
-@media (max-width:365px) {
-  #transport { padding-inline: 6px; gap: 0 3px }
-  #transport button { width: 26px }
-  #transport label { font-size: .78rem }
-  #table,thead th,#metrics button { font-size: .73rem }
-  #links a { font-size: .73rem }
-  .section-title h2 { font-size: 1rem }
-  #identity small { font-size: .77rem }
-  #goods .icon { display: none }
-  #exchange div { font-size: .82rem }
-  #key { font-size: .69rem; left: 5px }
-  #quote h3 { font-size: .92rem }
-  #price { font-size: 1.32rem }
-  #city-name { font-size: 1.5rem }
-}
 @media (prefers-reduced-motion:no-preference) {
-  .measure i { transition: width .28s ease-out }
+  .bars i b { transition: width .28s ease-out }
   .valley { transition: filter .65s ease-in-out }
 }
 @media (prefers-reduced-motion: reduce) { .motion { display: none } }
@@ -367,35 +296,150 @@ dialog a { color: var(--sea); font-weight: 600 }
 .tip { position: absolute; top: 5px; background: #133b36f2; color: #fffdf6; border-radius: 3px; padding: 4px 8px; transform: translateX(-50%); pointer-events: none; white-space: nowrap; font-size: 12px }
 #fault { background: #fff1d2; color: #833412; padding: 14px; position: fixed; bottom: 0; left: 0; right: 0; z-index: 4 }
 .starting :is(aside,#table,#markers,#roads) { visibility: hidden }
-@media (max-width:1180px) {
-  #links { gap: 12px }
-  #seed { padding: 0 6px; font-size: .9rem }
-  #seed svg:last-child { display: none }
-  header { gap: 2.4vw }
+@media (max-width:1450px) {
+  header { gap: 2vw }
+  #links a span, #seed svg:last-child { display: none }
+  #links a .icon { width: 18px; height: 18px }
+  #goods { font-size: .85rem }
+  #table { min-width: 660px; font-size: .84rem }
 }
-@media (max-width:1040px) {
-  #goods { gap: 10px }
-  #links a span, #seed span { display: none }
-  #links a .icon { display: block; width: 18px; height: 18px }
+@media (max-width:1280px) {
+  header { gap: 1.5vw }
+  #seed { padding-inline: 5px }
+  #seed span { display: none }
+  #goods { font-size: .82rem }
+  #goods button { padding-inline: 1px }
+  #goods .icon { width: 1.27em }
+  #chain { font-size: .83rem }
+}
+@media (max-width:1160px) {
+  :root { --pad: 17px }
+  #goods button { flex-direction: column; font-size: .82rem; gap: 2px }
+  #goods .icon { width: 20px; height: 20px }
+  #seed { font-size: .83rem }
+  #links { gap: 8px }
+  .langs { padding-left: 8px; gap: 2px }
+  .langs button { min-width: 27px }
+  #comparison { padding-inline: 12px }
   #transport { gap: 10px; padding-inline: 12px }
   #transport #latest { min-width: 54px }
+  #transport button { width: 30px }
+  .player { gap: 2px }
+  #table { min-width: 593px; font-size: .81rem }
+  #table thead th { font-size: .76rem }
+  #table button { padding: 0 3px }
+  #table thead th:first-child { width: 18%; padding-left: 3px }
+  .spark { width: 44% }
 }
-@media (max-width:785px) {
-  header { gap: 0 }
+@media (max-width:1020px) {
+  #goods button { font-size: .75rem }
+  header { padding-inline: 11px }
+  #goods .icon { width: 18px; height: 18px }
+  #goods { gap: 3px }
+  #links { gap: 6px }
+  h1 { font-size: 19px }
+  #table { min-width: 500px; font-size: .76rem }
+  #table thead th { font-size: .72rem }
+  #table thead th:has(button[aria-pressed=true]) { width: auto }
+  .spark { display: none }
+  #table td.highlight button,#table thead button[aria-pressed=true] { justify-content: flex-end }
+}
+@media (min-width:901px) and (max-height:790px) {
+  #market > section, #market #chain, #development section { padding-block: 11px }
+  #identity { padding-block: 15px }
+  #exchange div { min-height: 28px }
+}
+@media (max-width:900px) {
+  :root { --header: 106px; --pad: 20px; --control: 59px }
+  main { display: flex; flex-direction: column; height: auto; min-height: 0 }
+  header { flex-wrap: wrap; gap: 0; height: auto; padding-inline: 15px }
+  h1,#links { height: 51px }
+  h1 { font-size: 22px }
+  #goods { width: 100%; height: 54px; order: 3; border-top: 1px solid var(--rule) }
+  #goods button { flex: 1; font-size: .84rem }
+  #links { font-size: .9rem; gap: 14px }
   #links a span,#seed span { display: inline }
-  #links a .icon { display: none }
-  #calendar { top: 7px; right: auto; left: 50%; transform: translateX(-50%); font-size: .74rem; padding: 4px 7px; gap: 4px }
+  #atlas { aspect-ratio: 1.64 }
+  #transport { min-height: var(--control); position: sticky; top: 0; z-index: 3; gap: 15px }
+  #comparison { height: 270px; padding: 0 var(--pad) 12px; flex: none }
+  #table { min-width: 630px; font-size: .86rem }
+  #table button { min-height: 36px }
+  #table thead th { font-size: .78rem }
+  #table thead th:has(button[aria-pressed=true]) { width: 16% }
+  #table .spark { display: block }
+  #table td.highlight button,#table thead button[aria-pressed=true] { justify-content: flex-start }
+  #metrics { gap: 16px }
+  aside { border: 0; border-top: 1px solid var(--rule) }
+  #identity { padding-block: 18px }
+  #market,#development { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px }
+  #series { grid-row: span 2 }
+  #history { min-height: 154px }
+  #market #exchange { grid-column: span 2 }
+  #development section:nth-child(2) { border-top: none }
+  #exchange div { grid-template-columns: 15% 1fr auto }
+}
+@container (max-width:680px) {
+  .pin { font-size: 11px; width: 35px; height: 35px }
+  .pin .label { gap: 4px; padding: .29em .44em .34em }
+  .pin small { padding-left: .4em }
+  #layers { top: 9px; left: 9px; font-size: .79rem }
+  #layer { height: 31px; padding: 0 23px 0 29px }
+  #layers svg:first-child { left: 7px }
+  #calendar { top: 9px; right: 9px; font-size: .75rem }
+  #key { bottom: 9px; left: 9px; padding: 6px 9px; font-size: .75rem }
+  #zoom { right: 9px; bottom: 9px }
+  #zoom button { width: 31px; height: 31px }
+}
+@media (max-width:700px) {
+  #market,#development { display: flex; flex-direction: column }
+  #development section:nth-child(2) { border-top: 1px solid #cdd3c8 }
+  #exchange div { grid-template-columns: 22% 1fr auto }
+  #goods button { font-size: .76rem }
+  #scroller { scrollbar-width: auto }
+  #table { min-width: 595px }
+  #atlas { aspect-ratio: 1.37 }
+  #history { min-height: 173px }
+  #market #chain > div { justify-content: space-evenly }
 }
 @media (max-width:600px) {
+  :root { --pad: 15px }
+  header { padding-inline: 9px }
+  #goods { height: 73px; display: grid; grid-template-columns: repeat(4,1fr); gap: 0 }
+  #goods button { flex-direction: row; font-size: .8rem; gap: 4px; border-bottom-width: 2px }
   #links a span,#seed span { display: none }
   #links a .icon { display: block; width: 17px; height: 17px }
   #links { gap: 7px }
   #seed { font-size: .79rem; padding: 0 4px; gap: 4px; border-color: transparent }
-  #transport { grid-template-columns: auto 1fr auto; gap: 0 5px; padding: 6px 10px 0 }
-  #seek { grid-row: 2; grid-column: 1/3 }
+  h1 { font-size: 19px }
+  #transport { display: grid; grid-template-columns: auto 1fr auto; gap: 0 5px; padding: 6px 10px 0 }
+  #transport button { width: 29px; height: 35px }
+  #transport #run { width: 35px; height: 35px }
+  #transport label { font-size: .85rem; gap: 3px; justify-self: center }
+  #seek { grid-row: 2; grid-column: 1/3; height: 29px }
   #transport #latest { grid-column: 3; grid-row: 2; height: 30px; font-size: .78rem }
+  .speeds,.player { gap: 0 }
+  #comparison { padding-inline: 10px; height: 250px }
+  .section-title { gap: 4px; padding-inline: 2px }
+  .section-title h2 { font-size: 1.08rem }
   #metrics { gap: 10px }
   #metrics button { font-size: .78rem }
+  #table { font-size: .81rem }
+  #table thead th { font-size: .75rem }
+  .pin { font-size: 10px; width: 30px; height: 30px }
+  #atlas { aspect-ratio: 1.18 }
+  #chain { gap: 4px }
+  #chain > div > .icon { width: 15px }
+  #detail { gap: 20px }
+  #identity small { font-size: .79rem }
+}
+@media (max-width:500px) {
+  #atlas { aspect-ratio: auto; height: calc(76vw + 84px); background: var(--paper) }
+  #viewport { inset-block: 42px }
+  #layers, #calendar { top: 5px }
+  #zoom, #key { bottom: 5px }
+  #key, #calendar { background: none; box-shadow: none; border: 0; padding-inline: 3px }
+  #zoom,#layer { box-shadow: none }
+  #table th:first-child { border-right: 1px solid var(--rule) }
 }
 @media (max-width:419px) {
   header { padding-inline: 8px }
@@ -404,16 +448,31 @@ dialog a { color: var(--sea); font-weight: 600 }
   .langs button { min-width: 25px }
   h1 { font-size: 17px }
   #seed { padding-inline: 1px }
-  #metrics { gap: 8px }
+  #metrics { gap: 7px }
+  #metrics button { font-size: .73rem }
+  #goods button { font-size: .76rem }
+  :lang(ru) #good-tools .icon { display: none }
   dialog { padding: 24px 18px }
+  #key { font-size: .7rem; gap: 4px }
 }
 @media (max-width:365px) {
   h1 img { display: none }
   #links { gap: 4px }
   #seed { font-size: .75rem }
-  #metrics { gap: 6px }
-  #metrics button { font-size: .7rem }
+  #metrics { gap: 4px }
+  #metrics button { font-size: .69rem }
+  .section-title h2 { font-size: .95rem }
   #transport { padding-inline: 6px }
   #seed-form button { font-size: .88rem }
   #seed-form #start-seed { padding-inline: 12px }
+  #goods button { font-size: .68rem }
+  #goods .icon { width: 15px }
+  #key { padding-inline: 6px }
+  #chain { font-size: .77rem }
+  #market #chain { gap: 6px }
+  #chain button { min-width: 0 }
+  #chain .building { gap: 4px }
+  #markets-title small { display: none }
+  #identity small { font-size: .73rem }
+  #city-name { font-size: 21px }
 }

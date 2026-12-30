@@ -8,17 +8,26 @@ another world. Only the language preference persists across visits.
 
 ## Following the economy
 
-Select a commodity to change the map prices, trade flows and city details.
-Select a city on the map or in the table. Selecting a market cell sets both
-city and commodity. In the table, stocks count unsold workshop output,
-output counts newly produced units, and local trade counts goods cleared
-in the city. Cash per head is household savings per resident.
+Select a good and a town, or select both in a market cell. The trade layer
+shows the local price and paid shipments of the chosen good. Arrows point
+to the buyer. Their width follows volume. Rust marks outgoing cargo from
+the selected town. Goods arrive the following turn.
+
+Compare prices, stocks, output, use or local trade. Stocks include workshop
+inputs, unsold output and household inventories. Use counts inputs consumed
+in production and goods consumed by households. Trade counts local sales.
+Supply and demand show local offers and effective demand after dispatch.
+Prices and savings use pennies, with 100 pennies per crown.
+
+Switch layers to inspect geography, local resources, population, output,
+prices, prosperity or infrastructure. Open **Development** to compare
+needs met, construction and road capacity. Local abundance ranks a town's
+surroundings relative to other towns in this world. Zero denotes the
+lowest local yield. All towns have some capacity in every industry.
 
 The price chart holds up to 180 computed turns. Its vertical scale follows
 the visible range. The price change uses unrounded consecutive prices.
-Cell charts use up to 30 turns ending at the selected turn. Supply and demand
-are the local offers and effective demand after dispatch. The percentage is
-household coverage of the selected need after purchases and consumption.
+Cell charts use up to 30 turns ending at the selected turn.
 
 Click the chart, drag the timeline or step to pause. **Latest** jumps to
 the last computed turn. Play advances through any intervening turns, then
@@ -29,21 +38,40 @@ disables animated routes and seasonal transitions.
 
 ## Scenario and limits
 
-[The valley](valley.ts) creates a canonical world with four regions sharing
-one currency, one 100-person working cohort and three workshops per city.
-Each industry has a labour-only recipe. The scenario has no intermediate
-inputs, depreciation, taxes, shipping fees or foreign exchange. Starting
-capital and prices vary by seed. The economy has finite opening balances.
+[The generator](geography.ts) builds a drainage network, elevation, forests,
+fertility and ore fields. It picks 4–12 spaced settlements on the mainland,
+samples the land around each site and connects them with roads that favour
+easier terrain. The seed also determines initial population, market prices
+and installed capital. Try 1, 42 and 28 for four, eight and twelve towns.
 
-A year spans 48 turns. Available workshop capacity varies with the season,
-seeded four-turn local conditions and the previous price relative to the
-industry reference. Each turn, the lowest-priced province for each good
-may sell to the capital, and the highest-priced may buy from it. Each
-directed road has five units of shared capacity and a seeded permit of
-one to four units per eligible commodity. The canonical trade phase checks
-the actual quotes, stocks, demand, budgets and available capacity.
-Arrows show paid shipments leaving this turn. Width indicates quantity.
-Arrival and delivery occur on the following turn.
+[The scenario](valley.ts) creates a single currency, one working cohort and
+eight production units per town. Labour is required throughout. Each row
+describes a full batch or a final use.
+
+| Input | Result | Effect |
+| --- | --- | --- |
+| 32 grain | 38 food | Nutrition |
+| 12 timber and an iron deposit | 8 iron | Mine supports |
+| 8 iron and 4 copper | 10 tools | Equipment for building and repairs |
+| Stone and tools | Construction | The lower of the two coverage rates limits work |
+| Cloth | Clothing | Contributes to household welfare |
+
+Farmland supports grain and textile fibres. Forests support timber. Stone,
+iron and copper draw down finite deposits. The engine deducts inputs and
+household consumption. Development uses the resulting coverage rates once.
+Food, cloth and construction carry weights of 52%, 24% and 24% in the
+smoothed prosperity measure. Maintenance costs rise with development.
+Construction above upkeep improves infrastructure and expands housing.
+Every 12 turns, population adjusts toward a target based on housing and
+prosperity. A year lasts 48 turns.
+
+Workshop capacity responds to seasons, seeded local conditions, development
+and previous prices. Longer roads carry less, and development at both ends
+raises capacity. A town can book one incoming and one outgoing shipment per
+good per turn. Permits favour large prior price spreads along better roads.
+The trade phase checks actual quotes, stocks, demand, budgets and available
+capacity. The scenario omits taxes, shipping fees, equipment depreciation
+and foreign exchange. Starting funds are finite.
 
 [The worker](worker.ts) owns the world and calls
 `executeM5AutonomousRegionalTradeTick` once per new turn. It enables the

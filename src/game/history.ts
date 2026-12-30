@@ -1,6 +1,6 @@
 import type { Frame, City, Good } from "./model";
 
-export type Metric = "price" | "stock" | "traded" | "produced";
+export type Metric = "price" | "stock" | "traded" | "produced" | "used";
 
 // Coordinates in the current window. A new world has just one observation.
 function x(i: number, count: number) {
@@ -10,7 +10,7 @@ function x(i: number, count: number) {
 export function spark(frames: Frame[], index: number, city: City, good: Good, metric: Metric): string {
   // When inspecting an earlier turn, keep later observations out of both
   // the polyline and its scale. Flat series stay centered.
-  const data = frames.slice(Math.max(0, index - 29), index + 1).map(f => f.markets[city][good][metric]);
+  const data = frames.slice(Math.max(0, index - 29), index + 1).map(f => f.markets[city]![good][metric]);
   const min = Math.min(...data);
   const max = Math.max(...data);
   const middle = (max + min) / 2;
@@ -57,7 +57,7 @@ export function graph(
   frames: Frame[], index: number, city: City, good: Good,
   fmt: (n: number, places?: number) => string,
 ): string {
-  const data = frames.map(f => f.markets[city][good].price);
+  const data = frames.map(f => f.markets[city]![good].price);
   const { labels, places, y } = priceScale(data);
   const ticks = labels.map(n => fmt(n, places));
   const width = Math.max(...ticks.map(label => label.length)) + 1;
