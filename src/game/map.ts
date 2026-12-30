@@ -1,87 +1,191 @@
-import { cities, type City, type Good, type Frame } from "./model";
+import type { City, Good, Frame } from "./model";
+import type { Geography } from "./geography";
 import { relationships } from "./platform/relationships";
+import { paintTerrain } from "./terrain";
+import { specialty, village } from "./settlement";
+import { icon } from "./art";
 
-// Painted coordinates are independent of CSS canvas size and zoom.
-const points = {
-  capital: [722, 486],
-  forest: [312, 265],
-  forge: [1334, 288],
-  farm: [349, 751],
-} as const;
-
-// Paths run from a province to the hub. The sign of this turn’s net cargo
-// determines which way the arrows point for the selected good on this turn.
-const links = {
-  forest: "M312 265 C375 302 427 292 430 356 S480 362 542 421 S590 425 722 486",
-  forge: "M1334 288 C1230 303 1254 340 1157 346 S1060 407 988 397 S944 418 898 419 S921 436 722 486",
-  farm: "M349 751 C486 706 420 689 486 639 S607 608 613 554 S680 540 722 486",
-};
-const spokes = Object.keys(links) as (keyof typeof links)[];
+export type Layer = "trade" | "prices" | "resources" | "geography" | "prosperity" | "production" | "population" | "infrastructure";
 const roads = document.querySelector<SVGSVGElement>("#roads")!;
-roads.innerHTML = spokes.map(id => `<g id="flow-${id}">
-    <path d="${links[id]}" class="underlay"/>
-    <path d="${links[id]}" class="ribbon"/>
-    <path d="${links[id]}" class="motion"/>
-    <path d="M-10 -9 5 0 -10 9" class="direction"/>
-  </g>`).join("");
-
-document.querySelector("#markers")!.innerHTML = cities.map(id => {
-  const [x,y] = points[id];
-  return `<button id="city-${id}" data-city="${id}" class="pin ${id}"
-    style="left:${100*x/1672}%;top:${100*y/941}%">
-    <span><b></b><small></small></span></button>`;
-}).join("");
-
-export function paintMap(frame: Frame, city: City, good: Good, names: Record<City,string>, format: (n:number) => string) {
-  const edges: {from: City; to: City}[] = [];
-  for (const id of spokes) {
-    const cargo = frame.markets[id][good];
-    const net = cargo.imported - cargo.exported;
-    const group = roads.querySelector<SVGGElement>("#flow-" + id)!;
-    group.style.display = net === 0 ? "none" : "";
-    if (!net) continue;
-    const edge = net < 0 ? { from: id, to: "capital" as const } : { from: "capital" as const, to: id };
-    edges.push(edge);
-    const path = group.querySelector<SVGPathElement>(".ribbon")!;
-    const length = path.getTotalLength() * .48;
-    const {x, y} = path.getPointAtLength(length);
-    const next = path.getPointAtLength(length + 4);
-    const angle = Math.atan2(next.y-y, next.x-x) * 180/Math.PI + (net > 0 ? 180 : 0);
-    group.querySelector(".direction")!.setAttribute("transform", `translate(${x} ${y}) rotate(${angle}) scale(1.7)`);
-    group.classList.toggle("reverse", net > 0);
-    group.classList.toggle("secondary", city !== "capital" && city !== id);
-    group.style.setProperty("--weight", String(5 + 2.8 * Math.abs(net)));
-  }
-
-  for (const id of cities) {
-    const button = document.querySelector<HTMLButtonElement>("#city-" + id)!;
-    button.setAttribute("aria-pressed", String(id === city));
-    button.querySelector("b")!.textContent = names[id];
-    button.querySelector("small")!.textContent = format(frame.markets[id][good].price);
-  }
-  return relationships({ nodes: cities, edges }, city);
-}
-
-const atlas = document.querySelector<HTMLElement>("#atlas")!;
+const markers = document.querySelector<HTMLElement>("#markers")!;
+const viewport = document.querySelector<HTMLElement>("#viewport")!;
 const land = document.querySelector<HTMLElement>("#land")!;
+let world: Geography;
+let selected: City;
+let layout = "";
 let zoom = 1;
 let x = 0, y = 0;
 let dragging: { x:number; y:number } | undefined;
 
+export function drawWorld(geo: Geography) {
+  world = geo;
+  selected = geo.towns[0]!.id;
+  layout = "";
+  paintTerrain(document.querySelector<HTMLCanvasElement>("canvas.valley")!, world);
+  markers.innerHTML = geo.towns.map(t => `<button id="city-${t.id}" data-city="${t.id}" class="pin"
+    style="left:${100*t.x/geo.width}%;top:${100*t.y/geo.height}%">
+    <i class="settlement"></i><span class="label"><b></b><small></small></span></button>`).join("");
+  roads.innerHTML = geo.roads.map((road,i) => {
+    const d = road.points.map(({x,y},n) => (n ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join("");
+    const k = Math.floor(road.points.length/2);
+    const p = road.points[k]!, q = road.points[k+1]!;
+    const angle = Math.atan2(q.y-p.y, q.x-p.x)*180/Math.PI;
+    return `<g id="flow-${i}">
+      <path d="${d}" class="underlay"/><path d="${d}" class="ribbon"/><path d="${d}" class="motion"/>
+      <g transform="translate(${p.x} ${p.y}) rotate(${angle})">
+        <path d="M-14 -12 12 0 -14 12 -9 0Z" class="direction"/>
+      </g></g>`;
+  }).join("");
+  zoomMap(0);
+}
+
+export function paintMap(frame: Frame, city: City, good: Good, layer: Layer,
+  names: Record<string,string>, items: Record<Good,string>, fmt:(n:number,p?:number)=>string) {
+  if (selected !== city && zoom > 1) {
+    centerOn(city);
+    fit();
+  }
+  selected = city;
+  const shipments = frame.cargo.filter(c => c.good === good);
+  land.dataset.layer = layer;
+  world.roads.forEach(({from,to},i) => {
+    const group = roads.querySelector<SVGGElement>("#flow-" + i)!;
+    const cargo = shipments.find(c => (from === c.from && to === c.to) || (to === c.from && from === c.to));
+    const active = layer === "trade" && !!cargo;
+    const infrastructure = layer === "infrastructure";
+    group.style.display = active || infrastructure ? "" : "none";
+    group.classList.toggle("active", active);
+    if (!active && !infrastructure) return;
+    group.dataset.from = cargo?.from ?? from;
+    group.dataset.to = cargo?.to ?? to;
+    group.classList.toggle("reverse", cargo?.from === to);
+    group.classList.toggle("outgoing", cargo?.from === city);
+    group.classList.toggle("secondary", from !== city && to !== city);
+    group.style.setProperty("--weight", String(infrastructure ? (frame.roadCapacity[i]! - 10) * .94
+      : 5 + 2.8 * (cargo?.quantity ?? 0)));
+  });
+
+  const readings = world.towns.map(t => {
+    const summary = frame.settlements[t.id]!;
+    const market = frame.markets[t.id]![good];
+    switch (layer) {
+      case "population": return summary.population;
+      case "prosperity": return summary.prosperity * 100;
+      case "infrastructure": return summary.works * 100;
+      case "production": return market.produced;
+      default: return market.price;
+    }
+  });
+  const min = Math.min(...readings), max = Math.max(...readings);
+  world.towns.forEach((town,i) => {
+    const pin = document.getElementById("city-" + town.id)!;
+    const summary = frame.settlements[town.id]!;
+    if (pin.dataset.stage !== String(summary.stage)) {
+      pin.dataset.stage = String(summary.stage);
+      pin.querySelector(".settlement")!.innerHTML = village(town,summary.stage);
+    }
+    const value = readings[i]!;
+    const relative = (value-min)/Math.max(.0001,max-min);
+    const g = specialty(town);
+    const label = layer === "geography" ? "" : layer === "resources" ? icon(g) :
+      layer === "population" ? String(value) : layer === "prosperity" || layer === "infrastructure" ?
+      fmt(value,0)+"%" : fmt(value,layer === "production" ? 1 : 2);
+    const info = layer === "resources" ? items[g] : label;
+    const detail = names[town.id] + (info ? " · " + info : "");
+    pin.title = detail;
+    pin.setAttribute("aria-label", detail);
+    pin.setAttribute("aria-pressed", String(town.id === city));
+    pin.style.setProperty("--intensity", String(.2 + .75 * relative));
+    const name = pin.querySelector("b")!;
+    if (name.textContent !== names[town.id]) name.textContent = names[town.id]!;
+    const badge = pin.querySelector("small")!;
+    if (layer === "resources") badge.innerHTML = label;
+    else badge.textContent = label;
+  });
+  const key = city + layer + good + names[city] + zoom;
+  if (layout !== key) {
+    layout = key;
+    placeLabels();
+  }
+  return relationships({ nodes: world.towns.map(t=>t.id), edges: shipments }, city);
+}
+
+// Position labels in screen space. Keep the selected town legible first,
+// then try each neighbour above, below or beside its illustration.
+function placeLabels() {
+  if (!world) return;
+  const w = land.clientWidth, h = land.clientHeight;
+  const small = w < 600;
+  markers.querySelectorAll(".abbreviated").forEach(pin => pin.classList.remove("abbreviated"));
+  const pins = world.towns.map(t => {
+    const node = document.getElementById("city-" + t.id)!;
+    const label = node.querySelector<HTMLElement>(".label")!;
+    return {node, label, active: t.id === selected,
+      cx: (t.x/world.width-.5)*w*zoom + w/2+x, cy: (t.y/world.height-.5)*h*zoom + h/2+y,
+      width: label.offsetWidth, height: label.offsetHeight };
+  }).sort((a,b) => Number(b.active)-Number(a.active));
+  const mask = viewport.getBoundingClientRect();
+  const boxes = ["layers","calendar","key","zoom"].map(id => {
+    const r = document.getElementById(id)!.getBoundingClientRect();
+    return {l:r.left-mask.left,t:r.top-mask.top,r:r.right-mask.left,b:r.bottom-mask.top};
+  });
+  for (const {cx,cy} of pins) {
+    const radius = (small ? 12 : 19) * Math.sqrt(zoom);
+    boxes.push({ l:cx-radius,r:cx+radius,t:cy-radius,b:cy+radius*.6 });
+  }
+  for (const {node,label,cx,cy,active,width,height} of pins) {
+    const gap = (small ? 14 : 21) * Math.sqrt(zoom);
+    function place(size: number) {
+      const choices = [[0,gap], [0,-height-1.6*gap], [size/2+gap*1.35,-height/2],[-size/2-gap*1.35,-height/2]];
+      for (const [dx,dy] of choices) {
+        const l = Math.max(4,Math.min(w-size-4,cx-size/2+dx!)), t = cy+dy!;
+        if (cx < 0 || cx > w || t < 2 || t+height > h-2 ||
+          boxes.some(box => box.r+3 > l && box.l < l+size+3 && box.b+3 > t && box.t < t+height+3)) continue;
+        label.style.transform = `translate(${l-cx}px,${t-cy}px)`;
+        boxes.push({l,t,r:l+size,b:t+height});
+        return true;
+      }
+      return false;
+    }
+    let placed = place(width);
+    if (!placed && !active && land.dataset.layer !== "geography") {
+      node.classList.add("abbreviated");
+      placed = place(label.offsetWidth);
+    }
+    if (!placed) label.style.transform = `translate(-50%,${gap}px)`;
+    node.classList.toggle("compact", !placed && !active);
+  }
+}
+
+function centerOn(id: City) {
+  const town = world.towns.find(t => t.id === id)!;
+  x = (.5 - town.x / world.width) * land.clientWidth * zoom;
+  y = (.5 - town.y / world.height) * land.clientHeight * zoom;
+}
+
 export function zoomMap(amount: number) {
-  zoom = amount ? Math.max(1, Math.min(2.5, zoom + amount)) : 1;
+  const prior = zoom;
+  zoom = amount ? Math.max(1, Math.min(3, zoom + amount)) : 1;
+  if (world && prior === 1 && zoom > prior) {
+    centerOn(selected);
+  } else {
+    x *= zoom/prior;
+    y *= zoom/prior;
+  }
   fit();
 }
 function fit() {
-  const dx = (zoom - 1) * atlas.clientWidth / 2;
-  const dy = (zoom - 1) * atlas.clientHeight / 2;
+  const dx = (zoom - 1) * land.clientWidth / 2;
+  const dy = (zoom - 1) * land.clientHeight / 2;
   x = Math.max(-dx, Math.min(dx, x));
   y = Math.max(-dy, Math.min(dy, y));
   land.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
   land.style.setProperty("--unzoom", String(1/zoom));
   land.classList.toggle("zoomed", zoom > 1);
-  document.querySelector<HTMLButtonElement>("#zoom-in")!.disabled = zoom === 2.5;
+  document.querySelector<HTMLButtonElement>("#zoom-in")!.disabled = zoom === 3;
   document.querySelector<HTMLButtonElement>("#zoom-out")!.disabled = zoom === 1;
+  land.style.setProperty("--scale-art", String(Math.sqrt(zoom)));
+  placeLabels();
 }
 
 land.addEventListener("pointerdown", e => {
@@ -97,3 +201,6 @@ land.addEventListener("pointermove", e => {
 });
 land.addEventListener("lostpointercapture", () => { dragging = undefined; });
 window.addEventListener("resize", fit);
+
+
+document.fonts.ready.then(placeLabels);
