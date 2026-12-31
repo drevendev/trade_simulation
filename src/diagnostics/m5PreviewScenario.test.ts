@@ -17,6 +17,7 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
 import type { PhaseHandler } from "../simulation/tickOrchestrator";
+import type { TradeShipmentState } from "../simulation/tradeShipmentState";
 
 function canonical(value: unknown): unknown {
   if (value instanceof Map) {
@@ -160,6 +161,65 @@ describe("M5 #677 source-backed Pages generator", () => {
     expect(() => projectM5TradeTick(
       first.world, withoutDelivery, nextTick, scenario.options.infrastructureFactors,
     )).toThrow(/unmatched or duplicate shipment delivery/);
+  });
+
+  it("rejects single-field changes to stored cargo even when the paid receipts are intact", () => {
+    const { opening, options } = createM5PreviewScenario();
+    const result = executeM5AutonomousRegionalTradeTick(
+      opening, M5_PREVIEW_TICK, upstream, (_phase, world) => world, options,
+    );
+    const [cargo] = result.world.shipments!.values();
+    if (!cargo) throw new Error("Missing paid preview cargo");
+    const project = (stored: TradeShipmentState) => projectM5TradeTick(
+      opening, {
+        ...result,
+        world: { ...result.world, shipments: new Map(result.world.shipments).set(cargo.id, stored) },
+      }, M5_PREVIEW_TICK, options.infrastructureFactors,
+    );
+    // Independent copies of nested actors and routes retain the same paid terms.
+    expect(project(structuredClone(cargo)).routes[0]!.inTransitCount).toBe(1);
+    const changes: Partial<TradeShipmentState>[] = [
+      { destinationInventoryBucket: "OUTPUT" },
+      { originRegionId: cargo.destinationRegionId },
+      { destinationRegionId: cargo.originRegionId },
+      { departureTick: cargo.departureTick - 1 },
+      { sellerNetUnitPrice: cargo.sellerNetUnitPrice + 1 },
+      { travelTicksAtDispatch: 2 },
+      { routeLinkIds: [] },
+      { beneficialOwner: cargo.seller },
+    ];
+    for (const change of changes) {
+      expect(() => project({ ...cargo, ...change }), Object.keys(change)[0])
+        .toThrow(/shipment .*terms/i);
+    }
+  });
+
+  it("verifies prior paid cargo while a multi-tick journey is still in progress", () => {
+    const { opening, options } = createM5PreviewScenario();
+    const delayed = {
+      ...opening,
+      transportLinks: new Map([...opening.transportLinks].map(([id, link]) =>
+        [id, { ...link, travelTicks: 2 }] as const)),
+    };
+    const dispatch = executeM5AutonomousRegionalTradeTick(
+      delayed, M5_PREVIEW_TICK, upstream, (_phase, world) => world, options,
+    );
+    const [cargo] = dispatch.world.shipments!.values();
+    if (!cargo) throw new Error("Missing delayed preview cargo");
+    const tick = M5_PREVIEW_TICK + 1;
+    const result = executeM5AutonomousRegionalTradeTick(
+      dispatch.world, tick, upstream, (_phase, world) => world, options,
+    );
+    const project = (shipments: Map<typeof cargo.id, TradeShipmentState>) =>
+      projectM5TradeTick(dispatch.world, {
+        ...result, world: { ...result.world, shipments },
+      }, tick, options.infrastructureFactors);
+    const copied = new Map(result.world.shipments);
+    expect(project(copied).routes[0]!.inTransitCount).toBe(copied.size);
+    expect(() => project(copied.set(cargo.id, { ...cargo, destinationInventoryBucket: "OUTPUT" })))
+      .toThrow(/shipment .*terms/i);
+    copied.delete(cargo.id);
+    expect(() => project(copied)).toThrow(/shipment registry/i);
   });
 
   it("serializes source-backed data byte-for-byte deterministically", () => {

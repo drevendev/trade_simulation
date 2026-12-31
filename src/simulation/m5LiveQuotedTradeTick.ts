@@ -11,7 +11,12 @@
  * still belongs upstream before any stock or cash mutation.
  */
 import type { WorldState } from "./worldState";
-import { composePhaseHandlers, type PhaseHandler, type TickContext } from "./tickOrchestrator";
+import {
+  composePhaseHandlers, type EconomicTransaction, type PhaseHandler, type TickContext,
+} from "./tickOrchestrator";
+import type { ShipmentId } from "../domain/id";
+import { sameEvidenceValue } from "./plainEvidence";
+import { assertShipmentRegistry, frozenShipment, type TradeShipmentState } from "./tradeShipmentState";
 import { createPhase6CanonicalPostProcurementPriceHandler } from "./phase6CanonicalPostProcurementPrices";
 import type { Phase6PriceConfig } from "./phase6MarketPriceFormation";
 import {
@@ -335,26 +340,6 @@ function copyPhase7IntakeEvidence(context: Phase7IntakeEvidence): Phase7IntakeEv
   };
 }
 
-/** Compare full plain evidence, including optional fields, actor ownership,
- * array membership, -0 and NaN; JSON stringification loses those distinctions.
- * The canonical MarketIntent/MarketAllocation shapes contain no Map or Set. */
-function sameEvidenceValue(expected: unknown, observed: unknown): boolean {
-  if (Object.is(expected, observed)) return true;
-  if (Array.isArray(expected) || Array.isArray(observed)) {
-    return Array.isArray(expected) && Array.isArray(observed) &&
-      expected.length === observed.length &&
-      expected.every((item, index) => sameEvidenceValue(item, observed[index]));
-  }
-  if (expected === null || observed === null ||
-      typeof expected !== "object" || typeof observed !== "object") return false;
-  const first = expected as Record<string, unknown>;
-  const second = observed as Record<string, unknown>;
-  const keys = Object.keys(first);
-  return keys.length === Object.keys(second).length &&
-    keys.every(key => Object.prototype.hasOwnProperty.call(second, key) &&
-      sameEvidenceValue(first[key], second[key]));
-}
-
 function samePhase7IntakeEvidence(
   expected: Phase7IntakeEvidence, observed: Phase7IntakeEvidence,
 ): boolean {
@@ -387,13 +372,25 @@ export function executeM5LiveQuotedTradeTick(
   let capturedPhase1Tariffs: Phase7FrozenImportTariffSnapshot | undefined;
   let capturedPhase1TradeLaw: Phase7FrozenDirectedTradePermissions | undefined;
   let capturedPhase1ConsumptionTaxes: Phase7FrozenConsumptionTaxSnapshot | undefined;
-  return executeStatefulTick(
-    openingWorld,
+  // Only atomic dispatch and delivery can change paid cargo. Detach the
+  // caller's opening map before any callback, including Phase 0. Keep the
+  // comparison map private even when a transition edits its input in place.
+  const inTransit = new Map<ShipmentId, TradeShipmentState>();
+  for (const [id, shipment] of openingWorld.shipments ?? []) {
+    inTransit.set(id, frozenShipment(shipment));
+  }
+  const deliveries: EconomicTransaction[] = [];
+  let dispatches: readonly TradeShipmentState[] = [];
+  const isolatedOpening = openingWorld.shipments === undefined
+    ? openingWorld : { ...openingWorld, shipments: new Map(inTransit) };
+  const result = executeStatefulTick(
+    isolatedOpening,
     tickNumber,
     handler,
     applyPhaseTransition,
     observePhaseTransition,
     (phase, transitionedWorld, context) => {
+      assertShipmentRegistry(inTransit, transitionedWorld.shipments);
       let world = transitionedWorld;
       let nextContext = context;
       if (phase === 7) {
@@ -440,6 +437,7 @@ export function executeM5LiveQuotedTradeTick(
           }),
         };
         const request = buildPhase7Request(world, builderContext);
+        assertShipmentRegistry(inTransit, world.shipments);
         if (!samePhase7IntakeEvidence(capturedPhase7Intake, builderContext) ||
             !samePhase7IntakeEvidence(capturedPhase7Intake, context)) {
           throw new Error("M5 Phase-7 request builder cannot modify Phase-2/4/5 intent or allocation evidence");
@@ -544,6 +542,18 @@ export function executeM5LiveQuotedTradeTick(
               [ordinal, lot] as const)));
           }
           world = committed.world;
+          // Use only IDs proven by the atomic executor. This also covers
+          // zero-travel cargo, which disappears at the same phase close.
+          dispatches = committed.committedLots.map(({ shipmentId }) => {
+            const shipment = world.shipments?.get(shipmentId as ShipmentId);
+            if (!shipment || shipment.id !== shipmentId || shipment.departureTick !== tickNumber ||
+                inTransit.has(shipment.id)) {
+              throw new Error("M5 shipment registry disagrees with committed lot " + shipmentId);
+            }
+            const snapshot = frozenShipment(shipment);
+            inTransit.set(snapshot.id, snapshot);
+            return snapshot;
+          }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
           nextContext = {
             ...context,
             transactions: committed.transactions,
@@ -563,25 +573,10 @@ export function executeM5LiveQuotedTradeTick(
             ),
           };
         }
-      }
-      if (phase === 7) {
-        // A zero-travel paid shipment is created and delivered within this
-        // phase: it does not survive in closing WorldState.shipments.
-        // Capture exactly the committed, pre-delivery stock (not planner
-        // intentions) so one-way diagnostics can reconcile both receipts.
-        const dispatched = [...(world.shipments?.values() ?? [])]
-          .filter(shipment => shipment.departureTick === nextContext.tick)
-          .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-          .map(shipment => Object.freeze({
-            ...shipment,
-            seller: Object.freeze({ ...shipment.seller }),
-            buyer: Object.freeze({ ...shipment.buyer }),
-            beneficialOwner: Object.freeze({ ...shipment.beneficialOwner }),
-            routeLinkIds: Object.freeze([...shipment.routeLinkIds]),
-          }));
+        assertShipmentRegistry(inTransit, world.shipments);
         nextContext = {
           ...nextContext,
-          phase7DispatchedShipments: Object.freeze(dispatched),
+          phase7DispatchedShipments: Object.freeze(dispatches),
         };
       }
       if (phase === 1 || phase === 7) {
@@ -590,6 +585,10 @@ export function executeM5LiveQuotedTradeTick(
           phase,
           priorTransactions: nextContext.transactions,
         });
+        for (const id of delivered.deliveredShipmentIds) inTransit.delete(id);
+        for (const tx of delivered.newTransactions) {
+          deliveries.push({ ...tx, destination: { ...tx.destination! } });
+        }
         world = delivered.world;
         nextContext = { ...nextContext, transactions: delivered.transactions };
       }
@@ -630,6 +629,22 @@ export function executeM5LiveQuotedTradeTick(
       return { world, context: nextContext };
     },
   );
+  // Include the final observer. A matching closing map alone cannot prove
+  // that paid lots which left the registry have retained their receipts.
+  if (result.reconciliationErrors === null) {
+    assertShipmentRegistry(inTransit, result.world.shipments);
+    if (!sameEvidenceValue(dispatches, result.context.phase7DispatchedShipments) ||
+        !sameEvidenceValue(deliveries, result.context.transactions.filter(tx => tx.type === "SHIPMENT_DELIVERY"))) {
+      throw new Error("M5 shipment dispatch or delivery evidence changed");
+    }
+    // Preserve identity for the public no-op path without exposing the
+    // caller's shipment map to mutable callbacks during execution.
+    if (result.world === isolatedOpening) {
+      assertShipmentRegistry(inTransit, openingWorld.shipments);
+      return { ...result, world: openingWorld };
+    }
+  }
+  return result;
 }
 
 /**
