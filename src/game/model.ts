@@ -55,7 +55,33 @@ export interface Cargo {
   quantity: number;
 }
 
+export type PlantEvent = "building" | "expanded" | "contracted" | "cancelled" | "closed" | "reopened";
+export type Delay = "cash" | "wood" | "stone" | "tools";
+
+export interface Plant {
+  // Status and capital are closing values. Work and payments cover this turn.
+  active: boolean;
+  limit?: "inputs" | "labour" | "deposit";
+  capital: number;
+  workers: number;
+  utilized: number;
+  revenue: number;
+  purchases: number;
+  wages: number;
+  investment: number;
+  event?: PlantEvent;
+}
+
+export interface District {
+  specialty: Good;
+  plants: Record<Good, Plant>;
+  project?: { good: Good; start: number; reason: "demand" | "surplus"; delay?: Delay };
+}
+
+export const constructionTime = 8;
+
 export interface Frame {
+  industry?: Record<City, District>;
   turn: number;
   markets: Record<City, Record<Good, Market>>;
   settlements: Record<City, Settlement>;

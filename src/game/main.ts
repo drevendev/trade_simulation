@@ -7,6 +7,7 @@ import { zoomMap, paintMap, drawWorld, type Layer } from "./map";
 import { graph, spark, type Metric } from "./history";
 import { heraldry, skyline } from "./illuminations";
 import { openDossier } from "./dossier";
+import { trades } from "./industryView";
 
 declare const VALLEY_WORKER: string;
 const workerUrl = URL.createObjectURL(new Blob([VALLEY_WORKER], { type: "text/javascript" }));
@@ -22,6 +23,8 @@ const requestedTurn = parseSeed(query.get("turn") ?? "");
 const requestedTown = query.get("town") ?? "";
 let bookmark = requestedSeed !== undefined && /^c\d{1,2}$/.test(requestedTown) &&
   requestedTurn && requestedTurn <= 1200 ? requestedTurn : 0;
+// Bookmarks saved before industrial investment follow their original economy.
+let dynamic = query.has("industry") ? query.get("industry") === "1" : !bookmark;
 let worker: Worker;
 let pending = false;
 let waitingStep = false;
@@ -57,7 +60,8 @@ const commodities = () => ru ?
 const stages = () => ru ? ["Деревня","Посёлок","Город","Большой город","Метрополия"] :
   ["Village","Borough","Town","City","Metropolis"];
 const layers = () => ({
-  trade:t("Trade routes","Торговля"), geography:t("Geography","География"),
+  trade:t("Trade routes","Торговля"), ...(dynamic ? {industry:t("Industry","Промышленность")} : {}),
+  geography:t("Geography","География"),
   migration:t("Migration","Переселение"), population:t("Population","Население"), resources:t("Resources","Ресурсы"),
   production:t("Production","Производство"), prices:t("Prices","Цены"),
   prosperity:t("Prosperity","Достаток"), infrastructure:t("Infrastructure","Инфраструктура"),
@@ -196,10 +200,22 @@ function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: st
   const change = s.population - (town.frontier ? 0 : town.population);
   const population = t("Population","Население");
   const portrait = byId("portrait");
-  const stamp = [seed, city, s.state, s.stage, camp].join("/");
+  const district = frame.industry?.[city];
+  byId("guild").hidden = !district;
+  if (district) {
+    const { specialty, project } = district;
+    byId("industry-view").innerHTML = `${icon(specialty)}<span><small>${t("Industry","Промышленность")}</small>
+      <b>${trades(ru)[specialty]}</b></span>${project ? `<i title="${t("Expansion","Расширение")}">${icon("tools")} ${items[project.good]}</i>` : ""}${icon("arrow")}`;
+    const caption = t("Industry map","Карта отраслей");
+    byId("industry-layer").innerHTML = icon("layers");
+    byId("industry-layer").title = caption;
+    byId("industry-layer").setAttribute("aria-label",caption);
+    mark("industry-layer",layer === "industry");
+  }
+  const stamp = [seed, city, s.state, s.stage, camp, district?.specialty].join("/");
   if (portrait.dataset.stamp !== stamp) {
     portrait.dataset.stamp = stamp;
-    portrait.innerHTML = skyline(town,s,seed,camp) + heraldry(town,seed);
+    portrait.innerHTML = skyline(town,s,seed,camp,district?.specialty) + heraldry(town,seed);
   }
   byId("rank").innerHTML = `${role} · ${icon("people")} ${s.population}`;
   byId("city-name").textContent = towns[city]!;
@@ -293,7 +309,9 @@ function render() {
   for (const g of goods) mark("good-" + g, good === g);
   const units = frame.cargo.filter(c=>c.good===good).reduce((n,c)=>n+c.quantity,0);
   const items = commodities();
+  const building = Object.values(frame.industry ?? {}).filter(d => d.project).length;
   const key = {
+    industry: t("Leading industry","Специализация") + " · " + icon("tools") + " " + building,
     trade: icon("arrow")+" "+items[good]+" · "+fmt(units)+" "+t("in transit","в пути"),
     prices: items[good]+t(" · price per unit"," · цена за единицу"),
     population: icon("people")+" "+Object.values(frame.settlements).reduce((n,s)=>n+s.population,0)+" "+t("residents","жителей"),
@@ -330,7 +348,7 @@ function append(frame: Frame) {
     if (target && target.state !== "wild") {
       city = requestedTown;
       render();
-      return showTown();
+      return showTown(goods.find(g => g === query.get("plant")));
     }
   }
   render();
@@ -380,6 +398,7 @@ function start(value: number) {
   deferred = undefined;
   pending = true;
   byId("fault").hidden = true;
+  if (!dynamic && layer === "industry") layer = "trade";
   geo = generateWorld(seed);
   city = geo.towns[0]!.id;
   mount();
@@ -403,7 +422,7 @@ function start(value: number) {
     byId("fault").textContent = t("Simulation stopped. Choose a seed to restart.","Расчёт остановлен. Выберите сид для перезапуска.");
     setPlayback(false);
   };
-  current.postMessage(seed);
+  current.postMessage(dynamic ? { seed, industry:true } : seed);
   drawWorld(geo);
   setPlayback(true);
 }
@@ -413,10 +432,10 @@ function seekTo(position: number) {
   setPlayback(false);
 }
 
-function showTown() {
+function showTown(plant?: Good) {
   if (!frames.length) return;
   openDossier(dialog, frames.slice(0,index+1), geo.towns.find(town => town.id === city)!,
-    seed, firstFounding.get(city) ?? 0, names(), commodities(), ru);
+    seed, firstFounding.get(city) ?? 0, names(), commodities(), ru, plant);
   setPlayback(playing);
 }
 
@@ -433,6 +452,8 @@ function about() {
        <p>Во вкладке «Развитие» видны местные ресурсы и потребности. Строительство и ремонт требуют камня и инструментов. Темп работ ограничивает тот материал, которого не хватает. Развитые дороги пропускают больше грузов. Каждые 12 ходов жильё и достаток влияют на численность жителей. Год длится 48 ходов.</p>
        <p>Стрелка показывает направление оплаченной поставки, толщина линии — объём. Груз придёт на следующем ходу. Спрос и предложение показаны после отправок. Оборот учитывает местные продажи. Запасы включают товары мастерских и жителей. Расход учитывает сырьё и потребление жителей.</p>
        <p>Переключайте слои карты и выбирайте цены в таблице. Нажмите на график, чтобы изучить любой из последних ${historyLimit} ходов. Линии в таблице показывают до 30 ходов.</p>`) +
+    (dynamic ? `<p>${t("Industry ranks output per resident against the region and rewards exports. Workshops bid for workers. Surpluses or shortages can trigger construction after two seasons. Local builders buy unsold timber, stone and tools. These materials count as use. Losses and unsold stock can lead to cuts or suspension. Shortages can bring workshops back.",
+      "Специализация зависит от выпуска на жителя по сравнению с другими городами и от экспорта. Предприятия конкурируют за рабочих. Через два сезона избыток выручки или дефицит товара может запустить стройку. После торгов строители выкупают остатки леса, камня и инструментов. Они входят в расход. Убытки и затоваривание ведут к сокращению или остановке производства. При дефиците оно может возобновиться.")}</p>` : "") +
     `<a href="./research.html">${t("Research runs","Исследовательские прогоны")}</a>`;
   dialog.showModal();
   setPlayback(playing);
@@ -447,6 +468,8 @@ function chooseSeed() {
       <label for="seed-input">${t("Seed","Сид")}</label>
       <input id="seed-input" inputmode="numeric" autocomplete="off" value="${seed}" aria-describedby="hint">
       <small id="hint">${t("Whole number from 0 to 4294967295","Целое число от 0 до 4294967295")}</small>
+      <label id="scenario"><input type="checkbox" id="industry-toggle" ${dynamic ? "checked" : ""}>
+        ${t("Dynamic industry","Динамическая промышленность")}</label>
       <div><button id="random" type="button">${icon("dice")}${t("Random seed","Случайный сид")}</button>
       <button id="start-seed" type="submit">${icon("play")}${t("Start","Начать")}</button></div>
     </form>`;
@@ -464,6 +487,7 @@ function chooseSeed() {
       return;
     }
     dialog.close();
+    dynamic = (byId("industry-toggle") as HTMLInputElement).checked;
     start(value);
   };
 }
@@ -529,13 +553,19 @@ document.addEventListener("click", e => {
     if (data.commodity) good = data.commodity as Good;
     layer = data.layer as Layer;
     (byId("layer") as HTMLSelectElement).value = layer;
-    development = layer !== "prices" && layer !== "trade";
+    development = layer !== "prices" && layer !== "trade" && layer !== "industry";
     dialog.close();
     seekTo(Number(data.jump) - frames[0]!.turn);
     byId("atlas").scrollIntoView({block:"nearest"});
     return;
   }
   switch (button.id) {
+    case "industry-view": return showTown(frames[index]?.industry?.[city]?.specialty);
+    case "industry-layer":
+      layer = layer === "industry" ? "trade" : "industry";
+      (byId("layer") as HTMLSelectElement).value = layer;
+      byId("atlas").scrollIntoView({block:"nearest"});
+      return render();
     case "city-book": return showTown();
     case "open-book": case "bulletin": {
       if (!frames.length) return;
@@ -548,7 +578,10 @@ document.addEventListener("click", e => {
     case "development-view": development = true; return render();
     case "info": return about();
     case "seed": return chooseSeed();
-    case "random": dialog.close(); return start(randomSeed());
+    case "random":
+      dynamic = (byId("industry-toggle") as HTMLInputElement).checked;
+      dialog.close();
+      return start(randomSeed());
     case "latest": return seekTo(frames.length - 1);
     case "close": return dialog.close();
     case "zoom-in": return zoomMap(.5);
@@ -570,7 +603,18 @@ document.addEventListener("click", e => {
     speed = Number(data.speed);
     return setPlayback(playing);
   }
-  if (data.city) city = data.city as City;
+  if (data.city) {
+    city = data.city;
+    if (layer === "industry" && button.classList.contains("pin")) {
+      const district = frames[index]?.industry?.[city];
+      if (district) {
+        const order = (e.target as Element).closest(".project-seal") && district.project;
+        good = order ? order.good : district.specialty;
+        render();
+        return showTown(good);
+      }
+    }
+  }
   if (data.good) {
     development = false;
     good = data.good as Good;

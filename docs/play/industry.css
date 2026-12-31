@@ -1,0 +1,160 @@
+#scenario { display:flex; gap:7px; align-items:center; margin-top:10px; cursor:pointer }
+#industry-toggle { accent-color:var(--sea); width:18px; height:18px }
+#guild {
+  display:flex; flex:none; margin-inline:calc(-1 * var(--pad)); padding:0 calc(.65 * var(--pad));
+  background:linear-gradient(90deg,#ede1c5,#f7edd6,#ebdbbc); border-bottom:1px solid #af925b
+}
+#industry-view { flex:1; text-align:left; justify-content:start; gap:10px; padding:6px 6px 6px 0 }
+#industry-view>span { display:grid; margin-right:auto }
+#industry-view b { font:600 .94rem/1.26 var(--serif) }
+#industry-view small,.leader small,.plant-heading small {
+  color:#75532b; font-size:.66rem; font-weight:650; letter-spacing:.09em; text-transform:uppercase
+}
+#industry-view i { display:flex; gap:4px; align-items:center; font:600 .75rem "Segoe UI",sans-serif; color:var(--rust) }
+#industry-view:hover { color:var(--sea) }
+#industry-view>.icon:first-child,.insignia {
+  display:grid; place-items:center; border-radius:50%; color:#ffe3a3; background:radial-gradient(at 20% 20%,#3b6461,#112f32);
+  border:1px solid #876531; box-shadow:inset 0 0 0 2px #efcf8996,0 1px 2px #4e391942; width:33px; height:33px; padding:6px
+}
+#industry-layer { min-width:36px; border-left:1px solid #c0a47580; padding-left:10px }
+#industry-layer:hover,#industry-layer[aria-pressed=true] { color:#943c17 }
+#industry-layer[aria-pressed=true] { box-shadow:inset 0 -3px var(--rust) }
+.dossier .book-pages[hidden],#industries[hidden] { display:none }
+.record-tabs {
+  background:var(--enamel); padding-inline:var(--edge); color:#eedfbe;
+  box-shadow:inset 0 -1px var(--brass); min-height:41px
+}
+.record-tabs button { padding:10px 20px; font-size:.88rem; font-weight:600 }
+.record-tabs button[aria-pressed=true],.record-tabs button:hover {
+  color:#ffe1a0; background:linear-gradient(#cda96308,#cda96330); box-shadow:inset 0 -3px #dca855
+}
+#industries { display:grid; grid-template-columns: minmax(330px, .7fr) minmax(0,1fr); background:var(--vellum) }
+#industries small { display:block; line-height:1.42; font-size:.77rem; color:var(--quiet) }
+.district { padding:16px var(--edge); background:#d5c09429; border-right:1px solid #ae9056; box-shadow:inset -6px 0 12px #67462c0b }
+.leader { display:flex; gap:11px; align-items:center }
+.insignia { width:43px; height:43px; flex:none }
+.insignia .icon { width:24px; height:24px }
+#industries .leader small,#industries .plant-heading small { font-size:.68rem; color:#785829 }
+.leader h3 { margin-top:2px; font-size:1.18rem }
+#industry-map {
+  margin-left:auto; background:var(--enamel); border:1px solid #a87c3b; box-shadow:inset 0 0 0 1px #e6ca8544;
+  color:var(--gilt); font-size:.81rem; font-weight:600; padding:8px 11px
+}
+#industry-map:hover { color:white }
+.roll,.plants button { display:grid; grid-template-columns:22px 1fr 64px 66px; gap:6px; align-items:center; width:100%; padding:0 6px }
+.roll { font-size:.73rem; border-bottom:1px solid #b59757; color:#655334; min-height:37px; margin-top:4px }
+.roll strong { grid-column:1/3; letter-spacing:.025em }
+.roll span,.plants b,.plants em { text-align:right }
+.plants { display:grid }
+.plants button {
+  position:relative; min-height:37px; text-align:left; font-size:.84rem; font-weight:550; border-bottom:1px solid #d5c6a9
+}
+.plants .icon,.plants em,.flows .icon,.cashflow strong { color:var(--sea) }
+.plants b { font-weight:500 }
+.plants em { font-style:normal; font-weight:650 }
+.plants button i { position:absolute; inset:auto auto 0 0; height:2px; background:#387b6b76 }
+.plants button:hover,.decisions button:hover,#works-order:hover { background:#e9d8b8 }
+.plants .dormant,.plants .dormant em,#industries .idle { color:var(--rust) }
+.plants [aria-pressed=true],.plants [aria-pressed=true]:hover {
+  background:linear-gradient(100deg,#123b3d,#295553); color:#ffefd1; box-shadow:inset 0 0 0 1px #174546,inset 0 0 0 2px #ffe4ab59
+}
+.plants [aria-pressed=true] :is(.icon,em) { color:var(--gilt) }
+.plants [aria-pressed=true] i { background:#d8aa55 }
+.payroll { display:flex; gap:6px; align-items:center; margin:9px 5px 5px; font-weight:600; font-size:.82rem }
+.payroll b { margin-left:auto }
+#works-order {
+  width:100%; justify-content:start; padding:8px 10px; gap:10px; text-align:left; margin-top:12px;
+  background:linear-gradient(110deg,#f4e3b9a1,#dfc08952); border:1px solid #c0a476; box-shadow:inset 0 0 0 2px #fffae273
+}
+#works-order span { display:grid; gap:2px; font-size:.84rem }
+#works-order strong,#works-order>.icon:first-child { color:#91451d }
+#works-order>.icon:last-child { margin-left:auto }
+#plant-view { padding:10px var(--edge) 18px; min-width:0 }
+.plant-heading { display:flex; align-items:center; gap:14px; min-height:90px }
+.workshop-art { width:32%; max-width:192px; height:auto; flex:none; filter:drop-shadow(0 3px 1px #674a2221) }
+.plant-heading h3 { margin:2px 0; font-size:clamp(1.14rem,1.8vw,1.55rem) }
+.plant-heading strong { color:var(--sea); font-size:.84rem }
+#plant-link { margin:10px 0 auto auto; font-size:.8rem; white-space:nowrap }
+.industrial-charts,.cashflow>div { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) }
+.industrial-charts { border-block:1px solid var(--rule); padding:10px 0 }
+.industrial-charts>div,.cashflow>div>div { font-size:.79rem; color:var(--quiet); padding-inline:12px; min-width:0 }
+.industrial-charts>div+div,.cashflow>div>div+div { border-left:1px solid var(--rule) }
+.industrial-charts>div:first-child,.cashflow>div>div:first-child { padding-left:0 }
+.industrial-charts>div:last-child,.cashflow>div>div:last-child { padding-right:0 }
+.industrial-charts b,.cashflow b { display:block; font-size:1.14rem; font-weight:600; color:var(--ink); margin:1px 0 4px }
+.industrial-charts svg { color:var(--sea); display:block; width:100%; height:33px; stroke-width:1.6 }
+.industrial-charts svg polyline { vector-effect:non-scaling-stroke }
+.industrial-charts>div:last-child svg { color:var(--rust) }
+.cashflow,.connections { padding:12px 0; border-bottom:1px solid var(--rule) }
+#industries :is(.cashflow,.connections) h3 { display:flex; align-items:baseline; gap:9px; margin-bottom:8px }
+#industries h3 small { font:400 .78rem "Segoe UI",sans-serif }
+.cashflow>div { margin-bottom:7px }
+.cashflow strong { margin-left:auto; font:650 1.16rem "Segoe UI",sans-serif }
+.cashflow b { font-size:.97rem; margin-bottom:0 }
+.flows { display:grid; grid-template-columns:1.1fr .75fr 2fr; gap:7px; padding:3px 0; align-items:center; font-size:.84rem }
+.flows .icon { margin-right:6px }
+.flows>div { display:flex; gap:3px 10px; flex-wrap:wrap }
+.flows button { text-align:left; color:var(--sea); border-bottom:1px dotted #477367 }
+.flows button:hover { color:var(--rust); border-bottom-style:solid }
+.flows b { font-weight:600 }
+.flows.subtitle { color:var(--quiet); font-size:.76rem; border-bottom:1px solid var(--rule) }
+.connections>small { margin-top:5px }
+.decisions { margin-top:6px }
+.decisions button { width:100%; justify-content:start; padding:5px 0; text-align:left; font-size:.83rem }
+.decisions time { min-width:68px; color:#804521; font-weight:600 }
+.decisions .icon { margin-left:auto }
+@media (max-width:980px) {
+  .plants button,.roll { grid-template-columns:18px 1fr 59px 60px; font-size:.77rem }
+  .roll { font-size:.7rem }
+}
+@media (max-width:800px) {
+  #industries { grid-template-columns:minmax(0,1fr) }
+  .district { padding:10px var(--edge); border:0; border-bottom:1px solid var(--brass) }
+  .plants { grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:8px }
+  .plants button { min-height:46px; grid-template-columns:1fr; gap:0; justify-items:center; padding:5px 0 }
+  .plants button span { text-align:center; font-size:.71rem; line-height:1.16; min-height:2.32em; display:grid; align-items:center }
+  .plants button b,.plants button em,.roll,.method,.payroll { display:none !important }
+  #works-order { margin-top:7px; padding:5px 7px }
+  #works-order span { font-size:.77rem; gap:0 }
+  #works-order small { font-size:.7rem }
+  #plant-view { padding-top:5px }
+  .plant-heading { min-height:84px; gap:8px }
+  .industrial-charts>div,.cashflow>div>div { font-size:.72rem; padding-inline:6px }
+  .industrial-charts b,.cashflow b { font-size:1rem }
+}
+@media (max-width:500px) {
+  #guild { padding-inline:10px }
+  #industry-view { gap:6px }
+  #industry-view b { font-size:.84rem }
+  #industry-view small,#industries .leader small,#industries .plant-heading small { font-size:.6rem }
+  #industry-view i { font-size:.68rem }
+  #industry-view i .icon { display:none }
+  .record-tabs button { padding:9px 12px; flex:auto; font-size:.82rem }
+  #industries .leader h3 { font-size:.98rem }
+  #industries .insignia { width:37px; height:37px }
+  #industry-map { padding:7px }
+  #industries .plants button span { font-size:clamp(.6rem,2.95vw,.74rem); overflow-wrap:anywhere }
+  .plant-heading h3 { font-size:1.09rem }
+  #plant-link { font-size:0 }
+  #plant-link .icon { width:18px; height:18px }
+  #industries .industrial-charts>div,.cashflow>div>div { font-size:clamp(.6rem,2.75vw,.74rem); padding-inline:3px }
+  .industrial-charts b,.cashflow b { font-size:.86rem }
+  .industrial-charts svg { height:26px }
+  .cashflow strong { font-size:.93rem }
+  #industries .cashflow h3 { font-size:.95rem; flex-wrap:wrap; gap:3px }
+  .flows { font-size:.78rem; grid-template-columns:1fr .68fr 1.35fr }
+  .flows .icon { margin-right:4px }
+  .flows button { flex-wrap:wrap; gap:0 4px; justify-content:start; overflow-wrap:anywhere }
+  .decisions time { min-width:55px }
+}
+
+/* Workshop marks share the label's measured footprint. */
+.pin small[data-craft] { display:inline-flex; align-items:center; gap:.3em }
+.pin small[data-craft] > .icon { width:1.32em; height:1.32em; stroke-width:2 }
+.pin.symbolic .craft-name { display:none }
+.pin .project-seal {
+  display:grid; place-items:center; width:1.48em; height:1.48em; border-radius:50%;
+  color:#51341b; background:radial-gradient(at 38% 25%,#fff5b4,#e7b958 61%,#b98134);
+  box-shadow:inset 0 0 0 1px #866127,0 0 0 1px #fff3bd9e
+}
+.pin .project-seal svg { display:block; width:76%; height:76% }

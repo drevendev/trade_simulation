@@ -550,3 +550,66 @@ it.each([1280, 360])("inspects a town and revisits its founding at %ipx", async 
     await checkMap(32);
   });
 }, 60_000);
+
+it("replays industrial town links, visits the matching district and can restart in classic mode", async () => {
+  const next = createSimulation(42, undefined, { industry: true });
+  let frame = next();
+  while (frame.turn < 48) frame = next();
+  const specialty = frame.industry!.c0!.specialty;
+  for (const [width, lang] of [[1280, "en"], [360, "ru"]] as const) {
+    await openPage(width, async page => {
+      await page.goto(root + "?seed=42&town=c0&turn=48&industry=1&plant=tools&lang=" + lang);
+      const panel = page.locator("dialog[open] .dossier #industries");
+      await panel.waitFor({ timeout: 25_000 });
+      await waitForTurn(page, 48);
+      expect(await page.locator("html").getAttribute("lang")).toBe(lang);
+      const plants = panel.locator("button[data-plant]");
+      expect(await plants.evaluateAll(nodes => nodes.map(n => n.getAttribute("data-plant")).sort()))
+        .toEqual([...goods].sort());
+      const art = panel.locator("#plant-view .workshop-art [data-workshop]");
+      expect(await art.getAttribute("data-workshop")).toBe("tools");
+      await panel.locator('button[data-plant="wood"]').press("Enter");
+      expect(await art.getAttribute("data-workshop")).toBe("wood");
+      const link = new URL((await page.locator("#plant-link").getAttribute("href"))!, root);
+      expect(Object.fromEntries(link.searchParams)).toMatchObject({
+        seed: "42", town: "c0", turn: "48", industry: "1", plant: "wood",
+      });
+      expect(await page.locator("dialog, #industries, #plant-view").evaluateAll(nodes =>
+        nodes.every(n => n.scrollWidth <= n.clientWidth && n.getBoundingClientRect().right <= innerWidth)))
+        .toBe(true);
+      await page.locator("#record-overview").click();
+      expect(await panel.isVisible()).toBe(false);
+      await page.locator("#record-industry").click();
+      await page.locator("#industry-map").click();
+      await waitForTurn(page, 48);
+      expect(await page.locator("#layer").inputValue()).toBe("industry");
+      expect(await page.locator("#city-c0").getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator("#city-c0 .settlement g[data-workshop]").getAttribute("data-workshop"))
+        .toBe(specialty);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.locator("#industry-view").click();
+      await panel.waitFor();
+      await page.locator("#close").click();
+      await page.locator("#city-c0").press("Enter");
+      await panel.waitFor();
+      expect(await art.getAttribute("data-workshop")).toBe(specialty);
+      await panel.locator('[data-plant="tools"]').click();
+      const supplier = panel.locator('.flows button[data-commodity="iron"]').first();
+      const departure = Number(await supplier.getAttribute("data-jump"));
+      expect(departure).toBeLessThan(48);
+      await supplier.click();
+      await waitForTurn(page, departure);
+      expect(await page.locator("#layer").inputValue()).toBe("trade");
+      expect(await page.locator("#good-iron").getAttribute("aria-pressed")).toBe("true");
+      await page.locator("#seed").click();
+      const toggle = page.locator("#industry-toggle");
+      expect(await toggle.isChecked()).toBe(true);
+      await toggle.uncheck();
+      await page.locator("#seed-input").fill("42");
+      await page.locator("#start-seed").click();
+      await waitForTurn(page, 1);
+      expect(await page.locator('#industry-view').isVisible()).toBe(false);
+      expect(await page.locator('#layer option[value="industry"]').count()).toBe(0);
+    });
+  }
+}, 70_000);

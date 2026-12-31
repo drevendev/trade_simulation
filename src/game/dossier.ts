@@ -1,23 +1,25 @@
 import type { Town } from "./geography";
 import { type Frame, type Good, natural } from "./model";
 import { control, icon } from "./art";
+import { industryBook } from "./industryView";
 import { heraldry, skyline } from "./illuminations";
 import { investigate } from "./enquiry";
 import { measures, reading, trend, type Measure } from "./trends";
 
 export function openDossier(dialog: HTMLDialogElement, past: Frame[], town: Town, seed: number,
-  founded: number, names: Record<string,string>, items: Record<Good,string>, ru: boolean) {
+  founded: number, names: Record<string,string>, items: Record<Good,string>, ru: boolean, plant?: Good) {
   const t = (en: string, russian: string) => ru ? russian : en;
   const fmt = (n: number, digits = 1) => ru ? n.toFixed(digits).replace(".", ",") : n.toFixed(digits);
   const label = t("Turn", "Ход");
   const date = (turn: number) => t("Year ", "Год ") + Math.ceil(turn / 48) + " · " + label + " " + turn;
   const { id } = town;
+  const now = past.at(-1)!;
+  const district = now.industry?.[id];
   const permalink = (turn: number) => "?" + new URLSearchParams({
-    seed:String(seed), town:id, turn:String(turn), lang:ru ? "ru" : "en",
+    seed:String(seed), town:id, turn:String(turn), lang:ru ? "ru" : "en", ...(now.industry ? {industry:"1"} : {}),
   });
   const link = (turn: number, title: string) => turn > 0 && turn <= 1200
     ? `<a href="${permalink(turn)}" target="_blank" rel="noopener">${title} ${icon("external")}</a>` : title;
-  const now = past.at(-1)!;
   const s = now.settlements[id]!;
   const active = s.state === "active";
   const history = past.filter(f => f.settlements[id]!.state !== "wild");
@@ -65,11 +67,15 @@ export function openDossier(dialog: HTMLDialogElement, past: Frame[], town: Town
 
   dialog.innerHTML = `<div class="dossier">
     <div class="panorama">
-      ${skyline(town,s,seed,camp)}${heraldry(town,seed)}
+      ${skyline(town,s,seed,camp,district?.specialty)}${heraldry(town,seed)}
       <div class="placard"><small>${active ? date(now.turn) : t("Abandoned","Покинуто")+" · "+date(now.turn)}</small>
         <h2 id="modal-title">${names[id]}</h2><span id="founded">${link(founded,started)}</span>${returned ? `<span>${link(s.founded,returned)}</span>` : ""}</div>
       ${control("close",t("Close","Закрыть"))}
     </div>
+    ${district ? `<nav class="record-tabs">
+      <button id="record-overview">${t("Overview","Обзор")}</button>
+      <button id="record-industry">${icon(district.specialty)}${t("Industry","Промышленность")}</button>
+    </nav><div id="industries" hidden></div>` : ""}
     <div class="book-pages">
       <section class="town-survey">
         <nav class="series-tabs" aria-label="${t("City indicators","Показатели города")}">${rows}</nav>
@@ -185,6 +191,21 @@ export function openDossier(dialog: HTMLDialogElement, past: Frame[], town: Town
     byId("no-events").hidden = !!root.querySelector("[data-kind]:not([hidden])");
     byId("findings").scrollTop = 0;
   });
+  if (district) {
+    const overview = byId("record-overview"), industry = byId("record-industry");
+    const panel = byId("industries");
+    const show = (open: boolean) => {
+      root.querySelector<HTMLElement>(".book-pages")!.hidden = open;
+      panel.hidden = !open;
+      overview.setAttribute("aria-pressed", String(!open));
+      industry.setAttribute("aria-pressed", String(open));
+      if (open && !panel.childElementCount) industryBook(panel, history, id, names, items, ru, permalink(now.turn), plant);
+      dialog.scrollTop = 0;
+    };
+    overview.onclick = () => show(false);
+    industry.onclick = () => show(true);
+    show(!!plant);
+  }
   dialog.showModal();
   dialog.scrollTop = 0;
 }
