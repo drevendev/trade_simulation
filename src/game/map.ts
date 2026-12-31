@@ -5,7 +5,7 @@ import { paintTerrain } from "./terrain";
 import { camp, ruins, specialty, village } from "./settlement";
 import { icon } from "./art";
 
-export type Layer = "trade" | "prices" | "resources" | "geography" | "prosperity" | "production" | "population" | "infrastructure" | "migration";
+export type Layer = "trade" | "prices" | "resources" | "geography" | "prosperity" | "production" | "population" | "infrastructure" | "migration" | "industry";
 const roads = document.querySelector<SVGSVGElement>("#roads")!;
 const markers = document.querySelector<HTMLElement>("#markers")!;
 const viewport = document.querySelector<HTMLElement>("#viewport")!;
@@ -89,6 +89,11 @@ function showMovements(events: WorldEvent[], frame: Frame) {
   document.getElementById("journeys")!.innerHTML = pins;
 }
 
+// The seal belongs inside the existing label so collision detection includes
+// the whole project marker. A paused project retains its hammer.
+const hammer = `<svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor">
+  <path d="m2 15 8-8 3 3-8 8H2Zm4-9 5-5 4 1 4 4-2 2-1-1-2 2 1 1-3 3Z"/></svg>`;
+
 export function paintMap(frame: Frame, city: City, good: Good, layer: Layer,
   names: Record<string,string>, items: Record<Good,string>, fmt:(n:number,p?:number)=>string,
   recent: WorldEvent[], ru: boolean) {
@@ -143,31 +148,44 @@ export function paintMap(frame: Frame, city: City, good: Good, layer: Layer,
     pin.hidden = summary.state === "wild";
     if (pin.hidden) {
       pin.dataset.state = "wild";
+      delete pin.dataset.specialty;
       pin.removeAttribute("aria-pressed");
       sizes.push("wild");
       return;
     }
     const abandoned = summary.state === "ruins";
+    const district = abandoned ? undefined : frame.industry?.[town.id];
+    const leader = district?.specialty;
     const young = !abandoned && (summary.population < 28 ||
       (summary.founded > 0 && frame.turn-summary.founded < 18));
     if (pin.dataset.stage !== String(summary.stage) || pin.dataset.state !== summary.state ||
-        pin.dataset.camp !== String(young)) {
+        pin.dataset.camp !== String(young) || pin.dataset.specialty !== leader) {
       pin.dataset.stage = String(summary.stage);
       pin.dataset.state = summary.state;
       pin.dataset.camp = String(young);
-      pin.querySelector(".settlement")!.innerHTML = abandoned ? ruins() : young ? camp() : village(town,summary.stage);
+      if (leader) pin.dataset.specialty = leader;
+      else delete pin.dataset.specialty;
+      pin.querySelector(".settlement")!.innerHTML = abandoned ? ruins() : young ? camp() : village(town,summary.stage,leader);
     }
     const value = readings[i]!;
     const relative = (value-min)/Math.max(.0001,max-min);
-    const g = specialty(town);
+    const resource = layer === "resources" && !abandoned;
+    const craft = layer === "industry" ? leader : undefined;
+    const project = craft && district?.project;
+    const delay = project?.delay;
+    const waiting = !delay ? "" : ru ?
+      " · Не хватает " + ({cash:"средств", wood:"древесины", stone:"камня", tools:"инструментов"})[delay] :
+      " · Waiting for " + (delay === "cash" ? delay : items[delay].toLowerCase());
+    const building = project ? (ru ? "Расширение — " : "Expansion — ") + items[project.good] +
+      waiting : "";
     const label = abandoned ? (ru ? "Руины" : "Ruins") :
-      layer === "geography" ? "" : layer === "resources" ? icon(g) :
+      resource ? items[specialty(town)] : craft ? items[craft] :
+      layer === "geography" || layer === "industry" ? "" :
       layer === "migration" ? (value === 0 ? "" : (value > 0 ? "+" : "") + value) :
       layer === "population" ? String(value) : layer === "prosperity" || layer === "infrastructure" ?
       fmt(value,0)+"%" : fmt(value,layer === "production" ? 1 : 2);
-    const resource = layer === "resources" && !abandoned;
-    const info = resource ? items[g] : label;
-    const detail = [names[town.id], young && (ru ? "Лагерь" : "Camp"), info].filter(Boolean).join(" · ");
+    const info = craft ? (ru ? "Специализация · " : "Specialty · ") + label : label;
+    const detail = [names[town.id], young && (ru ? "Лагерь" : "Camp"), info, building].filter(Boolean).join(" · ");
     pin.title = detail;
     pin.setAttribute("aria-label", detail);
     pin.setAttribute("aria-pressed", String(town.id === city));
@@ -176,9 +194,18 @@ export function paintMap(frame: Frame, city: City, good: Good, layer: Layer,
     const name = pin.querySelector("b")!;
     if (name.textContent !== names[town.id]) name.textContent = names[town.id]!;
     const badge = pin.querySelector("small")!;
-    if (resource) badge.innerHTML = label;
-    else badge.textContent = label;
-    sizes.push(summary.state + label.length);
+    if (craft) {
+      if (badge.dataset.craft !== detail) {
+        badge.dataset.craft = detail;
+        const seal = project ? `<i class="project-seal" title="${building}" aria-hidden="true">${hammer}</i>` : "";
+        badge.innerHTML = icon(craft) + `<span class="craft-name">${label}</span>` + seal;
+      }
+    } else {
+      delete badge.dataset.craft;
+      if (resource) badge.innerHTML = icon(specialty(town));
+      else badge.textContent = label;
+    }
+    sizes.push(summary.state + (craft ? craft + (project ? "+" : "") : label.length));
   });
   const key = city + layer + good + names[city] + zoom + sizes.join("/") + movements;
   if (layout !== key) {
@@ -194,7 +221,7 @@ function placeLabels() {
   if (!world) return;
   const w = land.clientWidth, h = land.clientHeight;
   const small = w < 600;
-  markers.querySelectorAll(".abbreviated").forEach(pin => pin.classList.remove("abbreviated"));
+  markers.querySelectorAll(".abbreviated,.symbolic").forEach(pin => pin.classList.remove("abbreviated","symbolic"));
   const pins = world.towns.flatMap(t => {
     const node = document.getElementById("city-" + t.id)!;
     if (node.hidden) return [];
@@ -217,6 +244,9 @@ function placeLabels() {
     const gap = (small ? 14 : 21) * Math.sqrt(zoom);
     function place(size: number) {
       const choices = [[0,gap], [0,-height-1.6*gap], [size/2+gap*1.35,-height/2],[-size/2-gap*1.35,-height/2]];
+      if (active && land.dataset.layer === "industry") {
+        for (const shift of [-size*.35, size*.35]) choices.push([shift,gap],[shift,-height-1.6*gap]);
+      }
       for (const [dx,dy] of choices) {
         const l = Math.max(4,Math.min(w-size-4,cx-size/2+dx!)), t = cy+dy!;
         if (cx < 0 || cx > w || t < 2 || t+height > h-2 ||
@@ -228,13 +258,27 @@ function placeLabels() {
       return false;
     }
     let placed = place(width);
+    // Keep the town's name and the two pictograms before falling back to
+    // symbols only. Both names remain available to assistive technology.
+    if (!placed && label.querySelector(".craft-name")) {
+      node.classList.add("symbolic");
+      placed = place(label.offsetWidth);
+    }
     // No badge to abbreviate when migration is balanced. Use the normal
     // compact fallback so keyboard focus still reveals the entire name.
     if (!placed && !active && label.querySelector("small")!.hasChildNodes()) {
       node.classList.add("abbreviated");
       placed = place(label.offsetWidth);
     }
-    if (!placed) label.style.transform = `translate(-50%,${gap}px)`;
+    if (!placed && active && land.dataset.layer === "industry" && cx >= 0 && cx <= w && cy >= 0 && cy <= h) {
+      // In a dense valley there may be no clear space even after shortening.
+      // Keep the selected label on the map and reserve it before the others.
+      const size = label.offsetWidth;
+      const l = Math.max(4,Math.min(w-size-4,cx-size/2));
+      const t = cy+gap+height < h-2 ? cy+gap : cy-height-1.6*gap;
+      label.style.transform = `translate(${l-cx}px,${t-cy}px)`;
+      boxes.push({l,t,r:l+size,b:t+height});
+    } else if (!placed) label.style.transform = `translate(-50%,${gap}px)`;
     node.classList.toggle("compact", !placed && !active);
   }
 }

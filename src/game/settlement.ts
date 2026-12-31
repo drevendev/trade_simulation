@@ -1,5 +1,6 @@
 import type { Town } from "./geography";
-import { natural } from "./model";
+import { natural, type Good } from "./model";
+import { landmark } from "./illuminations";
 
 export function specialty(town: Town) {
   return natural.reduce((best, g) => town.resources[g] > town.resources[best] ? g : best);
@@ -41,8 +42,7 @@ export function camp() {
 
 // Tiny perspective vignettes are drawn in depth order. Existing houses stay
 // put as the town grows outwards. Warehouses and walls can disappear again.
-export function village(town: Town, stage: number) {
-  const industry = specialty(town);
+export function village(town: Town, stage: number, industry?: Good) {
   const roofs = ["#af4c2b","#984028","#a55a37","#814737","#587171"];
   const offsets = [[-18,1],[9,4],[-3,11],[-1,-10],[21,12],[-26,13],[15,-8],
     [-35,0],[32,0],[7,17],[-12,19],[-21,-11],[29,18],[36,9],[-38,10]];
@@ -67,14 +67,8 @@ export function village(town: Town, stage: number) {
       <path d="M-3-20v6m4-6v6" stroke-width="2"/>
     </g>`});
   }
-  if (industry === "grain") buildings.push({y:12,svg:`<g transform="translate(20 12)">
-    <path d="M-7 0 -4-19 4-19 7 0Z" fill="#f4e3bf"/>
-    <path d="M-6-18 0-26 6-18Z" fill="#9e462a"/>
-    <g transform="translate(0 -17) rotate(22)">
-    <path d="M0 0v-13h4v11M0 0v13h-4V2M0 0h-13v-4h11M0 0h13v4H2" fill="#fcf1d0"/>
-    </g></g>`});
-  else if (industry === "iron" || industry === "copper") buildings.push({y:-6,svg:`
-    <path d="M-21-6h11l-2-29h-7Z" fill="#a5533a"/><path d="M-20-35h9v4h-9Z" fill="#f0cc9e"/>`});
+  if (industry) buildings.push({ y:20, svg:
+    `<g transform="translate(-19 10) scale(.8)">${landmark(industry)}</g>` });
   const wall = stage >= 3 ? `<path d="M-42 6v7l15 9 24 6 28-5 17-11V6L25 16-3 21l-24-5Z" fill="#cbbb9d"/>
     <path d="M-8 27v-7q5-6 10 0v7" fill="#604538"/>
     <path d="M-35 17V5h9v15M24 23V10h9v9" fill="#eee0bf"/>` : "";
