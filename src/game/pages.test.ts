@@ -551,6 +551,60 @@ it.each([1280, 360])("inspects a town and revisits its founding at %ipx", async 
   });
 }, 60_000);
 
+it("keeps the town frame and controls still across different records and content lengths", async () => {
+  await openPage(1440, async page => {
+    await page.goto(root + "?seed=42&town=c1&turn=89&industry=1&plant=copper&lang=ru");
+    await page.locator("dialog[open] #industries").waitFor({ timeout: 35_000 });
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = () => page.evaluate(() =>
+      ["dialog", "#modal-title", "#close", "#record-overview", "#record-industry"].map(selector => {
+        const { x, y, width, height } = document.querySelector(selector)!.getBoundingClientRect();
+        return { x, y, width, height };
+      }));
+    const checkScroll = async (selector: string) => {
+      expect(await page.locator(selector).evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollWidth <= el.clientWidth && el.scrollHeight - el.scrollTop <= el.clientHeight + 1;
+      })).toBe(true);
+    };
+    for (const [width, height] of [[1440,1050], [1280,800], [320,640], [844,390]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.locator("#record-overview").click();
+      const before = await geometry();
+      const frame = before[0]!;
+      expect(frame.height).toBeGreaterThanOrEqual(Math.min(850, height * .9));
+      expect(frame.x >= 0 && frame.y >= 0 && frame.x + frame.width <= width && frame.y + frame.height <= height).toBe(true);
+      await page.locator('[data-series="cash"]').click();
+      await page.locator('[data-filter="trade"]').click();
+      await checkScroll(".book-pages");
+      expect(await geometry()).toEqual(before);
+      await page.locator("#record-industry").press("Enter");
+      for (const good of ["stone", "copper", "tools"]) {
+        await page.locator(`[data-plant="${good}"]`).click();
+        expect(await geometry()).toEqual(before);
+        await checkScroll("#industries");
+        expect(await geometry()).toEqual(before);
+      }
+      expect(await page.locator("#plant-link").innerText()).toBe("Ссылка");
+      await page.locator("#record-overview").click();
+      expect(await geometry()).toEqual(before);
+      expect(await page.locator(".book-pages").evaluate(el => el.scrollTop)).toBe(0);
+    }
+    expect(await page.locator(".dossier a svg, #city-book svg").count()).toBe(0);
+    await page.locator("#close").click();
+    const research = page.getByRole("link", { name:"Исследования", exact:true });
+    for (const width of [320, 1440]) {
+      await page.setViewportSize({ width, height:800 });
+      expect(await research.locator(width === 320 ? "svg" : "span").isVisible()).toBe(true);
+    }
+    await research.click();
+    await page.locator("#showcase-title").waitFor();
+    expect(await page.locator(".showcase-cta").allTextContents()).toEqual([
+      "Explore production & needs", "Explore market clearing", "M5 · Trade & FX preview",
+    ]);
+  });
+}, 65_000);
+
 it("replays industrial town links, visits the matching district and can restart in classic mode", async () => {
   const next = createSimulation(42, undefined, { industry: true });
   let frame = next();

@@ -19,7 +19,7 @@ export function openDossier(dialog: HTMLDialogElement, past: Frame[], town: Town
     seed:String(seed), town:id, turn:String(turn), lang:ru ? "ru" : "en", ...(now.industry ? {industry:"1"} : {}),
   });
   const link = (turn: number, title: string) => turn > 0 && turn <= 1200
-    ? `<a href="${permalink(turn)}" target="_blank" rel="noopener">${title} ${icon("external")}</a>` : title;
+    ? `<a href="${permalink(turn)}" target="_blank" rel="noopener">${title}</a>` : title;
   const s = now.settlements[id]!;
   const active = s.state === "active";
   const history = past.filter(f => f.settlements[id]!.state !== "wild");
@@ -194,13 +194,14 @@ export function openDossier(dialog: HTMLDialogElement, past: Frame[], town: Town
   if (district) {
     const overview = byId("record-overview"), industry = byId("record-industry");
     const panel = byId("industries");
+    const survey = root.querySelector<HTMLElement>(".book-pages")!;
     const show = (open: boolean) => {
-      root.querySelector<HTMLElement>(".book-pages")!.hidden = open;
+      survey.hidden = open;
       panel.hidden = !open;
       overview.setAttribute("aria-pressed", String(!open));
       industry.setAttribute("aria-pressed", String(open));
       if (open && !panel.childElementCount) industryBook(panel, history, id, names, items, ru, permalink(now.turn), plant);
-      dialog.scrollTop = 0;
+      (open ? panel : survey).scrollTop = 0;
     };
     overview.onclick = () => show(false);
     industry.onclick = () => show(true);

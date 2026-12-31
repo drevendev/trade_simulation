@@ -71,7 +71,6 @@ main { max-width: 70rem; }
   gap: .4rem;
   color: var(--ink);
 }
-.showcase-cta span { color: var(--accent); font-size: 1.15rem; }
 .showcase-cta:hover, .chapter summary:hover { background: var(--wash); }
 .showcase-provenance, .showcase-source, #m4-run-summary {
   font-size: .875rem;
