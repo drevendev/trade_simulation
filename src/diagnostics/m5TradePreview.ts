@@ -7,12 +7,13 @@
  */
 import type { TransportLinkId } from "../domain/id";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
-import { validateTradeShipmentState } from "../simulation/tradeShipmentState";
+import {
+  assertShipmentRegistry, validateTradeShipmentState, type TradeShipmentState,
+} from "../simulation/tradeShipmentState";
 import type { EconomicTransaction } from "../simulation/tickOrchestrator";
 import { effectiveTransportLinkCapacity } from "../simulation/transportCapacity";
 import type { StatefulTickExecutionResult } from "../simulation/statefulTickOrchestrator";
 import type { WorldState } from "../simulation/worldState";
-import type { TradeShipmentState } from "../simulation/tradeShipmentState";
 
 export interface M5PreviewShipment {
   readonly id: string;
@@ -120,8 +121,17 @@ export function projectM5TradeTick(
   if (!Array.isArray(departures)) {
     throw new Error("M5 preview requires the Phase-7 committed shipment snapshot");
   }
-  const oldArrivals = [...(opening.shipments?.values() ?? [])]
-    .filter(shipment => shipment.arrivalTick === tick);
+  // Closing cargo is exactly the opening stock plus paid departures less
+  // receipted arrivals. This also covers journeys spanning several ticks.
+  const expectedCargo = new Map(opening.shipments);
+  const oldArrivals: TradeShipmentState[] = [];
+  for (const [id, shipment] of expectedCargo) {
+    validateTradeShipmentState(opening, shipment);
+    if (shipment.id !== id || shipment.departureTick >= tick || shipment.arrivalTick < tick) {
+      throw new Error("M5 preview found invalid opening cargo");
+    }
+    if (shipment.arrivalTick === tick) oldArrivals.push(shipment);
+  }
   const instantArrivals = departures.filter(shipment => shipment.arrivalTick === tick);
   const arrivals = [...oldArrivals, ...instantArrivals];
   const journal = result.context.transactions;
@@ -130,7 +140,6 @@ export function projectM5TradeTick(
   const journalDelivery = journal.filter(tx =>
     tx.tick === tick && tx.type === "SHIPMENT_DELIVERY");
   const usedBundleIds = new Set<string>();
-  const seenShipmentIds = new Set<string>();
 
   // The current M5 prepared settlement issues matching sh:m5[fx]:... and
   // tb:m5[fx]:... identities. The bundle also owns the sale and FX legs.
@@ -158,33 +167,10 @@ export function projectM5TradeTick(
 
   for (const shipment of departures) {
     validateTradeShipmentState(opening, shipment);
-    if (shipment.departureTick !== tick || seenShipmentIds.has(shipment.id)) {
+    if (shipment.departureTick !== tick || expectedCargo.has(shipment.id)) {
       throw new Error("M5 preview found a repeated or off-tick paid shipment");
     }
-    seenShipmentIds.add(shipment.id);
-    const stored = closing.shipments?.get(shipment.id);
-    if (shipment.arrivalTick === tick ? stored !== undefined : stored === undefined) {
-      throw new Error("M5 preview closing cargo contradicts its delivery tick");
-    }
-    // A later phase cannot alter the dispatch snapshot while the same physical
-    // stock is still in transit.
-    if (stored !== undefined && (
-      stored.transportLinkId !== shipment.transportLinkId ||
-      stored.goodId !== shipment.goodId || stored.quantity !== shipment.quantity ||
-      stored.arrivalTick !== shipment.arrivalTick ||
-      stored.fxSettlementId !== shipment.fxSettlementId ||
-      stored.invoiceCurrencyId !== shipment.invoiceCurrencyId ||
-      stored.buyerPaymentCurrencyId !== shipment.buyerPaymentCurrencyId ||
-      stored.buyerGoodsPaymentAmount !== shipment.buyerGoodsPaymentAmount ||
-      stored.transportFeeAmount !== shipment.transportFeeAmount ||
-      stored.tariffAmount !== shipment.tariffAmount ||
-      stored.consumptionTaxAmount !== shipment.consumptionTaxAmount ||
-      !sameActor(stored.seller, shipment.seller) ||
-      !sameActor(stored.buyer, shipment.buyer) ||
-      !sameActor(stored.beneficialOwner, shipment.beneficialOwner)
-    )) {
-      throw new Error("M5 preview in-transit cargo differs from its paid snapshot");
-    }
+    expectedCargo.set(shipment.id, shipment);
     const bundle = dispatchBundle(shipment);
     if (usedBundleIds.has(bundle)) {
       throw new Error("M5 preview reuses a shipment settlement bundle");
@@ -249,18 +235,13 @@ export function projectM5TradeTick(
       }
     }
   }
-  if (journalDispatch.length !== departures.length ||
-      [...(closing.shipments?.values() ?? [])].some(shipment =>
-        shipment.departureTick === tick && !seenShipmentIds.has(shipment.id))) {
+  if (journalDispatch.length !== departures.length) {
     throw new Error("M5 preview found a dispatch without committed cargo");
   }
-  const arrivalIds = new Set<string>();
   for (const shipment of arrivals) {
-    validateTradeShipmentState(opening, shipment);
-    if (arrivalIds.has(shipment.id) || closing.shipments?.has(shipment.id)) {
+    if (!expectedCargo.delete(shipment.id) || closing.shipments?.has(shipment.id)) {
       throw new Error("M5 preview found an unmatched or duplicate shipment delivery");
     }
-    arrivalIds.add(shipment.id);
     const deliveries = journalDelivery.filter(tx =>
       tx.transactionId === "tx:delivery:" + shipment.id);
     const expectedPhase = shipment.departureTick === tick ? 7 : 1;
@@ -282,6 +263,7 @@ export function projectM5TradeTick(
   if (journalDelivery.length !== arrivals.length) {
     throw new Error("M5 preview found a delivery without committed cargo");
   }
+  assertShipmentRegistry(expectedCargo, closing.shipments);
 
   const routes: M5PreviewRoute[] = ordered(opening.transportLinks.values(), link => String(link.linkId))
     .map(link => {
