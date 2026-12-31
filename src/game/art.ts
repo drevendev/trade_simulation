@@ -24,7 +24,7 @@ const drawings = {
   minus: '<path d="M4 12h16"/>',
   center: '<path d="M3 9V4h5m8 0h5v5M3 15v5h5m13-5v5h-5"/><circle cx="12" cy="12" r="3"/>',
   arrow: '<path d="M3 12h17m-6-6 6 6-6 6"/>',
-  external: '<path d="M5 19 19 5M6 5h13v13"/>',
+  research: '<path d="M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4" stroke-width="2.3"/>',
   close: '<path d="m5 5 14 14m0-14L5 19"/>',
 };

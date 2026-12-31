@@ -467,7 +467,7 @@
 		minus: "<path d=\"M4 12h16\"/>",
 		center: "<path d=\"M3 9V4h5m8 0h5v5M3 15v5h5m13-5v5h-5\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>",
 		arrow: "<path d=\"M3 12h17m-6-6 6 6-6 6\"/>",
-		external: "<path d=\"M5 19 19 5M6 5h13v13\"/>",
+		research: "<path d=\"M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10\"/>",
 		info: "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 11v5m0-9v.4\" stroke-width=\"2.3\"/>",
 		close: "<path d=\"m5 5 14 14m0-14L5 19\"/>"
 	};
@@ -1962,7 +1962,7 @@
 			holder.innerHTML = `<div class="plant-heading">${workshop(g)}
       <div><small>${items[g]} · ${time} ${now.turn}</small><h3>${label[g]}</h3>
         <strong class="${p.active ? "" : "idle"}">${status}</strong></div>
-      ${now.turn <= 1200 ? `<a id="plant-link" href="${link}&amp;plant=${g}" target="_blank" rel="noopener">${t("Link", "Ссылка")} ${icon("external")}</a>` : ""}</div>
+      ${now.turn <= 1200 ? `<a id="plant-link" href="${link}&amp;plant=${g}" target="_blank" rel="noopener">${t("Link", "Ссылка")}</a>` : ""}</div>
       <div class="industrial-charts" title="${time} ${current[0].turn}–${now.turn}">
         ${chart(t("Output", "Выпуск"), fmt(m.produced), (f) => f.markets[city][g].produced)}
         ${chart(workers, fmt(p.workers), (f) => f.industry[city].plants[g].workers)}
@@ -2141,7 +2141,7 @@
 			lang: ru ? "ru" : "en",
 			...now.industry ? { industry: "1" } : {}
 		});
-		const link = (turn, title) => turn > 0 && turn <= 1200 ? `<a href="${permalink(turn)}" target="_blank" rel="noopener">${title} ${icon("external")}</a>` : title;
+		const link = (turn, title) => turn > 0 && turn <= 1200 ? `<a href="${permalink(turn)}" target="_blank" rel="noopener">${title}</a>` : title;
 		const s = now.settlements[id];
 		const active = s.state === "active";
 		const history = past.filter((f) => f.settlements[id].state !== "wild");
@@ -2338,13 +2338,14 @@
 		if (district) {
 			const overview = byId("record-overview"), industry = byId("record-industry");
 			const panel = byId("industries");
+			const survey = root.querySelector(".book-pages");
 			const show = (open) => {
-				root.querySelector(".book-pages").hidden = open;
+				survey.hidden = open;
 				panel.hidden = !open;
 				overview.setAttribute("aria-pressed", String(!open));
 				industry.setAttribute("aria-pressed", String(open));
 				if (open && !panel.childElementCount) industryBook(panel, history, id, names, items, ru, permalink(now.turn), plant);
-				dialog.scrollTop = 0;
+				(open ? panel : survey).scrollTop = 0;
 			};
 			overview.onclick = () => show(false);
 			industry.onclick = () => show(true);
@@ -2462,9 +2463,10 @@
 		byId("goods").setAttribute("aria-label", t("Commodity", "Товар"));
 		byId("goods").innerHTML = goods.map((g) => `<button id="good-${g}" data-good="${g}">${icon(g)}${items[g]}</button>`).join("");
 		byId("links").setAttribute("aria-label", t("Information and language", "Информация и язык"));
+		const research = t("Research", "Исследования");
 		byId("links").innerHTML = `<button id="seed" title="${t("Change seed", "Изменить сид")}">${icon("dice")}
     <span>${t("Seed", "Сид")}</span><b id="seed-value">${seed}</b>${icon("down")}</button>
-    <a href="./research.html" aria-label="${t("Research", "Исследования")}"><span>${t("Research", "Исследования")}</span> ${icon("external")}</a>
+    <a href="./research.html" aria-label="${research}" title="${research}"><span>${research}</span>${icon("research")}</a>
     <button id="info" aria-label="${t("About the simulation", "О симуляции")}">${icon("info")}</button>
     <div class="langs"><button id="lang-en" lang="en" aria-label="English" aria-pressed="${!ru}">EN</button>
     <button id="lang-ru" lang="ru" aria-label="Русский" aria-pressed="${ru}">RU</button></div>`;
@@ -2473,7 +2475,7 @@
 		byId("layers").innerHTML = icon("layers") + `<select id="layer" aria-label="${t("Map layer", "Слой карты")}">${Object.entries(layers()).map(([k, v]) => `<option value="${k}" ${k === layer ? "selected" : ""}>${v}</option>`).join("")}</select>` + icon("down");
 		byId("detail").innerHTML = `<button id="market-view">${t("Market", "Рынок")}</button>
     <button id="development-view">${t("Development", "Развитие")}</button>
-    <button id="city-book" aria-haspopup="dialog">${t("City record", "О городе")} ${icon("external")}</button>`;
+    <button id="city-book" aria-haspopup="dialog">${t("City record", "О городе")}</button>`;
 		zoomMap(0);
 		const label = t("Turn", "Ход");
 		byId("transport").setAttribute("aria-label", t("Simulation playback", "Воспроизведение симуляции"));

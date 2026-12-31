@@ -142,7 +142,7 @@ export function industryBook(root: HTMLElement, past: Frame[], city: string, nam
     holder.innerHTML = `<div class="plant-heading">${workshop(g)}
       <div><small>${items[g]} · ${time} ${now.turn}</small><h3>${label[g]}</h3>
         <strong class="${p.active ? "" : "idle"}">${status}</strong></div>
-      ${now.turn <= 1200 ? `<a id="plant-link" href="${link}&amp;plant=${g}" target="_blank" rel="noopener">${t("Link","Ссылка")} ${icon("external")}</a>` : ""}</div>
+      ${now.turn <= 1200 ? `<a id="plant-link" href="${link}&amp;plant=${g}" target="_blank" rel="noopener">${t("Link","Ссылка")}</a>` : ""}</div>
       <div class="industrial-charts" title="${time} ${current[0]!.turn}–${now.turn}">
         ${chart(t("Output","Выпуск"),fmt(m.produced),f => f.markets[city]![g].produced)}
         ${chart(workers,fmt(p.workers),f => f.industry![city]!.plants[g].workers)}

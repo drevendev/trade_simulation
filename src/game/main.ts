@@ -85,9 +85,10 @@ function mount() {
   byId("goods").innerHTML = goods.map(g =>
     `<button id="good-${g}" data-good="${g}">${icon(g)}${items[g]}</button>`).join("");
   byId("links").setAttribute("aria-label", t("Information and language","Информация и язык"));
+  const research = t("Research","Исследования");
   byId("links").innerHTML = `<button id="seed" title="${t("Change seed","Изменить сид")}">${icon("dice")}
     <span>${t("Seed","Сид")}</span><b id="seed-value">${seed}</b>${icon("down")}</button>
-    <a href="./research.html" aria-label="${t("Research","Исследования")}"><span>${t("Research","Исследования")}</span> ${icon("external")}</a>
+    <a href="./research.html" aria-label="${research}" title="${research}"><span>${research}</span>${icon("research")}</a>
     <button id="info" aria-label="${t("About the simulation","О симуляции")}">${icon("info")}</button>
     <div class="langs"><button id="lang-en" lang="en" aria-label="English" aria-pressed="${!ru}">EN</button>
     <button id="lang-ru" lang="ru" aria-label="Русский" aria-pressed="${ru}">RU</button></div>`;
@@ -100,7 +101,7 @@ function mount() {
       `<option value="${k}" ${k===layer?"selected":""}>${v}</option>`).join("")}</select>` + icon("down");
   byId("detail").innerHTML = `<button id="market-view">${t("Market","Рынок")}</button>
     <button id="development-view">${t("Development","Развитие")}</button>
-    <button id="city-book" aria-haspopup="dialog">${t("City record","О городе")} ${icon("external")}</button>`;
+    <button id="city-book" aria-haspopup="dialog">${t("City record","О городе")}</button>`;
   zoomMap(0);
   const label = t("Turn", "Ход");
   byId("transport").setAttribute("aria-label", t("Simulation playback","Воспроизведение симуляции"));

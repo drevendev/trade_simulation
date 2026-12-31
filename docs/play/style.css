@@ -43,8 +43,8 @@ h1 img { height: 1.16em }
 #goods button:hover, #links :is(a,button):hover { color: var(--rust) }
 #goods .icon { width: 1.4em; height: 1.4em }
 #links { margin-left: auto; gap: clamp(9px,1vw,20px); color: #445450; font-size: .93rem }
-#links a { gap: .3em; text-decoration: none }
-#links a .icon { width: .95em }
+#links a { min-width:24px; min-height:36px; justify-content:center; text-decoration:none }
+#links a .icon { display:none }
 #links button { min-height: 36px }
 #info .icon { width: 1.48em; height: 1.48em }
 .langs { gap: 6px; padding-left: 1.4vw; border-left: 1px solid var(--rule) }
@@ -298,8 +298,7 @@ dialog a { color: var(--sea); font-weight: 600 }
 .starting :is(aside,#table,#markers,#roads) { visibility: hidden }
 @media (max-width:1450px) {
   header { gap: 2vw }
-  #links a span, #seed svg:last-child { display: none }
-  #links a .icon { width: 18px; height: 18px }
+  #seed svg:last-child { display: none }
   #goods { font-size: .85rem }
   #table { min-width: 660px; font-size: .84rem }
 }
@@ -311,6 +310,10 @@ dialog a { color: var(--sea); font-weight: 600 }
   #goods button { padding-inline: 1px }
   #goods .icon { width: 1.27em }
   #chain { font-size: .83rem }
+}
+@media (min-width:901px) and (max-width:1160px), (max-width:500px) {
+  #links a span { display:none }
+  #links a .icon { display:block; width:18px; height:18px }
 }
 @media (max-width:1160px) {
   :root { --pad: 17px }
@@ -358,7 +361,7 @@ dialog a { color: var(--sea); font-weight: 600 }
   #goods { width: 100%; height: 54px; order: 3; border-top: 1px solid var(--rule) }
   #goods button { flex: 1; font-size: .84rem }
   #links { font-size: .9rem; gap: 14px }
-  #links a span,#seed span { display: inline }
+  #seed span { display: inline }
   #atlas { aspect-ratio: 1.64 }
   #transport { min-height: var(--control); position: sticky; top: 0; z-index: 3; gap: 15px }
   #comparison { height: 270px; padding: 0 var(--pad) 12px; flex: none }
@@ -406,8 +409,7 @@ dialog a { color: var(--sea); font-weight: 600 }
   header { padding-inline: 9px }
   #goods { height: 73px; display: grid; grid-template-columns: repeat(4,1fr); gap: 0 }
   #goods button { flex-direction: row; font-size: .8rem; gap: 4px; border-bottom-width: 2px }
-  #links a span,#seed span { display: none }
-  #links a .icon { display: block; width: 17px; height: 17px }
+  #seed span { display: none }
   #links { gap: 7px }
   #seed { font-size: .79rem; padding: 0 4px; gap: 4px; border-color: transparent }
   h1 { font-size: 19px }
