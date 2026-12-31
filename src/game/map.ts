@@ -228,7 +228,9 @@ function placeLabels() {
       return false;
     }
     let placed = place(width);
-    if (!placed && !active && land.dataset.layer !== "geography") {
+    // No badge to abbreviate when migration is balanced. Use the normal
+    // compact fallback so keyboard focus still reveals the entire name.
+    if (!placed && !active && label.querySelector("small")!.hasChildNodes()) {
       node.classList.add("abbreviated");
       placed = place(label.offsetWidth);
     }

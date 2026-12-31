@@ -1,7 +1,7 @@
 # Tradecraft economic atlas
 
 Open `docs/index.html` directly or serve `docs/` at the Pages project path.
-Each visit generates a fresh 32-bit unsigned seed with the browser's random
+Each unbookmarked visit generates a fresh 32-bit unsigned seed with the browser's random
 number generator. Select **Seed** and enter a decimal value from 0 to
 4294967295. **Start** reruns that world from turn one. **Random seed** starts
 another world. Only the language preference persists across visits.
@@ -45,6 +45,30 @@ continues computing. With focus outside a control, Space toggles playback
 and the arrow keys step. Choose 1×, 4× or 16× for a target of 1, 4 or 16
 turns per second. Hidden tabs and dialogs suspend autoplay. Reduced motion
 disables animated routes and seasonal transitions.
+
+## City records
+
+Select a town or a ruin, then **City record**. The simulation pauses for
+inspection. The four charts show residents, prosperity, infrastructure
+and savings per resident. Diamonds mark moves. Empty periods have zero
+residents and no household measurements. The slider inspects a turn.
+**View on map** pauses the atlas at that turn. Closing without jumping
+preserves the previous playback state.
+
+The [economic timeline](enquiry.ts) records settlement and road events.
+It uses the actual decision at the time of a move, before migrants change
+their destination's averages. Other entries are observations. Examples
+include a need falling below 65% coverage for three turns, a price rising
+at least 50% over six turns with demand above supply, and a switch between
+local production and imports. These filters never feed back into the model.
+The [panoramas and arms](illuminations.ts) are original drawings generated
+from the seed and town. No images or simulation results are fetched.
+
+Try [Stonegate after resettlement](https://drevendev.github.io/trade_simulation/?seed=42&town=c8&turn=241&lang=en).
+The worker recomputes the requested turn locally. Manual input interrupts
+fast-forward. Links through turn 1200 limit work on page load. Normal play
+continues beyond this limit. Founding dates survive the 180-turn window,
+and starting towns are recorded as existing at the first census.
 
 ## Experimental M8 scenario
 
