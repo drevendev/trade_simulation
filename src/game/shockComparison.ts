@@ -38,17 +38,24 @@ export type SupplyShockComparison = ReturnType<typeof compareSupplyShockFrames>;
 
 // The paired experiment explicitly uses the classic valley, not the industrial
 // variant. Neither trajectory receives data from the other after opening.
-export function createSupplyShockComparison(land: Land, settings: SupplyShock) {
+export function createSupplyShockSession(land: Land, settings: SupplyShock) {
   const shock = { ...settings };
   let control = openValley(land), experiment = openValley(land);
   let turn = 0;
-  return (): SupplyShockComparison => {
+  return () => {
     const normal = advanceValley(control, turn + 1, land);
     const disturbed = advanceValley(experiment, turn + 1, land, shock);
-    const comparison = compareSupplyShockFrames(project(normal), project(disturbed), shock);
+    const frame = project(normal);
+    const comparison = compareSupplyShockFrames(frame, project(disturbed), shock);
     control = normal.world;
     experiment = disturbed.world;
     turn++;
-    return comparison;
+    return { frame, comparison };
   };
+}
+
+// Keep the comparison-only API for non-atlas callers.
+export function createSupplyShockComparison(land: Land, settings: SupplyShock) {
+  const next = createSupplyShockSession(land, settings);
+  return (): SupplyShockComparison => next().comparison;
 }
