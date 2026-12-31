@@ -420,3 +420,133 @@ it.each(["?m4=x", "#chapter-m3"])("keeps the original viewer deep link %s", asyn
     if (suffix === "#chapter-m3") await page.locator("#m3-heading").waitFor();
   });
 });
+
+it("recomputes a town bookmark beyond the rolling window and retains the original founding date", async () => {
+  await openPage(1120, async page => {
+    await page.goto(root + "?seed=42&town=c8&turn=241&lang=ru");
+    const dossier = page.locator("dialog[open] .dossier");
+    await dossier.waitFor({ timeout: 55_000 });
+    await waitForTurn(page, 241);
+    expect(await page.locator("#town-cursor").getAttribute("min")).toBe("62");
+    expect(await page.locator("#modal-title").textContent()).toBe("Каменск");
+    expect(await page.locator("#founded a").getAttribute("href")).toBe("?seed=42&town=c8&turn=32&lang=ru");
+    expect(await dossier.locator(".placard").innerText()).toContain("239");
+    await dossier.locator('[data-series="prosperity"]').click();
+    await page.locator("#town-cursor").press("End");
+    await page.locator("#town-cursor").press("ArrowLeft");
+    await page.locator("#town-cursor").press("ArrowLeft");
+    await page.locator("#town-cursor").press("ArrowLeft");
+    expect(await page.locator("#reading").textContent()).toBe("—");
+    await dossier.locator('[data-filter="people"]').click();
+    expect(await dossier.locator('[data-kind="trade"]:visible').count()).toBe(0);
+    await dossier.locator('[data-jump="220"][data-kind="people"]').click();
+    await waitForTurn(page, 220);
+    expect(await page.locator("#ruin").isVisible()).toBe(true);
+    await page.locator("#city-book").click();
+    expect(await dossier.locator(".placard").innerText()).not.toContain("239");
+    expect(await dossier.locator('[data-series="population"] b').innerText()).toBe("0");
+    expect(await dossier.locator('[data-series="cash"] b').innerText()).toBe("—");
+  });
+}, 65_000);
+
+it("resumes a background bookmark and keeps dense migration labels meaningful", async () => {
+  await openPage(320, async page => {
+    // Hide the tab when turn 8 renders. Its next pending reply must be
+    // consumed once when the document becomes visible again.
+    await page.addInitScript(() => {
+      let background = false;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => background });
+      const watch = new MutationObserver(() => {
+        if (document.getElementById("turn")?.textContent !== "8") return;
+        watch.disconnect();
+        background = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      watch.observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(root + "?seed=28&town=c0&turn=72");
+    await page.waitForFunction(() => document.hidden);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { value: false });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.locator("dialog[open] .dossier").waitFor({ timeout: 30_000 });
+    await waitForTurn(page,72);
+    await page.locator("#visit-turn").click();
+    await page.locator("#layer").selectOption("migration");
+    for (const width of [320,390]) {
+      await page.setViewportSize({ width, height: 820 });
+      for (const language of ["en","ru"]) {
+        await page.locator("#lang-"+language).click();
+        const labels = await page.locator(".pin .label:visible").allInnerTexts();
+        expect(labels.length).toBeGreaterThan(0);
+        expect(labels.every(label => label.trim())).toBe(true);
+        await page.locator("#city-c10").focus();
+        expect(await page.locator("#city-c10 .label b").isVisible()).toBe(true);
+      }
+    }
+  });
+}, 45_000);
+
+it.each([1280, 360])("inspects a town and revisits its founding at %ipx", async width => {
+  await openPage(width, async page => {
+    await openAtlas(page);
+    await startSeed(page, 42);
+    if (width === 360) await page.locator("#lang-ru").click();
+    const name = width === 360 ? "Каменск" : "Stonegate";
+    // Seed 42 opens c8 on turn 32. Wait for the worker after every clock advance.
+    await page.locator("#speed-4").click();
+    for (let turn = 2; turn <= 34; turn++) {
+      await page.clock.runFor(250);
+      await waitForTurn(page, turn);
+    }
+    await page.locator("#row-c8 th button").click();
+    const card = page.locator("dialog[open] .dossier");
+    const inspect = async () => {
+      await page.locator("#city-book").press("Enter");
+      await card.waitFor();
+      expect(await page.locator("h2#modal-title").innerText()).toContain(name);
+    };
+    await inspect();
+    expect(await card.locator(".heraldry").first().isVisible()).toBe(true);
+    expect(await card.locator(".skyline").first().isVisible()).toBe(true);
+    const founded = await page.locator("#founded").innerText();
+    expect(founded).toMatch(/\b32\b/);
+    expect(founded).toMatch(/\b1\b/);
+    expect(await page.locator("dialog").evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+    })).toBe(true);
+    await page.clock.runFor(1000);
+    await waitForTurn(page, 34);
+    await page.locator("#close").click();
+    await page.locator("#land.playing").waitFor();
+    await page.clock.runFor(250);
+    await waitForTurn(page, 35);
+
+    await inspect();
+    const cursor = page.locator('input#town-cursor[type="range"]');
+    expect(await cursor.getAttribute("min")).toBe("32");
+    expect(await cursor.getAttribute("max")).toBe("35");
+    await cursor.press("ArrowLeft");
+    for (const series of ["prosperity", "works", "cash", "population"]) {
+      const tab = card.locator(`button[data-series="${series}"]`);
+      await tab.press("Enter");
+      expect(await tab.getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator("#inspect-turn").innerText()).toBe("34");
+    }
+    await waitForTurn(page, 35);
+    const checkMap = async (turn: number) => {
+      await waitForTurn(page, turn);
+      expect(await card.isVisible()).toBe(false);
+      expect(await page.locator("#run").getAttribute("aria-pressed")).toBe("false");
+      expect(await page.locator("#city-name").innerText()).toBe(name);
+    };
+    await page.locator("#visit-turn").click();
+    await checkMap(34);
+    await inspect();
+    expect(await cursor.getAttribute("max")).toBe("34");
+    await page.locator('#findings button[data-jump="32"][data-focus="c8"]').first().click();
+    await checkMap(32);
+  });
+}, 60_000);

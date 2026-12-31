@@ -1,0 +1,248 @@
+/* Etched brass, glazed slate and the warm paper used in the map legend. */
+:root {
+  --ink:#213335; --sea:#155e55; --rust:#9c4527; --paper:#f8f2e3; --quiet:#5e6057; --rule:#d7cdb5;
+  --brass:#b08b4d; --gilt:#f1d59d; --slate:#162c34;
+  --enamel:linear-gradient(180deg,#32454a,#20363e 14%,#192e37 82%,#11252b);
+  --vellum:repeating-linear-gradient(102deg,#a1723312,transparent 1px,transparent 6px),
+    linear-gradient(90deg,#e6d9bf70,transparent 9%,transparent 95%,#dac9aa59),var(--paper);
+  --header:clamp(60px,7.4vh,76px); --control:clamp(56px,7vh,72px);
+}
+header,#transport { background:var(--enamel); color:#ffefd0; border-bottom:2px solid var(--brass) }
+header { box-shadow:inset 0 -3px #152127,inset 0 -4px #dbbd754f }
+h1 { color:var(--gilt); text-shadow:0 2px 2px #071417; letter-spacing:-.035em }
+h1 img { filter:brightness(0) saturate(100%) invert(87%) sepia(18%) saturate(888%) hue-rotate(339deg) }
+#goods { gap:0 }
+#goods button { color:#eee7d4; flex:1 1 auto; border-bottom-color:transparent }
+#goods .icon { color:#dbb978 }
+#goods button[aria-pressed=true], #goods button:hover, #links :is(a,button):hover {
+  color:#ffdfa1; border-bottom-color:#edc382;
+  background:linear-gradient(0deg,#daa85433,transparent 95%); box-shadow:inset 0 0 0 1px #e4c39333
+}
+#links,#links .langs button,#links #seed { color:#e4ddc9 }
+#links .langs,#links #seed { border-color:#ac92636b }
+#links .langs [aria-pressed=true],#links #seed .icon { color:var(--gilt) }
+#atlas { background:#eee2c9 }
+#viewport::after {
+  content:""; position:absolute; inset:0; pointer-events:none; z-index:2;
+  box-shadow:inset 0 0 24px #482a1366,inset 0 0 0 3px #39291e45,inset 0 0 0 1px #fff3b7
+}
+#layer,#calendar,#zoom,#key {
+  background:linear-gradient(#fff9e9,#efe1c0); border:1px solid #735c34;
+  border-radius:2px; box-shadow:0 2px 6px #22190c40,inset 0 0 0 2px #fff6db, inset 0 0 0 3px #a5885340
+}
+#layer option { background:#fff8e9; color:var(--ink) }
+#layer,#zoom,#key,#calendar,#layers { z-index:2 }
+.pin .label {
+  background:linear-gradient(#fff9e9,#efe4c8); border-radius:2px;
+  box-shadow:0 0 0 1px #725733, inset 0 0 0 1px #fff9d8,0 2px 5px #311b1257
+}
+.pin[aria-pressed=true] .label {
+  background:linear-gradient(#245054,#112831);
+  box-shadow:0 0 0 1px #ffe2a1,0 0 0 2px #5a3921,0 3px 6px #35261280
+}
+.pin.compact:focus .label { visibility:visible }
+.pin.abbreviated:is(:hover,:focus) .label b { display:inline }
+#transport { border-top:2px solid #b39458; box-shadow:inset 0 2px #0e2024,inset 0 -1px #0007 }
+#transport #run {
+  color:#18323a; background:radial-gradient(at 38% 30%,#fff5cd,#dbad60); box-shadow:0 0 0 2px #192226,0 0 0 3px #b99250
+}
+#transport #run:hover { background:#ffe5a8 }
+#transport .speeds [aria-pressed=true] { color:#ffdfa1; box-shadow:inset 0 0 0 1px #c29f61; background:#9e77353d }
+#comparison, aside,dialog { background:var(--vellum) }
+#comparison #bulletin { color:#75461e; background:linear-gradient(#e9dbbd,#f3e7cf); border-color:#c3ab80 }
+#comparison #bulletin:hover { background:#e9d8b7 }
+#table thead th { background:#f2e9d6; color:#614f34 }
+#table tbody tr.selected > * { background:#dfe6d8 }
+#table tbody button[aria-pressed=true] { background:#c9dccf }
+aside { border-left:2px solid #836639; scrollbar-width:thin; scrollbar-color:var(--brass) transparent }
+.panorama {
+  position:relative; isolation:isolate; display:flex; align-items:center;
+  color:#fff9e7; background:#1b3337; border-bottom:2px solid var(--brass)
+}
+.panorama .skyline,.panorama::after { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:-1 }
+.panorama::after {
+  content:""; background:linear-gradient(90deg,#091c25eb,#0c2129cc 30%,#0a1a1f12 66%,#172b2e14),
+    linear-gradient(0deg,#07161794,transparent 48%);
+  box-shadow:inset 0 0 0 2px #49351e87,inset 0 0 0 3px #fff2bd69
+}
+.panorama .heraldry { display:block; filter:drop-shadow(0 3px 3px #0007); flex:none; width:51px }
+.placard { text-shadow:0 2px 3px #0b1c21; min-width:0 }
+#identity { margin-inline:calc(-1 * var(--pad)); padding:12px calc(.65 * var(--pad)); min-height:clamp(91px,12vh,130px); align-items:center; gap:10px }
+#identity::after { background:linear-gradient(90deg,#0b1b20cc,#0a1f25b5 36%,transparent 68%,#061a20aa),linear-gradient(0deg,#081b2096,transparent 65%) }
+#identity .placard { flex:1 }
+#identity small,.placard small { color:#f6e5bb; margin-bottom:4px; font-weight:550; text-shadow:0 1px 3px #0b191f }
+#identity .coverage { text-shadow:0 1px 4px #000; align-self:flex-end }
+#identity .coverage strong { color:#ffedbb; font-family:var(--serif) }
+#city-name { font-size:clamp(22px,1.9vw,36px); letter-spacing:-.02em; overflow-wrap:anywhere }
+#detail { gap:17px; min-height:50px }
+#detail button { padding:12px 0; font-size:.88rem }
+#detail #city-book,#visit-turn {
+  margin-left:auto; padding:7px 11px; background:linear-gradient(#2c5251,#193d41); color:#ffeabd;
+  font-size:.84rem; font-weight:600; border:1px solid #8e6e34; border-radius:2px;
+  box-shadow:0 1px 2px #3120122a,inset 0 0 0 1px #f4d18c66
+}
+#detail #city-book:hover,#visit-turn:hover { background:#37645e }
+#detail #city-book .icon { width:1em; height:1em }
+#history .plot { border-color:#b9ac8e }
+#history .area { fill:#2c796920 }
+#market .bars i,#development .bars i,.stages i { background:#ded4bd }
+#market #chain, #market > section + section, #development section { border-color:var(--rule) }
+dialog { border:2px solid #846230; box-shadow:0 18px 64px #0e161b66,0 0 0 1px #ecce92 }
+dialog::backdrop { background:#101f27ad; backdrop-filter:blur(2px) }
+@media (max-width:900px) {
+  #goods { flex:0 0 100%; border-color:#b1945859 }
+  #goods button { min-width:0 }
+  #comparison { order:1 }
+  aside { border-left:0 }
+  #identity { min-height:92px }
+}
+@media (min-width:601px) and (max-width:900px) {
+  #goods button { flex-direction:column; gap:1px; font-size:.78rem }
+}
+@media (max-width:500px) {
+  #key,#calendar { background:none; box-shadow:none; border:none }
+  #atlas { background:#eee4cd }
+  #identity { gap:7px; padding-inline:10px }
+  #identity .heraldry { width:42px }
+  #identity .coverage strong { font-size:1.04rem }
+  #city-name { font-size:1.24rem }
+  #detail { gap:14px }
+  #detail button { font-size:.84rem }
+  #detail #city-book { padding:7px 9px }
+}
+
+/* Town record. Each page keeps its own reading order on narrow screens. */
+dialog:has(.dossier) { padding:0; width:min(1070px,96vw); max-width:97vw; max-height:94dvh; border-radius:2px; scrollbar-width:thin }
+.dossier { --edge:clamp(16px,2vw,26px); font-size:.91rem; line-height:1.4 }
+.dossier .panorama { min-height:130px; gap:18px; padding:16px var(--edge) }
+.dossier .heraldry { width:73px }
+.dossier .placard { display:grid; gap:4px; font-size:.85rem }
+.dossier #modal-title { font-size:clamp(1.7rem,2.4vw,2.5rem); margin:0 0 4px; letter-spacing:-.02em }
+.dossier .placard small { font-size:.78rem; text-transform:uppercase; letter-spacing:.09em; margin:0 }
+.dossier .placard a { color:#fff5d5; text-decoration-color:#ffeec36e }
+.dossier .placard a:hover { color:white; text-decoration-color:#fff }
+.dossier a .icon { width:1em; height:1em; vertical-align:-.15em }
+.inquiry > small a { display:inline-block; margin-top:5px }
+.dossier #close {
+  border-radius:50%; background:var(--slate); color:var(--gilt); border:1px solid var(--brass);
+  width:33px; height:33px; top:12px; right:12px; box-shadow:0 1px 5px #0006
+}
+.book-pages { display:grid; grid-template-columns: minmax(0,1.33fr) minmax(0,1fr) }
+.town-survey { padding:20px var(--edge); min-width:0 }
+.series-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px }
+.series-tabs button {
+  position:relative; display:grid; justify-content:stretch; align-content:start;
+  text-align:left; font-size:.79rem; padding:8px 8px 6px; gap:3px; border:1px solid #cbbb99;
+  background:#fffdf636; min-width:0; color:#4e5247
+}
+.series-tabs b { font-size:1.15rem; color:var(--ink); font-weight:600 }
+.series-tabs svg { display:block; height:27px; width:100%; overflow:visible; color:var(--tone) }
+.series-tabs button:hover { background:#e9dec6 }
+.series-tabs button span { overflow-wrap:anywhere }
+.series-tabs [aria-pressed=true] { border-color:var(--tone); box-shadow:inset 0 -3px var(--tone); background:#fff9e9cc }
+[data-series=population],[data-measure=population] { --tone:#14635a }
+[data-series=works],[data-measure=works] { --tone:#9e4e32 }
+[data-series=prosperity],[data-measure=prosperity] { --tone:#38668c }
+[data-series=cash],[data-measure=cash] { --tone:#996725 }
+.series-tabs svg *,.plot-field svg * { vector-effect:non-scaling-stroke }
+.series-tabs svg { stroke-width:1.5 }
+.trend-heading,.inspect-controls,.census { display:flex; align-items:center; gap:9px; color:var(--quiet); font-size:.84rem }
+.trend-heading { margin:18px 0 10px; justify-content:space-between }
+.trend-heading strong,.dossier h3 { font:600 1.03rem/1.26 var(--serif); color:var(--ink); letter-spacing:-.015em }
+.trend-heading output { font-weight:700; color:var(--sea) }
+#town-trend { display:flex; gap:10px; height:clamp(108px,15vh,168px); margin-right:6px }
+#town-trend > div:first-child {
+  font-size:.75rem; color:var(--quiet); display:flex; flex-direction:column; justify-content:space-between;
+  padding-block:2px; min-width:3.3em; text-align:right
+}
+#town-trend span:only-child { margin-block:auto }
+.plot-field {
+  cursor:crosshair; min-width:0; position:relative; flex:1; color:var(--tone);
+  border-block:1px solid #bdae8e;
+  background:linear-gradient(0deg,#947e5130 1px,transparent 1px) left top/100% 25%
+}
+.plot-field svg { width:100%; height:100%; overflow:visible; stroke-width:2 }
+.plot-field i { position:absolute; inset-block:0; border-left:1px dashed var(--rust) }
+.plot-field .milestone { position:absolute; inset-block:0; border-left:1px dotted #91582e8c }
+.milestone::after { content:""; position:absolute; top:-3px; left:-3px; width:5px; height:5px; background:#955c31; transform:rotate(45deg) }
+#turn-note { display:flex; align-items:center; min-height:2.9em; margin-top:5px; color:#615239; font-size:.8rem }
+.plot-field i:not(.absent)::before {
+  content:""; position:absolute; top:var(--height); width:9px; height:9px; transform:translate(-54%,-50%);
+  background:var(--tone); border:2px solid #fffae9; box-shadow:0 0 0 1px var(--tone); border-radius:50%
+}
+.inspect-controls { margin-top:8px; font-size:.78rem; gap:6px }
+#town-cursor { min-width:30px; flex:1; accent-color:var(--sea); cursor:pointer; height:28px; margin:0 3px }
+#visit-turn { margin-left:6px; white-space:nowrap; padding:6px 9px }
+.census {
+  justify-content:space-between; margin-block:6px 14px; padding:8px 0; border-block:1px solid #cbbb99;
+  font-size:.81rem; flex-wrap:wrap
+}
+.census b { color:var(--sea) }
+.local-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(192px,100%),1fr)); gap:20px }
+.local-facts h3 { margin-bottom:8px }
+.local-facts p,.local-facts small { color:var(--quiet); font-size:.79rem; margin:6px 0 0; line-height:1.42 }
+.local-facts small { display:block; margin-top:4px; font-style:italic }
+.local-facts b { font-weight:650; color:var(--ink) }
+.endowments span,.needs > div { display:flex; gap:7px; align-items:center; font-size:.82rem; padding-block:3px }
+.endowments span b { margin-left:auto }
+.local-facts .icon { color:#996127 }
+.needs meter { flex:1; margin-left:auto; min-width:19px; max-width:65px; width:0 }
+.needs meter::-webkit-meter-bar { background:#dfd4ba; border:0; border-radius:0 }
+.needs meter::-webkit-meter-optimum-value { background:var(--sea) }
+.inquiry {
+  border-left:1px solid #c2b190; background:linear-gradient(90deg,#78603c13,transparent 18px),#eee5d179;
+  display:flex; flex-direction:column; min-height:0; padding:20px var(--edge) 14px; min-width:0
+}
+.inquiry h3 { font-size:1.27rem }
+.inquiry nav { margin-top:9px; gap:12px; border-bottom:1px solid #b9a887; font-size:.8rem; flex-wrap:wrap; row-gap:0 }
+.inquiry nav button { color:var(--quiet); padding:7px 0; border-bottom:2px solid transparent }
+.inquiry nav [aria-pressed=true] { border-color:#924421; color:#853618; font-weight:650 }
+.inquiry > small { color:#665d48; font-size:.77rem; margin-top:10px }
+#findings { overflow:auto; flex:1 0 0; scrollbar-width:thin; scrollbar-color:var(--brass) transparent }
+#findings button { width:100%; display:grid; grid-template-columns:34px 26px 1fr 16px; gap:9px; text-align:left;
+  padding:12px 3px; border-bottom:1px solid #cfbfa2; align-items:start; font-size:.85rem }
+#findings button[hidden] { display:none }
+#findings time { color:#685737; font-size:.69rem; text-align:center }
+#findings time b { display:block; font-size:.9rem; font-weight:650 }
+#findings i { border-radius:50%; background:#dbcfaf; color:#723f1c; display:grid; place-items:center; aspect-ratio:1 }
+#findings [data-kind=people] i { background:#d0dac6; color:var(--sea) }
+#findings small { display:block; font-size:.8rem; color:#56594e; margin-top:4px; line-height:1.43 }
+#findings button > .icon { color:#866327; margin-top:4px; width:15px }
+#findings button:hover,#findings button:focus-visible { background:#e3d6b7 }
+#findings .at-cursor { background:#d4d7b84a; box-shadow:inset 2px 0 #9c7435 }
+@media (max-width:980px) {
+  .dossier { --edge:15px }
+  .series-tabs { grid-template-columns:1fr 1fr }
+  .series-tabs button { padding:7px 10px; gap:0 }
+  .series-tabs svg { position:absolute; right:9px; bottom:11px; height:19px; width:33% }
+  .local-facts { gap:13px }
+  #findings { max-height:650px }
+}
+@media (max-width:800px) {
+  .book-pages { display:flex; flex-direction:column }
+  .town-survey { display:contents }
+  .series-tabs { margin:14px var(--edge) 0 }
+  .trend-heading,#town-trend,#turn-note,.inspect-controls,.census,.local-facts { margin-inline:var(--edge) }
+  .local-facts { order:1; padding-block:16px }
+  .inquiry { border:0; border-block:1px solid #c1ac89; padding-top:14px }
+  #findings { flex:auto; max-height:46dvh }
+  .dossier .panorama { position:sticky; top:0; z-index:2; min-height:98px; gap:10px; padding-right:42px }
+  .dossier .heraldry { width:54px }
+  .dossier .panorama::after { background:linear-gradient(90deg,#0c2129e8,#14202bbb 48%,#11202922) }
+  .dossier .placard span { font-size:.78rem }
+  .dossier #modal-title { font-size:1.48rem; overflow-wrap:anywhere; margin:0 }
+}
+@media (max-width:480px) {
+  .dossier { --edge:12px }
+  .dossier .heraldry { width:42px }
+  .dossier #close { top:7px; right:7px }
+  .dossier .placard { gap:2px }
+  .dossier .placard small,.dossier .placard span { font-size:.72rem }
+  #town-trend { height:96px }
+  .trend-heading { flex-wrap:wrap; gap:3px; margin-top:12px }
+  .trend-heading strong { font-size:.94rem }
+  .census { margin-block:7px 11px; gap:5px; font-size:.76rem }
+  .inquiry nav { gap:0 9px; font-size:.77rem }
+  #findings button { gap:6px; grid-template-columns:27px 22px 1fr 14px; padding:10px 3px }
+  #visit-turn { font-size:.77rem; padding:5px 7px }
+}
