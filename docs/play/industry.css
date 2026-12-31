@@ -103,12 +103,20 @@
 .decisions button { width:100%; justify-content:start; padding:5px 0; text-align:left; font-size:.83rem }
 .decisions time { min-width:68px; color:#804521; font-weight:600 }
 .decisions .icon { margin-left:auto }
+@media (min-width:981px) and (min-height:940px) {
+  .district { padding-block:22px }
+  .plants button { min-height:45px }
+  .plant-heading { min-height:110px }
+  .industrial-charts svg { height:47px }
+  .industrial-charts,.cashflow,.connections { padding-block:17px }
+  .flows { padding-block:5px }
+}
 @media (max-width:980px) {
   .plants button,.roll { grid-template-columns:18px 1fr 59px 60px; font-size:.77rem }
   .roll { font-size:.7rem }
 }
 @media (max-width:800px) {
-  #industries { grid-template-columns:minmax(0,1fr) }
+  #industries { grid-template-columns:minmax(0,1fr); align-content:start }
   .district { padding:10px var(--edge); border:0; border-bottom:1px solid var(--brass) }
   .plants { grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:8px }
   .plants button { min-height:46px; grid-template-columns:1fr; gap:0; justify-items:center; padding:5px 0 }
@@ -135,8 +143,7 @@
   #industry-map { padding:7px }
   #industries .plants button span { font-size:clamp(.6rem,2.95vw,.74rem); overflow-wrap:anywhere }
   .plant-heading h3 { font-size:1.09rem }
-  #plant-link { font-size:0 }
-  #plant-link .icon { width:18px; height:18px }
+  #plant-link { font-size:.75rem; padding-block:5px }
   #industries .industrial-charts>div,.cashflow>div>div { font-size:clamp(.6rem,2.75vw,.74rem); padding-inline:3px }
   .industrial-charts b,.cashflow b { font-size:.86rem }
   .industrial-charts svg { height:26px }
