@@ -13,6 +13,7 @@ import type {
 } from "../domain/id";
 import { actorRefKey, type ActorRef } from "../domain/genesisLedger";
 import type { WorldState } from "./worldState";
+import { sameEvidenceValue } from "./plainEvidence";
 
 export type ShipmentDestinationInventoryBucket =
   "GENERAL" | "INPUT" | "OUTPUT" | "INVESTMENT";
@@ -45,6 +46,38 @@ export interface TradeShipmentState {
   readonly fxSettlementId?: string;
   readonly beneficialOwner: ActorRef;
   readonly destinationInventoryBucket: ShipmentDestinationInventoryBucket;
+}
+
+/** A detached receipt, including the nested owner, counterparty and route records. */
+export function frozenShipment(shipment: TradeShipmentState): TradeShipmentState {
+  return Object.freeze({
+    ...shipment,
+    seller: Object.freeze({ ...shipment.seller }),
+    buyer: Object.freeze({ ...shipment.buyer }),
+    beneficialOwner: Object.freeze({ ...shipment.beneficialOwner }),
+    routeLinkIds: Object.freeze([...shipment.routeLinkIds]),
+  });
+}
+
+/** Match all dispatch fields, including quantity and optional FX and travel terms. */
+export function sameShipmentTerms(expected: TradeShipmentState, actual: TradeShipmentState): boolean {
+  return sameEvidenceValue(expected, actual);
+}
+
+export function assertShipmentRegistry(
+  expected: ReadonlyMap<ShipmentId, TradeShipmentState>, actual: WorldState["shipments"],
+): void {
+  if (actual === undefined && expected.size === 0) return;
+  if (!(actual instanceof Map) || actual.size !== expected.size) {
+    throw new Error("M5 shipment registry differs from paid cargo in transit");
+  }
+  for (const [id, shipment] of expected) {
+    const stored = actual.get(id);
+    if (!stored) throw new Error("M5 shipment registry missing " + id);
+    if (!sameShipmentTerms(shipment, stored)) {
+      throw new Error("M5 shipment changed paid terms for " + id);
+    }
+  }
 }
 
 function requiredId(value: unknown, label: string): void {
