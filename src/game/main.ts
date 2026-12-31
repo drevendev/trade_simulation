@@ -5,10 +5,23 @@ import { bulletin, chronicle } from "./chronicle";
 import { control, icon } from "./art";
 import { zoomMap, paintMap, drawWorld, type Layer } from "./map";
 import { graph, spark, type Metric } from "./history";
+import { heraldry, skyline } from "./illuminations";
+import { openDossier } from "./dossier";
 
 declare const VALLEY_WORKER: string;
 const workerUrl = URL.createObjectURL(new Blob([VALLEY_WORKER], { type: "text/javascript" }));
 const frames: Frame[] = [];
+// A refounding updates the current occupation. Keep the original date even
+// after its frame rolls off the bounded history, one entry per site.
+const firstFounding = new Map<City,number>();
+// An optional bookmark reruns a bounded number of live turns. Manual input
+// cancels fast-forward, even if a worker reply is still on its way.
+const query = new URLSearchParams(location.search);
+const requestedSeed = parseSeed(query.get("seed") ?? "");
+const requestedTurn = parseSeed(query.get("turn") ?? "");
+const requestedTown = query.get("town") ?? "";
+let bookmark = requestedSeed !== undefined && /^c\d{1,2}$/.test(requestedTown) &&
+  requestedTurn && requestedTurn <= 1200 ? requestedTurn : 0;
 let worker: Worker;
 let pending = false;
 let waitingStep = false;
@@ -23,6 +36,7 @@ const speeds = [1,4,16];
 
 let ru = false;
 try { ru = localStorage.getItem(preference) === "ru"; } catch { /* use English */ }
+if (bookmark && query.has("lang")) ru = query.get("lang") === "ru";
 let geo: Geography;
 let city: City;
 let layer: Layer = "trade";
@@ -81,7 +95,8 @@ function mount() {
     `<select id="layer" aria-label="${t("Map layer","Слой карты")}">${Object.entries(layers()).map(([k,v]) =>
       `<option value="${k}" ${k===layer?"selected":""}>${v}</option>`).join("")}</select>` + icon("down");
   byId("detail").innerHTML = `<button id="market-view">${t("Market","Рынок")}</button>
-    <button id="development-view">${t("Development","Развитие")}</button>`;
+    <button id="development-view">${t("Development","Развитие")}</button>
+    <button id="city-book" aria-haspopup="dialog">${t("City record","О городе")} ${icon("external")}</button>`;
   zoomMap(0);
   const label = t("Turn", "Ход");
   byId("transport").setAttribute("aria-label", t("Simulation playback","Воспроизведение симуляции"));
@@ -180,15 +195,22 @@ function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: st
   const role = ruined ? t("Abandoned","Покинуто") : camp ? t("Camp","Лагерь") : stages()[s.stage];
   const change = s.population - (town.frontier ? 0 : town.population);
   const population = t("Population","Население");
-  byId("identity").innerHTML = `<div><small>${role} · ${icon("people")} ${s.population}</small>
-    <h2 id="city-name">${towns[city]}</h2></div>
-    <div class="coverage"><small>${t("Prosperity","Достаток")}</small><strong>${ruined ? "—" : fmt(100 * s.prosperity,1)+"%"}</strong></div>`;
+  const portrait = byId("portrait");
+  const stamp = [seed, city, s.state, s.stage, camp].join("/");
+  if (portrait.dataset.stamp !== stamp) {
+    portrait.dataset.stamp = stamp;
+    portrait.innerHTML = skyline(town,s,seed,camp) + heraldry(town,seed);
+  }
+  byId("rank").innerHTML = `${role} · ${icon("people")} ${s.population}`;
+  byId("city-name").textContent = towns[city]!;
+  byId("prosperity").textContent = t("Prosperity","Достаток");
+  byId("prosperity-value").textContent = ruined ? "—" : fmt(100 * s.prosperity,1)+"%";
   mark("market-view",!development);
   mark("development-view",development);
   byId("market").hidden = development || ruined;
   byId("development").hidden = !development || ruined;
   byId("ruin").hidden = !ruined;
-  byId("detail").hidden = ruined;
+  byId("market-view").hidden = byId("development-view").hidden = ruined;
   if (ruined) {
     byId("ruin").innerHTML = `<h3>${t("Abandoned settlement","Заброшенное поселение")}</h3>
       <p>${t("The last residents have left. The market is dormant. Remaining buildings and deposits may attract settlers again.",
@@ -264,7 +286,8 @@ function render() {
   seek.style.setProperty("--through", (frames.length === 1 ? 0 : 100*index/(frames.length-1)) + "%");
   const latest = byId("latest") as HTMLButtonElement;
   latest.disabled = index === frames.length - 1;
-  latest.textContent = latest.disabled ? (playing ? t("Live","Идёт") : t("Paused","Пауза")) : t("Latest","К концу");
+  latest.textContent = bookmark ? "→ " + bookmark :
+    latest.disabled ? (playing ? t("Live","Идёт") : t("Paused","Пауза")) : t("Latest","К концу");
   (byId("back") as HTMLButtonElement).disabled = index === 0;
   (byId("rewind") as HTMLButtonElement).disabled = index === 0;
   for (const g of goods) mark("good-" + g, good === g);
@@ -289,10 +312,27 @@ function render() {
 }
 
 function append(frame: Frame) {
+  for (const e of frame.events) {
+    if (e.kind === "founding" && !firstFounding.has(e.to)) firstFounding.set(e.to, frame.turn);
+  }
   frames.push(frame);
   if (frames.length > historyLimit) frames.shift();
   index = frames.length - 1;
   document.body.classList.remove("starting");
+  if (bookmark && frame.turn < bookmark) {
+    if (frame.turn === 1 || frame.turn % 8 === 0) render();
+    if (!document.hidden) advance();
+    return;
+  }
+  if (bookmark) {
+    bookmark = 0;
+    const target = frame.settlements[requestedTown];
+    if (target && target.state !== "wild") {
+      city = requestedTown;
+      render();
+      return showTown();
+    }
+  }
   render();
 }
 
@@ -301,8 +341,10 @@ function advance(manual = false) {
     index++;
     render();
   } else if (deferred) {
-    append(deferred);
+    // Resuming a bookmark can request the next step from inside append.
+    const reply = deferred;
     deferred = undefined;
+    append(reply);
   } else if (frames.length && byId("fault").hidden) {
     if (manual) waitingStep = true;
     if (!pending) {
@@ -333,6 +375,7 @@ function setPlayback(play: boolean) {
 function start(value: number) {
   worker?.terminate();
   seed = value;
+  firstFounding.clear();
   frames.length = index = 0;
   deferred = undefined;
   pending = true;
@@ -368,6 +411,13 @@ function start(value: number) {
 function seekTo(position: number) {
   index = Math.max(0, Math.min(frames.length - 1, position));
   setPlayback(false);
+}
+
+function showTown() {
+  if (!frames.length) return;
+  openDossier(dialog, frames.slice(0,index+1), geo.towns.find(town => town.id === city)!,
+    seed, firstFounding.get(city) ?? 0, names(), commodities(), ru);
+  setPlayback(playing);
 }
 
 function about() {
@@ -449,6 +499,13 @@ window.addEventListener("resize", () => {
   lastSelection = "";
   if (frames.length) paintTable(frames[index]!);
 });
+for (const event of ["pointerdown","keydown","input"]) {
+  document.addEventListener(event, () => {
+    if (!bookmark) return;
+    bookmark = 0;
+    render();
+  }, true);
+}
 document.addEventListener("change", e => {
   const select = e.target as HTMLSelectElement;
   if (select.id !== "layer") return;
@@ -469,15 +526,17 @@ document.addEventListener("click", e => {
   const data = button.dataset;
   if (data.jump) {
     city = data.focus!;
+    if (data.commodity) good = data.commodity as Good;
     layer = data.layer as Layer;
     (byId("layer") as HTMLSelectElement).value = layer;
-    development = true;
+    development = layer !== "prices" && layer !== "trade";
     dialog.close();
     seekTo(Number(data.jump) - frames[0]!.turn);
     byId("atlas").scrollIntoView({block:"nearest"});
     return;
   }
   switch (button.id) {
+    case "city-book": return showTown();
     case "open-book": case "bulletin": {
       if (!frames.length) return;
       dialog.innerHTML = control("close",t("Close","Закрыть")) + chronicle(frames,index,names(),ru);
@@ -534,4 +593,4 @@ document.addEventListener("keydown", event => {
 });
 dialog.addEventListener("close", () => setPlayback(playing));
 document.addEventListener("visibilitychange", () => setPlayback(playing));
-start(randomSeed());
+start(requestedSeed ?? randomSeed());

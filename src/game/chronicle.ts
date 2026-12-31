@@ -34,12 +34,18 @@ function describe(e: WorldEvent, names: Record<string,string>, ru: boolean) {
     road: `Road opened · ${pair}`, disuse: `Road closed · ${pair}`,
     growth: `${a} expanded`, decline: `${a} declined`,
   };
+  const prospects = ru ? "Достаток, инфраструктура и плотность населения" : "Prosperity, infrastructure and crowding";
   const causes = ru ?
-    {land:"Свободные земли", jobs:"Работа", supply:"Снабжение", trade:"Торговля", upkeep:"Содержание", resources:"Ресурсы"} :
-    {land:"Open land", jobs:"Employment", supply:"Supply", trade:"Trade", upkeep:"Upkeep", resources:"Resources"};
+    {land:"Свободные земли", jobs:prospects, supply:"Снабжение", trade:"Торговля", upkeep:"Содержание", resources:"Ресурсы"} :
+    {land:"Open land", jobs:prospects, supply:"Supply", trade:"Trade", upkeep:"Upkeep", resources:"Resources"};
   const detail = (e.kind === "founding" || e.kind === "return" || e.kind === "abandonment") ?
     `${a} → ${b} · ${n} ${ru ? "чел." : "migrants"} · ` : "";
-  return { title:title[e.kind], detail: detail + causes[e.reason], glyph:sign(e.kind) };
+  // Both migration labels come from food coverage after the move was
+  // chosen. The decision itself compares the two towns' prospects.
+  const cause = e.kind === "migration" ? prospects :
+    e.decision?.trigger === "population" ? (ru ? "Меньше 12 жителей" : "Fewer than 12 residents") :
+    e.decision?.trigger === "distress" ? (ru ? "Затяжной упадок" : "Prolonged decline") : causes[e.reason];
+  return { title:title[e.kind], detail: detail + cause, glyph:sign(e.kind) };
 }
 
 function totals(frame: Frame) {

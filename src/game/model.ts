@@ -20,12 +20,19 @@ export interface Market {
   exported: number;
 }
 
+// Record the decision before migration blends the two towns' prosperity
+// or abandonment empties the originating settlement.
+export type MoveEvidence =
+  | { trigger: "prospects"; gap: number; mobility: number; fromProsperity: number; toProsperity: number }
+  | { trigger: "distress" | "population"; turn: number; distress: number; works: number; population: number; gap: number };
+
 export interface WorldEvent {
   kind: "founding" | "migration" | "abandonment" | "return" | "road" | "disuse" | "growth" | "decline";
   from: City;
   to: City;
   people: number;
   reason: "land" | "jobs" | "supply" | "trade" | "upkeep" | "resources";
+  decision?: MoveEvidence;
 }
 
 export interface Settlement {

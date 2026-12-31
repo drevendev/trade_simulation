@@ -1,5 +1,5 @@
 import type { WorldState } from "../simulation/worldState";
-import type { City, Settlement, WorldEvent } from "./model";
+import type { City, MoveEvidence, Settlement, WorldEvent } from "./model";
 import type { Land, Valley } from "./valley";
 
 // Only the decisions that bridge turns live here. The engine's actor
@@ -11,6 +11,7 @@ interface Site {
   mobility: number;
   lastWorks: number;
   draining: boolean;
+  exitDecision?: MoveEvidence;
 }
 
 export interface Frontier {
@@ -92,7 +93,7 @@ export function advanceFrontier(world: WorldState, previous: Frontier, land: Lan
   // Carry household property pro rata. When founding, local owners also
   // transfer part of each workshop to the new site, including its inputs.
   // Abandoned workshops remain the owners of their frozen inventories.
-  function move(from: City, to: City, people: number, reason: WorldEvent["reason"]) {
+  function move(from: City, to: City, people: number, reason: WorldEvent["reason"], decision?: MoveEvidence) {
     const a = towns[from]!, b = towns[to]!;
     const leaving = people === a.population, settling = b.population === 0;
     const founding = b.state === "wild";
@@ -102,7 +103,7 @@ export function advanceFrontier(world: WorldState, previous: Frontier, land: Lan
     const [inventory, arrivingGoods] = splitStock(source.householdInventory, target.householdInventory, share);
     cohorts.set(source.cohortId, { ...source, wallet, householdInventory: inventory });
     cohorts.set(target.cohortId, { ...target, wallet: arrivingCash, householdInventory: arrivingGoods });
-    events.push({ from, to, people, reason, kind: leaving ? "abandonment" :
+    events.push({ from, to, people, reason, ...(decision && { decision }), kind: leaving ? "abandonment" :
       !settling ? "migration" : founding ? "founding" : "return" });
     occupied.add(from);
     occupied.add(to);
@@ -112,6 +113,7 @@ export function advanceFrontier(world: WorldState, previous: Frontier, land: Lan
     a.population -= people;
     b.population += people;
     if (leaving) {
+      delete sites[from]!.exitDecision;
       sites[from] = { ...sites[from]!, state: "ruins", distress: 0, mobility: 0, lastWorks: 0, draining: false };
       towns[from] = { ...empty(sites[from]!), netMigration: -people, growth: a.growth };
     }
@@ -154,19 +156,28 @@ export function advanceFrontier(world: WorldState, previous: Frontier, land: Lan
       .filter(c => active(c) && !occupied.has(c) && !sites[c]!.draining)
       .sort((a,b) => score(b) - score(a));
     const to = neighbours[0];
-    if (!to) { site.draining = false; continue; }
+    if (!to) { site.draining = false; delete site.exitDecision; continue; }
     const gap = score(to) - score(id);
     const failing = site.distress > 9 && s.works < .08 && s.population < plots.get(id)!.population * .8;
     if (site.draining || (failing && gap > .08) || s.population < 12) {
+      // Final deliveries can postpone departure. Keep the original trigger
+      // even if the town's circumstances change before those goods arrive.
+      if (!site.draining) site.exitDecision = {
+        trigger: s.population < 12 ? "population" : "distress",
+        turn: tick, distress: site.distress, works: s.works, population: s.population, gap,
+      };
       site.draining = true;
       if (!shipments.some(lot => lot.from === region(id) || lot.to === region(id))) {
-        move(id, to, s.population, "upkeep");
+        move(id, to, s.population, "upkeep", site.exitDecision);
       }
       continue;
     }
     site.mobility = Math.max(0, site.mobility + gap - .14);
     if (site.mobility >= 3 && gap > .14) {
-      move(id, to, Math.max(2, Math.round(.06 * s.population)), s.coverage.food < .8 ? "supply" : "jobs");
+      move(id, to, Math.max(2, Math.round(.06 * s.population)), s.coverage.food < .8 ? "supply" : "jobs", {
+        trigger: "prospects", gap, mobility: site.mobility,
+        fromProsperity: s.prosperity, toProsperity: towns[to]!.prosperity,
+      });
       site.mobility = 0;
     }
   }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fcfbf6">
+  <meta name="theme-color" content="#172e35">
   <meta name="description" content="Generate a world of rivers, towns and trading roads. Follow eight goods from raw materials to growing cities in a live simulation.">
   <title>Tradecraft — Economic atlas</title>
   <script>
@@ -14,6 +14,7 @@
   <link rel="icon" href="./play/mark.svg">
   <link rel="stylesheet" href="./play/style.css">
   <link rel="stylesheet" href="./play/frontier.css">
+  <link rel="stylesheet" href="./play/towns.css">
   <script defer src="./play/trade.js"></script>
 </head>
 <body>
@@ -45,7 +46,11 @@
       <div id="scroller"><table id="table"></table></div>
     </section>
     <aside aria-labelledby="city-name">
-      <div id="identity"></div>
+      <div id="identity" class="panorama">
+        <div id="portrait"></div>
+        <div class="placard"><small id="rank"></small><h2 id="city-name"></h2></div>
+        <div class="coverage"><small id="prosperity"></small><strong id="prosperity-value"></strong></div>
+      </div>
       <nav id="detail"></nav>
       <div id="market">
         <section id="series">
