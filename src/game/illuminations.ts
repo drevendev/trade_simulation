@@ -1,5 +1,5 @@
 import type { Town } from "./geography";
-import type { Settlement } from "./model";
+import type { Good, Settlement } from "./model";
 
 // Each town keeps its own landscape and arms across changes of fortune.
 // The engravings draw no random numbers from the simulation.
@@ -128,7 +128,149 @@ function camp() {
   </g>`) + path("#8d382a", "M313 73V43l16 3-15 4v23Z");
 }
 
-export function skyline(town: Town, s: Settlement, seed: number, isCamp = s.population < 28): string {
+// The same little workshop is stamped onto the map and the panorama.
+// The inspector adds fine lines of engraving and a landscape around it.
+const oak = "#975631", shadow = "#573932", tile = "#b7472c", slate = "#36515c", pine = "#33635a";
+const stone = "#e7d4a9", copper = "#c46a36", ochre = "#db974a", coal = "#392e31";
+const line = (d: string, color = shadow, width = 1) =>
+  `<path fill="none" stroke="${color}" stroke-width="${width}" d="${d}"/>`;
+const circle = (x: number, y: number, r: number, color: string) =>
+  `<circle cx="${x}" cy="${y}" r="${r}" fill="${color}"/>`;
+
+function wheel(x: number, y: number, r: number) {
+  return `<g transform="translate(${x} ${y}) scale(${r/10})">
+    <circle r="10" stroke="${shadow}" fill="none" stroke-width="3.5"/>
+    <circle r="10" stroke="${ochre}" fill="none" stroke-width="1.3"/>
+    ${line("M0-10V10M-10 0H10M-7-7 7 7M-7 7 7-7",shadow,2)}
+    ${circle(0,0,2.4,gilt)}</g>`;
+}
+
+function mill(fine: boolean) {
+  const blade = path(ivory, "M0-5V-24H6L4-6Z") + (fine ? line("M0-18H5M0-12H4M0-24v24") : "");
+  return path(stone, "M-14 0-9-33H8L14 0Z") + path("#baa077", "M3-33H8L14 0H5Z")
+    + path(tile, "M-12-31 0-45 12-31Z")
+    + path(shadow, "M-4 0v-8q3-5 7 0v8ZM-12-16H12v3H-12Z")
+    + (fine ? line("M-12-3h4m-3-4h3m12-3h4m-15-13h2m8-3h4M-2-29h3v7h-3Z")
+      + path(ochre, "M-29 1q-3-7 3-11l-2-3h7l-2 3q5 3 4 11Zm47 0q-2-6 2-9l-2-3h6l-1 3q5 4 3 9Z")
+      + line("M-27-10h5m41 2h5M-26-6l-1 4M19-5l1 3") : "")
+    + `<g transform="translate(0 -28) rotate(34)">
+      ${repeat(4, i => `<g transform="rotate(${i*90})">${blade}</g>`)}
+      ${circle(0,0,3.3,oak)}${circle(0,0,1.3,gilt)}</g>`;
+}
+
+function bakery(fine: boolean) {
+  return path(tile,"M7-23v-20h7v20Zm11 3v-16h5v16Z")
+    + path(stone,"M5-45h11v4H5Zm11 7h9v4h-9ZM-26 0v-24h51V0Z")
+    + path(tile,"M-30-23l10-12h32l17 12Z")
+    + path(ochre,"M5 0v-12c0-20 27-20 27 0V0Z")
+    + path(coal,"M10-4v-7q8-11 16 0v7Z")
+    + path("#ffbf4c","M13-5l1-5 2 3 2-6 2 4 2-1 1 5Z")
+    + path(shadow,"M-22-12H1v8h-23Z")
+    + repeat(6,i => path(i%2 ? ivory : tile, `M${-25+i*5}-20h5l-3 9q-3 3-5 0Z`))
+    + (fine ? repeat(4,i => path(gilt,`M${-24+i*6}-4q3-7 7 0Z`)) +
+      line("M-20-32H9M-23-29h38M-26-26h46M9-28h5M6-4h24M16-21h5m-10 3h4") +
+      line("M-20-34h32M-23-30h38M-26-27h43M8-38h4M10-18q8-10 17 2",gilt,.8) : "");
+}
+
+function sawmill(fine: boolean) {
+  return path(ochre,"M-26 0v-25l11-12 13 12h23V0Z")
+    + path(pine,"M-30-23l15-17h27l16 16H1L-14-35l-13 13Z")
+    + path(shadow,"M-19-24l4-6 5 6ZM-22 0v-18h16V0Z")
+    + (fine ? line("M-23-20H3M-4-26l-6-10m11 10L-5-36M5-26l-6-10m16 10L9-36M-27 0v-13")
+      + line("M-12-38H11L23-26M3-36l8 9M-23-22H0",gilt,.8) : "")
+    + wheel(14,-11,14)
+    + repeat(6, i => {
+      const x = [-28,-20,-12,-24,-16,-20][i]!, y = i<3 ? -2 : i<5 ? -9 : -16;
+      return circle(x,y,4.5,gilt) + (fine ? circle(x,y,2,ochre) : "");
+    });
+}
+
+function quarry(fine: boolean) {
+  return path("#ac9079","M-37 0l6-15 9-5 2-10 20-3L16-3Z")
+    + line("M-13 0v-48M-25-38 21-45M-12-25 8-42M-26 0l14-26L-2 0",shadow,5)
+    + line("M-13 0v-48M-25-39 21-46M-13-25 8-42M-26 0l14-26L-2 0",ochre,1.8)
+    + line("M-25-39l13-10 29 4v17l-9 7m9-7 11 7",coal,1.6)
+    + circle(17,-45,3,gilt)
+    + path(stone,"M6-21h24v10H6ZM-17-10H1V0h-18Zm18 2h25v8H1Z")
+    + path("#9c917d","M23-21h7v10h-7ZM-5-10h6V0h-6Zm24 2h7v8h-7Z")
+    + (fine ? line("M8-18h5m2 0h3m-31 11h4m14 2h8M-31-12l6-4 3-3")
+      + line("M7-20H22M-16-9H-6M2-7h16M-29-12l8-5",ivory) : "");
+}
+
+function mine(red: boolean, fine: boolean) {
+  const ore = red ? copper : slate;
+  const tower = red ?
+    path("#b36f40","M-11 0v-32h32V0Z") + path(ochre,"M-11 0v-31H4V0Z")
+    + path(pine,"M-18-29 5-49l23 20ZM-16-16H26l-5-7h-32Z")
+    + path(ink,"M-4-27h4v5h-4Zm12 0h4v5H8ZM-2 0v-12h13V0Z")
+    + (fine ? line("M5-49v-5M-10-33l14-14-6 14m11 0L6-45l12 12M-8-12V0M14 0v-12",shadow)
+      + line("M-13-31 4-46 0-31M-13-18H19M15-13v10",gilt) : "")
+    : line("M-10 0 0-42H10L24 0M-5-16l19-14M-1-30l20 14M-9-31h30",coal,4)
+      + line("M-11 0 0-42H10L24 0M-9-32h30",ochre,1.5)
+      + wheel(5,-41,8) + line("M6-32v22m3-38 24 32",coal,1.5)
+      + path(slate,"M-11-18 4-29l20 11V0H-11Z")
+      + path(ink,"M-5 0v-13q8-11 17 0V0Z")
+      + (fine ? line("M-9-18 4-27 22-18M-9-16H21M15-12v10m3-10v10",gilt) : "");
+  return path("#997663","M-37 0l4-14 11-2 8-14L1-16l17-8 12 4 9 20Z") + tower
+    + path(ore,"M-32-11l7-7 5 1 5-6 9 12Z")
+    + path(oak,"M-34-12h29l-4 10h-21Z") + line("M-34-10h29",gilt,1.8)
+    + circle(-26,-1,3,ink) + circle(-12,-1,3,ink)
+    + (fine ? line("M-29-7h19m-17-9 4 2m4-4 3 3M25-10l4-5 4 8",stone) : "");
+}
+
+function forge(fine: boolean) {
+  return path(tile,"M-21-19l2-30h10l3 30ZM-2-19l1-20h7l3 20Z")
+    + path(stone,"M-21-51H-7v5h-14ZM-3-42H8v5H-3ZM-28 0v-23h47V0Z")
+    + path(slate,"M-33-21l8-10h34l15 10Z")
+    + path(coal,"M-25 0v-11q11-14 22 0V0Z")
+    + path("#e75827","M-23 0l1-11 5 6 3-12 4 9 4-3 1 11Z")
+    + path("#ffdf78","M-20 0l5-8 2 4 3-2 1 6Z")
+    + path(slate,"M0-13h33l-5 6h-6v4l6 4H5l5-4v-5Z")
+    + line("M29-14 15-27",oak,3) + path(ink,"M7-23l13-14 6 6-13 14Z")
+    + (fine ? line("M-18-43h7m-6 4h3m12 4h5M3-11h26M-28-24h29M-22-29H8M10-23l10-11",gilt)
+      + line("M-23-25h20m-16-2H8M-27-16h5m16 0h9M-4-5h5",shadow) : "");
+}
+
+function weavingHall(fine: boolean) {
+  return path(stone,"M-27 0v-26l13-12 14 12 12-12 14 12V0Z")
+    + path(tile,"M-31-24l17-18L0-28l12-14 18 18-3 2-15-13-12 13-14-13-14 13Z")
+    + path(shadow,"M-17-23v-5h6v5Zm26 0v-5h6v5Z")
+    + line("M-32 0v-24m64 0V0m-65-21h66",shadow,2)
+    + repeat(4,i => path([pine,ivory,tile,slate][i]!,`M${-28+i*14}-21h12v${i%2 ? 18 : 15}q-5 3-12 0Z`))
+    + (fine ? repeat(4,i=>line(`M${-26+i*14}-19v11m6-11v8m-8 1h11`,gilt))
+      + line("M-29-25l15-15L0-26l12-14 16 15",gilt) : "");
+}
+
+const stamps: Record<Good,(fine: boolean) => string> = {
+  grain:mill, food:bakery, wood:sawmill, stone:quarry, tools:forge, cloth:weavingHall,
+  iron:fine => mine(false,fine), copper:fine => mine(true,fine),
+};
+
+export function landmark(good: Good, fine = false) {
+  return `<g data-workshop="${good}" stroke="${coal}" stroke-width="${fine ? 1 : 1.65}" stroke-linejoin="round" stroke-linecap="round">
+    ${stamps[good](fine)}</g>`;
+}
+
+export function workshop(good: Good): string {
+  const rocky = good === "iron" || good === "stone" || good === "copper";
+  const land = rocky ? path("#d6c6a9","M1 54l33-32 9 5 10-11 20 24 28-23 35 37Z")
+    + path(ivory,"M15 44l19-22-6 12 6-3ZM82 36l19-19-5 10 5 1Z") :
+    path("#dac58f","M4 54q35-25 65-10 37-19 65 10Z");
+  return `<svg class="workshop-art" viewBox="0 0 140 70" aria-hidden="true">
+    ${circle(93,20,13,"#efcc86")}${line("M84 12h17M83 15h13M92 18h16M97 21h14",ivory)}${land}
+    ${path("#aaa16e","M4 56q50-15 75-8 42-9 57 8l-29 9H37Z")}
+    ${path("#e3bd7e","M20 59l72-8 36 8-36 8H43Z")}
+    ${path("#77634a","M22 58l37-9 60 8-36 5Z")}
+    ${line("M7 56h18m2 7h20m-10 3h17m31-2h32m-19-3h26m-64 4h10M28 15l4 2 4-3m-17 6 3 2 4-2","#a78255")}
+    ${repeat(6,i=>`<g transform="translate(${i<3?13+8*i:92+7*i} 55) scale(${.55+(i%3)*.22})">
+      ${path(i%2 ? pine : "#69805b","M0-34l5 15H3l6 12H5l5 6H-9l4-6H-8l6-12H-5Z")}
+      ${line("M0 0v-23m0 14 4-5m-4-2-2-4","#b5aa72")}</g>`)}
+    <g transform="translate(70 56)">${landmark(good,true)}</g>
+    ${path("#827840","M17 60l-6-8 7 4 3-9 2 10 6-3-4 6Zm91 0-6-5 8 2 4-7v7l6-2-3 5Z")}
+  </svg>`;
+}
+
+export function skyline(town: Town, s: Settlement, seed: number, isCamp = s.population < 28, industry?: Good): string {
   const draw = plate(town, seed);
   const sun = 222 + Math.floor(draw() * 43);
   const tower = 305 + Math.floor(draw() * 28);
@@ -154,7 +296,8 @@ export function skyline(town: Town, s: Settlement, seed: number, isCamp = s.popu
     houses(draw, 266, 69, 132, 13)
     + (fortress ? keep(tower, flag) : belfry(tower, 48 - 2*s.stage, 35 + 2*s.stage, flag))
     + (s.stage > 0 ? belfry(tower + 32, 53, 26, flag) : "")
-    + (s.stage > 1 ? belfry(tower - 25, 55, 24, flag) : "")
+    + (industry ? `<g transform="translate(279 70) scale(.7)">${landmark(industry)}</g>` :
+      s.stage > 1 ? belfry(tower - 25, 55, 24, flag) : "")
     + houses(draw, 254, 77, 136, 13);
   const bridge = s.state !== "active" || isCamp ? "" :
     path("#604047", "M190 80q41-10 89-3v6h-13a6 5 0 0 0-12 0h-4a7 6 0 0 0-14 0h-4a7 6 0 0 0-14 0h-4a6 5 0 0 0-12 0h-12Z")
