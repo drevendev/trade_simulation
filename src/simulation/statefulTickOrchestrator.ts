@@ -101,11 +101,14 @@ export function executeStatefulTick(
 
     const beforeWorld = world;
     const transitionedWorld = applyPhaseTransition(phase, beforeWorld, context);
+    if (context.tick !== tickNumber || context.phase !== phase || context.currentLedger.tick !== tickNumber) {
+      throw new Error("Phase transition cannot change the canonical tick, phase or ledger tick");
+    }
     const committed = commitPhase === undefined
       ? { world: transitionedWorld, context }
       : commitPhase(phase, transitionedWorld, context);
-    if (committed.context.tick !== tickNumber || committed.context.phase !== phase) {
-      throw new Error("Phase close cannot change the canonical tick or phase");
+    if (committed.context.tick !== tickNumber || committed.context.phase !== phase || committed.context.currentLedger.tick !== tickNumber) {
+      throw new Error("Phase close cannot change the canonical tick or phase (including ledger tick)");
     }
     const closeErrors = validateTickInvariants(committed.context, tolerance);
     if (closeErrors !== null) {
