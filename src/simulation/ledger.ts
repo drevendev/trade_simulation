@@ -84,13 +84,16 @@ export function createEmptyTickLedger(tick: number): TickLedger {
 
 /**
  * Add a record to a tick ledger (returns a new ledger instance).
- * Validates PHYSICAL_LOSS records to reject non-finite or invalid amounts.
+ * Rejects non-finite transfer deltas and invalid PHYSICAL_LOSS amounts.
  */
 export function addLedgerRecord(
   ledger: TickLedger,
   record: LedgerRecord
 ): TickLedger {
-  // Validate PHYSICAL_LOSS records: amount must be finite and positive
+  if (record.type !== "PHYSICAL_LOSS" && !Number.isFinite(record.delta)) {
+    throw new Error(`${record.type} delta must be finite; got ${record.delta}`);
+  }
+  // Validate PHYSICAL_LOSS records: amount must be finite and non-negative
   if (record.type === "PHYSICAL_LOSS") {
     const r = record as PhysicalLossRecord;
     if (!Number.isFinite(r.amount)) {
@@ -143,6 +146,14 @@ export function computeNetFlow(
       delta = r.amount;
     }
 
+    // A caller can supply a preassembled ledger without going through append.
+    // Poison this stock's aggregate on any invalid transfer, without dropping
+    // other stock keys or allowing coercion of a malformed runtime delta.
+    if (record.type !== "PHYSICAL_LOSS" && !Number.isFinite(delta)) {
+      flows.set(key, NaN);
+      continue;
+    }
+
     const current = flows.get(key) ?? 0;
     flows.set(key, current + delta);
   }
@@ -168,14 +179,14 @@ export function validateZeroFlowReconciliation(
 
   // Check MONEY flows: each key must sum to zero
   for (const [key, residual] of moneyFlows.entries()) {
-    if (Math.abs(residual) > tolerance) {
+    if (!Number.isFinite(residual) || Math.abs(residual) > tolerance) {
       unmatched.push({ category: "MONEY", key, residual });
     }
   }
 
   // Check GOOD flows: each key must sum to zero
   for (const [key, residual] of goodFlows.entries()) {
-    if (Math.abs(residual) > tolerance) {
+    if (!Number.isFinite(residual) || Math.abs(residual) > tolerance) {
       unmatched.push({ category: "GOOD", key, residual });
     }
   }
