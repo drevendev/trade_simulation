@@ -191,6 +191,9 @@ export function composePhaseHandlers(...handlers: PhaseHandler[]): PhaseHandler 
  * tick only, regardless of the telemetry toggle.
  */
 export function initializeTickContext(tick: number, seed: number): TickContext {
+  if (!Number.isSafeInteger(tick) || tick < 0) {
+    throw new Error(`Invalid tick ${tick}: must be a non-negative safe integer`);
+  }
   return {
     tick,
     phase: 0,
@@ -218,10 +221,18 @@ export function executePhase(
   context: TickContext,
   pendingTransitions: PendingTransitions,
 ): TickContext {
-  if (phaseNumber < 0 || phaseNumber >= TOTAL_PHASES) {
+  if (!Number.isSafeInteger(phaseNumber) || phaseNumber < 0 || phaseNumber >= TOTAL_PHASES) {
     throw new Error(
       `Invalid phase ${phaseNumber}: must be 0–${TOTAL_PHASES - 1}`,
     );
+  }
+
+  const tick = context.tick;
+  if (!Number.isSafeInteger(tick) || tick < 0 || context.currentLedger.tick !== tick) {
+    throw new Error("Phase entry requires a valid canonical tick and matching ledger tick");
+  }
+  if (!Number.isSafeInteger(context.phase) || context.phase < 0 || context.phase >= TOTAL_PHASES) {
+    throw new Error(`Invalid context phase ${context.phase}`);
   }
 
   const newContext: TickContext = {
@@ -229,7 +240,11 @@ export function executePhase(
     phase: phaseNumber,
   };
 
-  return handler(world, newContext, pendingTransitions);
+  const result = handler(world, newContext, pendingTransitions);
+  if (result.tick !== tick || result.phase !== phaseNumber || result.currentLedger.tick !== tick) {
+    throw new Error("Phase handler cannot change the canonical tick, phase or ledger tick");
+  }
+  return result;
 }
 
 /**
