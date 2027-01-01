@@ -13,6 +13,7 @@
  * and useful diagnostics for all failures.
  */
 import { isFiniteCanonicalNumber } from "../domain/numeric";
+import { validateOpeningMoneyCurrencies } from "./openingMoneyCurrencyValidation";
 import type { CohortSeed, MarketSeed, ProductionUnitSeed, RegionSeed, ScenarioDefinition, TransportLinkSeed } from "./scenarioDefinition";
 import type { DefinitionPack, NeedCategoryDefinition } from "./definitionPack";
 import { BASELINE_NEED_CATEGORY_IDS } from "./definitionPack";
@@ -83,6 +84,7 @@ function describeShape(value: unknown): string {
  * every validation failure. Does not silently coerce or substitute defaults.
  */
 export function validateScenarioContent(scenario: ScenarioDefinition): void {
+  validateOpeningMoneyCurrencies(scenario);
   const regionKeySet = new Set(scenario.geography.map((r) => r.key));
   const stateKeySet = new Set(scenario.states.map((s) => s.key));
   const currencyKeySet = new Set(scenario.currencies.map((c) => c.key));
