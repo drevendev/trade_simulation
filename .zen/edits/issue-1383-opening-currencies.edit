@@ -1,0 +1,41 @@
+### FILE: src/config/validation.ts
+<<<<<<< FIND
+import { isFiniteCanonicalNumber } from "../domain/numeric";
+=======
+import { isFiniteCanonicalNumber } from "../domain/numeric";
+import { validateOpeningMoneyCurrencies } from "./openingMoneyCurrencyValidation";
+>>>>>>> REPLACE
+<<<<<<< FIND
+export function validateScenarioContent(scenario: ScenarioDefinition): void {
+  const regionKeySet = new Set(scenario.geography.map((r) => r.key));
+=======
+export function validateScenarioContent(scenario: ScenarioDefinition): void {
+  validateOpeningMoneyCurrencies(scenario);
+  const regionKeySet = new Set(scenario.geography.map((r) => r.key));
+>>>>>>> REPLACE
+### FILE: src/simulation/worldState.ts
+<<<<<<< FIND
+import { validateFxPoolGenesis } from "../config/fxPoolGenesisValidation";
+=======
+import { validateFxPoolGenesis } from "../config/fxPoolGenesisValidation";
+import { validateOpeningMoneyCurrencies } from "../config/openingMoneyCurrencyValidation";
+>>>>>>> REPLACE
+<<<<<<< FIND
+  validateWorldGenesis(scenarioDefinition, definitionPack, resolvedConfig);
+  validateFxPoolGenesis(scenarioDefinition);
+=======
+  validateWorldGenesis(scenarioDefinition, definitionPack, resolvedConfig);
+  validateOpeningMoneyCurrencies(scenarioDefinition);
+  validateFxPoolGenesis(scenarioDefinition);
+>>>>>>> REPLACE
+### FILE: src/simulation/worldState.test.ts
+<<<<<<< FIND
+        treasury: { currency1: 1000 },
+=======
+        treasury: { "currency-1": 1000 },
+>>>>>>> REPLACE
+<<<<<<< FIND
+        wallet: { good1: 10000 },
+=======
+        wallet: { "currency-1": 10000 },
+>>>>>>> REPLACE
