@@ -15,6 +15,11 @@ const holders = [
   ["monetaryAuthorities", "wallet"],
 ] as const;
 
+function required<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`Missing test fixture: ${label}`);
+  return value;
+}
+
 function build(scenario: typeof baselineScenario) {
   return buildInitialWorld(scenario, baselineDefinitionPack, createDefaultSimulationConfig(), 42);
 }
@@ -24,8 +29,8 @@ describe("opening cash currency resolution (#1383)", () => {
     for (const amount of [0, 500]) {
       it(`rejects ${collection}.${field} with unknown currency (${amount}) at both entry points`, () => {
         const scenario = structuredClone(baselineScenario);
-        const owner = scenario[collection][0];
-        const currency = scenario.currencies[0].key;
+        const owner = required(scenario[collection][0], collection);
+        const currency = required(scenario.currencies[0], "first currency").key;
         Object.assign(owner, { [field]: { [currency]: 10, "currency:typo": amount } });
         for (const validate of [validateScenarioContent, build]) {
           expect(() => validate(scenario)).toThrow(
@@ -38,8 +43,8 @@ describe("opening cash currency resolution (#1383)", () => {
 
   it("rejects an unknown FX cash key at both entry points", () => {
     const scenario = structuredClone(baselineScenario);
-    const authority = scenario.monetaryAuthorities.find(a => a.fxPools.length > 0)!;
-    const pool = authority.fxPools[0];
+    const authority = required(scenario.monetaryAuthorities.find(a => a.fxPools.length > 0), "FX authority");
+    const pool = required(authority.fxPools[0], "FX pool");
     Object.assign(pool, { cash: { ...pool.cash, "currency:typo": 50 } });
     for (const validate of [validateScenarioContent, build]) {
       expect(() => validate(scenario)).toThrow(
@@ -50,21 +55,22 @@ describe("opening cash currency resolution (#1383)", () => {
 
   it("retains two declared currencies exactly once per actual holder", () => {
     const scenario = structuredClone(baselineScenario);
-    const [first, second] = scenario.currencies;
+    const first = required(scenario.currencies[0], "first currency");
+    const second = required(scenario.currencies[1], "second currency");
     const balances = { [first.key]: 17, [second.key]: 29 };
     for (const [collection, field] of holders) {
-      Object.assign(scenario[collection][0], { [field]: balances });
+      Object.assign(required(scenario[collection][0], collection), { [field]: balances });
     }
     Object.assign(scenario, { variation: { enabled: false } });
     validateScenarioContent(scenario);
     const world = build(scenario);
     const currencies = [first, second].map(seed =>
       [...world.currencies.values()].find(c => c.seed.key === seed.key)!.currencyId);
-    const state = [...world.states.values()].find(s => s.seed.key === scenario.states[0].key)!;
-    const clan = [...world.clans.values()].find(s => s.seed.key === scenario.clans[0].key)!;
-    const cohort = [...world.cohorts.values()].find(s => s.seed.key === scenario.cohorts[0].key)!;
-    const unit = [...world.productionUnits.values()].find(s => s.seed.key === scenario.productionUnits[0].key)!;
-    const authority = [...world.monetaryAuthorities.values()].find(s => s.seed.key === scenario.monetaryAuthorities[0].key)!;
+    const state = [...world.states.values()].find(s => s.seed.key === required(scenario.states[0], "states").key)!;
+    const clan = [...world.clans.values()].find(s => s.seed.key === required(scenario.clans[0], "clans").key)!;
+    const cohort = [...world.cohorts.values()].find(s => s.seed.key === required(scenario.cohorts[0], "cohorts").key)!;
+    const unit = [...world.productionUnits.values()].find(s => s.seed.key === required(scenario.productionUnits[0], "productionUnits").key)!;
+    const authority = [...world.monetaryAuthorities.values()].find(s => s.seed.key === required(scenario.monetaryAuthorities[0], "monetaryAuthorities").key)!;
     const owners: readonly [ActorRef, ReadonlyMap<CurrencyId, number> | undefined][] = [
       [{ type: "STATE", stateId: state.stateId }, state.treasury],
       [{ type: "CLAN", clanId: clan.clanId }, clan.treasury],
@@ -80,7 +86,7 @@ describe("opening cash currency resolution (#1383)", () => {
           r.type === "MONEY_ENDOWMENT" && actorRefKey(r.owner) === actorRefKey(owner) &&
           r.currencyId === currencyId);
         expect(records).toHaveLength(1);
-        expect(records[0].amount).toBe(amount);
+        expect(required(records[0], "money endowment").amount).toBe(amount);
         if (wallet) expect(wallet.get(currencyId)).toBe(amount);
       }
     }
