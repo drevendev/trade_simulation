@@ -31,7 +31,7 @@ function minimalScenario(): ScenarioDefinition {
       {
         key: "state-1",
         name: "State 1",
-        treasury: { currency1: 1000 },
+        treasury: { "currency-1": 1000 },
         publicInventory: {},
         policy: {},
         effectiveCurrencyRegime: {
@@ -53,7 +53,7 @@ function minimalScenario(): ScenarioDefinition {
         key: "authority-1",
         currencyKey: "currency-1",
         memberStateKeys: ["state-1"],
-        wallet: { good1: 10000 },
+        wallet: { "currency-1": 10000 },
         fxPools: [],
       },
     ],
