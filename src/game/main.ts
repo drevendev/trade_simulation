@@ -8,6 +8,9 @@ import { graph, spark, type Metric } from "./history";
 import { heraldry, skyline } from "./illuminations";
 import { openDossier } from "./dossier";
 import { trades } from "./industryView";
+import { createShockHistory, shockReadout } from "./shockView";
+import type { WorkerRequest, WorkerResponse } from "./workerProtocol";
+import type { SupplyShock } from "./valley";
 
 declare const VALLEY_WORKER: string;
 const workerUrl = URL.createObjectURL(new Blob([VALLEY_WORKER], { type: "text/javascript" }));
@@ -28,7 +31,9 @@ let dynamic = query.has("industry") ? query.get("industry") === "1" : !bookmark;
 let worker: Worker;
 let pending = false;
 let waitingStep = false;
-let deferred: Frame | undefined;
+let deferred: WorkerResponse | undefined;
+let shockHistory = createShockHistory();
+let shockTarget: City | undefined;
 let seed: number;
 const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]!;
 const byId = (id: string) => document.getElementById(id)!;
@@ -102,6 +107,13 @@ function mount() {
   byId("detail").innerHTML = `<button id="market-view">${t("Market","Рынок")}</button>
     <button id="development-view">${t("Development","Развитие")}</button>
     <button id="city-book" aria-haspopup="dialog">${t("City record","О городе")}</button>`;
+  if (!document.getElementById("shock-panel")) {
+    const panel = document.createElement("section");
+    panel.id = "shock-panel";
+    panel.hidden = true;
+    byId("detail").after(panel);
+  }
+  byId("shock-panel").hidden = !shockTarget || !frames.length;
   zoomMap(0);
   const label = t("Turn", "Ход");
   byId("transport").setAttribute("aria-label", t("Simulation playback","Воспроизведение симуляции"));
@@ -276,6 +288,43 @@ function paintCity(frame: Frame, connections: { incoming: string[]; outgoing: st
     <div><span>${t("Inbound","Сюда")}</span><span>${partners(connections.incoming)}</span><b>${fmt(local.imported)}</b></div>
     <div><span>${t("Outbound","Отсюда")}</span><span>${partners(connections.outgoing)}</span><b>${fmt(local.exported)}</b></div>`;
 }
+function paintShock(frame: Frame) {
+  const panel = byId("shock-panel");
+  const row = shockHistory.observation(frame);
+  panel.hidden = !row || !shockTarget;
+  if (!row || !shockTarget) return;
+  const towns = names();
+  const data = shockReadout(row, ru, fmt, id => towns[id] ?? id);
+  const title = document.createElement("h3");
+  title.textContent = t("Supply shock", "Шок предложения") + " · " + towns[shockTarget] + " · " + commodities().grain;
+  const phase = document.createElement("p");
+  phase.textContent = t("Turn ", "Ход ") + row.turn + " · " + data.phase;
+  const description = document.createElement("p");
+  description.textContent = t("Grain capacity −90%, turns 12–23. Map and market views show the control world.",
+    "Мощность производства зерна −90%, ходы 12–23. Карта и рынки показывают контрольный мир.");
+  const table = document.createElement("table");
+  table.style.width = "100%";
+  table.style.overflowWrap = "anywhere";
+  const head = table.createTHead().insertRow();
+  for (const label of [t("Indicator", "Показатель"), ...data.columns]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = label;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const [label, normal, disturbed] of data.rows) {
+    const line = body.insertRow();
+    const cell = document.createElement("th");
+    cell.scope = "row";
+    cell.textContent = label;
+    line.append(cell);
+    line.insertCell().textContent = normal;
+    line.insertCell().textContent = disturbed;
+  }
+  panel.replaceChildren(title, phase, description, table);
+}
+
 function render() {
   const frame = frames[index];
   if (!frame) return;
@@ -327,10 +376,12 @@ function render() {
   const connections = paintMap(frame,city,good,layer,names(),items,fmt,recent,ru);
   paintTable(frame);
   paintCity(frame,connections);
+  paintShock(frame);
   paintTip();
 }
 
-function append(frame: Frame) {
+function append(reply: WorkerResponse) {
+  const frame = shockHistory.record(reply);
   for (const e of frame.events) {
     if (e.kind === "founding" && !firstFounding.has(e.to)) firstFounding.set(e.to, frame.turn);
   }
@@ -391,9 +442,12 @@ function setPlayback(play: boolean) {
   render();
 }
 
-function start(value: number) {
+function start(value: number, experiment = false) {
   worker?.terminate();
   seed = value;
+  shockHistory = createShockHistory();
+  shockTarget = undefined;
+  if (experiment) dynamic = false;
   firstFounding.clear();
   frames.length = index = 0;
   deferred = undefined;
@@ -402,11 +456,12 @@ function start(value: number) {
   if (!dynamic && layer === "industry") layer = "trade";
   geo = generateWorld(seed);
   city = geo.towns[0]!.id;
+  if (experiment) shockTarget = geo.towns.find(town => !town.frontier)!.id;
   mount();
   byId("turn").textContent = "…";
   document.body.classList.add("starting");
   const current = worker = new Worker(workerUrl);
-  current.onmessage = ({ data }: MessageEvent<Frame>) => {
+  current.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
     if (worker !== current) return;
     pending = false;
     // A reply already in flight must never move a paused or scrubbed view.
@@ -423,7 +478,11 @@ function start(value: number) {
     byId("fault").textContent = t("Simulation stopped. Choose a seed to restart.","Расчёт остановлен. Выберите сид для перезапуска.");
     setPlayback(false);
   };
-  current.postMessage(dynamic ? { seed, industry:true } : seed);
+  const shock: SupplyShock | undefined = shockTarget ? {
+    city: shockTarget, good: "grain", startTurn: 12, endTurnExclusive: 24, capacityFactor: .1,
+  } : undefined;
+  const request: WorkerRequest = shock ? { seed, shock } : dynamic ? { seed, industry: true } : seed;
+  current.postMessage(request);
   drawWorld(geo);
   setPlayback(true);
 }
@@ -473,6 +532,9 @@ function chooseSeed() {
         ${t("Dynamic industry","Динамическая промышленность")}</label>
       <div><button id="random" type="button">${icon("dice")}${t("Random seed","Случайный сид")}</button>
       <button id="start-seed" type="submit">${icon("play")}${t("Start","Начать")}</button></div>
+      <p>${t("Or compare two classic worlds with this seed. One has a temporary grain capacity shock.",
+        "Или сравните два классических мира с этим сидом. В одном временно снижается мощность производства зерна.")}</p>
+      <button id="start-shock" type="submit">${t("Compare supply shock", "Сравнить шок предложения")}</button>
     </form>`;
   dialog.showModal();
   setPlayback(playing);
@@ -489,7 +551,7 @@ function chooseSeed() {
     }
     dialog.close();
     dynamic = (byId("industry-toggle") as HTMLInputElement).checked;
-    start(value);
+    start(value, event.submitter?.id === "start-shock");
   };
 }
 

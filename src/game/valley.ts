@@ -194,7 +194,28 @@ function routes(world: WorldState, land: Land, quality: number[]): M5AutonomousR
 
 // The valley's seasonal work calendar changes available capacity. All plans,
 // wages, production, payments, prices and cargo belong to the canonical runner.
-function workingSeason(world: WorldState, tick: number): WorldState {
+// Experimental scenario input, not a canonical EventInstance or stock loss.
+export interface SupplyShock {
+  readonly city: string;
+  readonly good: Good;
+  readonly startTurn: number;
+  readonly endTurnExclusive: number;
+  readonly capacityFactor: number;
+}
+
+function validateSupplyShock(shock: SupplyShock, land: Land) {
+  if (!land.towns.some(t => t.id === shock.city && !t.frontier) ||
+      !goods.includes(shock.good) ||
+      !Number.isSafeInteger(shock.startTurn) || shock.startTurn < 1 ||
+      !Number.isSafeInteger(shock.endTurnExclusive) ||
+      shock.endTurnExclusive <= shock.startTurn ||
+      !Number.isFinite(shock.capacityFactor) ||
+      shock.capacityFactor < 0 || shock.capacityFactor >= 1) {
+    throw new RangeError("Invalid experimental supply shock");
+  }
+}
+
+function workingSeason(world: WorldState, tick: number, shock?: SupplyShock): WorldState {
   const regions = new Map(world.regions);
   for (const [id, site] of regions) {
     const prices = [...world.markets.values()].find(m => m.seed.regionKey === site.seed.key)!.priceByGood;
@@ -205,7 +226,12 @@ function workingSeason(world: WorldState, tick: number): WorldState {
       // Quantize the seasonal signal, never money or goods. Native sin and
       // log can otherwise differ in their last bit between JS engines.
       const capacity = .63 + .16 * season + .2 * weather + .6 * Math.log(relative) + .13 * site.seed.settlementLevel;
-      return [g, Math.max(.25, Math.min(1, Math.round(capacity * 1e8) / 1e8))];
+      const seasonal = Math.max(.25, Math.min(1, Math.round(capacity * 1e8) / 1e8));
+      const affected = shock && cityOf(site.seed.key) === shock.city && g === shock.good &&
+        tick >= shock.startTurn && tick < shock.endTurnExclusive;
+      // The seasonal factor is recalculated from scratch each turn. The
+      // disruption cannot compound or permanently damage installed capital.
+      return [g, affected ? seasonal * shock.capacityFactor : seasonal];
     }));
     regions.set(id, { ...site, seed: { ...site.seed, infrastructure } });
   }
@@ -233,8 +259,9 @@ export function develop(town: Town, population: number, works: number, prosperit
     stage: Math.min(4, Math.floor(next * 5)), coverage };
 }
 
-export function advanceValley(previous: Valley, tick: number, land: Land) {
-  const opening = workingSeason(previous, tick);
+export function advanceValley(previous: Valley, tick: number, land: Land, shock?: SupplyShock) {
+  if (shock) validateSupplyShock(shock, land);
+  const opening = workingSeason(previous, tick, shock);
   const quality = previous.frontier.roads.map((road, i) => {
     const { from, to } = land.roads[i]!;
     return previous.frontier.sites[from]!.draining || previous.frontier.sites[to]!.draining ? 0 : road.factor;
