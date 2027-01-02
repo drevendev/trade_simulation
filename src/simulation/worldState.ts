@@ -48,6 +48,7 @@ import type {
 import type { DefinitionPack } from "../config/definitionPack";
 import { validateTradeConfig, type SimulationConfig } from "../config/simulationConfig";
 import { validateFxPoolGenesis } from "../config/fxPoolGenesisValidation";
+import { validateOpeningMoneyCurrencies } from "../config/openingMoneyCurrencyValidation";
 import type { FxQuotePoolSnapshot } from "./fxQuoteReservation";
 import { validateTradeShipmentRegistry, type TradeShipmentState } from "./tradeShipmentState";
 import { validateDefinitionPack, validateLaborConfig, validatePopulationConfig, validateProductionConfig } from "../config/validation";
@@ -299,6 +300,7 @@ export function buildInitialWorld(
 ): WorldState {
   // Step 1: Validate schema versions, uniqueness, references, finite values and config bounds
   validateWorldGenesis(scenarioDefinition, definitionPack, resolvedConfig);
+  validateOpeningMoneyCurrencies(scenarioDefinition);
   validateFxPoolGenesis(scenarioDefinition);
   validateDefinitionPack(definitionPack);
 
