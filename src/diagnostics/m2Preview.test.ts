@@ -1,10 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { buildInitialWorld } from "../simulation/worldState";
 import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
-import type { SimulationConfig } from "../config/simulationConfig";
+import { createMinimalConfig, generateEarlyM2Preview } from "./earlyPreviewFixtures";
 import { generateM2Preview, type M2Preview } from "./m2Preview";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -13,68 +13,14 @@ function readM2Preview(): M2Preview {
   return JSON.parse(readFileSync(`${repoRoot}docs/m2-preview.json`, "utf8")) as M2Preview;
 }
 
-function createMinimalConfig(): SimulationConfig {
-  return {
-    configVersion: "1.0.0",
-    numeric: {
-      moneyEpsilon: 1e-9,
-      quantityEpsilon: 1e-9,
-      populationEpsilon: 1e-6,
-      rateEpsilon: 1e-12,
-      reconciliationRelativeTolerance: 1e-9,
-      maxFiniteMagnitude: 1e15,
-    },
-    cadence: {
-      productionLifecycleReviewEveryTicks: 3,
-      investmentReviewEveryTicks: 3,
-      clanDistributionEveryTicks: 3,
-      fiscalPolicyReviewEveryTicks: 3,
-      monetaryPolicyReviewEveryTicks: 1,
-      expansionReviewEveryTicks: 3,
-      stateFormationReviewEveryTicks: 6,
-    },
-    markets: {
-      shortageSignalWeight: 0.5,
-      inventorySignalWeight: 0.5,
-      basePriceAdjustmentSpeed: 0.1,
-      maxAbsoluteLogPriceMovePerTick: 0.1,
-      targetInventoryCoverageTicks: 1.0,
-      expectationAlpha: 0.1,
-    },
-    trade: {},
-    production: {},
-    labor: {},
-    population: {},
-    clans: {},
-    fiscal: {},
-    monetary: {},
-    expansion: {},
-    events: {},
-    performance: {},
-  };
-}
-
-function generateAndWriteM2Preview(): M2Preview {
-  const config = createMinimalConfig();
-
-  // Build canonical world from baseline scenario
-  const worldState = buildInitialWorld(baselineScenario, baselineDefinitionPack, config, 42);
-
-  // Generate M2 preview snapshot with 100+ ticks
-  const preview = generateM2Preview(worldState, 101);
-
-  // Write to docs/m2-preview.json
-  writeFileSync(`${repoRoot}docs/m2-preview.json`, JSON.stringify(preview, null, 2));
-
-  return preview;
-}
-
-// Generate the M2 preview before running any tests
-beforeAll(() => {
-  generateAndWriteM2Preview();
-});
+// Compare the checked-in artifact with independently executed fixture output.
+// This verification never writes to the checkout.
 
 describe("M2 Milestone Preview diagnostic artifact (REQ-VISUALIZATION-005)", () => {
+  it("matches the checked-in receipt to the current deterministic generator", () => {
+    expect(readM2Preview()).toEqual(generateEarlyM2Preview());
+  });
+
   it("declares the M2 milestone", () => {
     const preview = readM2Preview();
     expect(preview.milestone).toBe("M2");
