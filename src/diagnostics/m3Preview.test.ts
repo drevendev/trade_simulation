@@ -1,13 +1,13 @@
 /**
  * REQ-VISUALIZATION-006: the M3 Milestone Preview generator and its published artifact.
  *
- * These tests both prove the generator and produce `docs/m3-preview.json`, the artifact
- * the consolidated M3 Pages experience fetches. The page's own rendering is covered by
+ * These tests verify the generator against the checked-in `docs/m3-preview.json` without
+ * modifying it. Regeneration is a separate explicit command. The page's own rendering is covered by
  * `m3-pages-render.test.ts`; this file covers the data behind it.
  */
 
 import { describe, it, expect, beforeAll } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildInitialWorld, type WorldState } from "../simulation/worldState";
 import { createDefaultSimulationConfig } from "../config/simulationConfig";
@@ -15,6 +15,7 @@ import { baselineScenario } from "../config/fixtures/baselineScenario";
 import { baselineDefinitionPack } from "../config/fixtures/baselineDefinitionPack";
 import { generateM3Preview, m3GoldenRunFixture, type M3Preview } from "./m3Preview";
 import { computeShortageRate, computeSurplusRate } from "../simulation/marketTelemetry";
+import { generateEarlyM3Preview } from "./earlyPreviewFixtures";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -25,9 +26,7 @@ function buildWorld(seed = 42): WorldState {
 let preview: M3Preview;
 
 beforeAll(() => {
-  const world = buildWorld();
-  preview = generateM3Preview(world, m3GoldenRunFixture(world));
-  writeFileSync(`${repoRoot}docs/m3-preview.json`, `${JSON.stringify(preview, null, 2)}\n`);
+  preview = generateEarlyM3Preview();
 });
 
 describe("REQ-VISUALIZATION-006: M3 preview generator", () => {
